@@ -1,0 +1,106 @@
+// The settings file beside bookings/: whose lessons these are, where, in what
+// time zone, and the Google Calendar they go into. YAML frontmatter plus a short
+// body for people. Pure: no file access.
+import { frontmatter } from "./booking";
+
+export type ConnectorName = "gws" | "claude" | "off";
+export type CalendarSettings = { connector: ConnectorName; account: string | null; calendarId: string | null; busyCalendars: string[]; allDayBlocks: string[]; blockedCalendars: string[]; colorId: string | null; gwsPath: string | null };
+export type PlaceSettings = { name: string | null; place: string | null; timeZone: string };
+export type Settings = PlaceSettings & { calendar: CalendarSettings; confirmHours: number };
+
+const DEFAULT_CONFIRM_HOURS = 24;
+
+function isTimeZone(timeZone: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Never throws: a bad value is left at its default, with a plain line in `problems`. `macZone` stands in for a missing time zone. */
+export function parseSettings(md: string, macZone: string): { settings: Settings; problems: string[] } {
+  const settings: Settings = {
+    name: null,
+    place: null,
+    timeZone: macZone,
+    calendar: { connector: "off", account: null, calendarId: null, busyCalendars: ["primary"], allDayBlocks: ["primary"], blockedCalendars: [], colorId: null, gwsPath: null },
+    confirmHours: DEFAULT_CONFIRM_HOURS,
+  };
+  const problems: string[] = [];
+  if (md.trim() === "") return { settings, problems };
+  let raw: Record<string, unknown>;
+  try {
+    raw = frontmatter(md);
+  } catch (cause) {
+    problems.push(`The file can't be read (${(cause as Error).message.split("\n")[0]}). Ask Claude to fix it.`);
+    return { settings, problems };
+  }
+
+  /** The value `read` makes of a field; a missing one is null, a bad one is null with a problem line. */
+  const field = <T>(value: unknown, read: (v: unknown) => T | null, problem: string): T | null => {
+    if (value === undefined || value === null) return null;
+    const out = read(value);
+    if (out === null) problems.push(problem);
+    return out;
+  };
+  const text = (v: unknown) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+  const path = (v: unknown) => {
+    const t = text(v);
+    return t?.startsWith("/") ? t : null;
+  };
+  const list = (v: unknown) => (Array.isArray(v) && v.every((x) => text(x) !== null) ? v.map((x) => text(x)!) : null);
+
+  settings.name = field(raw.name, text, "name must be words, like Ann.");
+  settings.place = field(raw.place, text, "place must be words, like Zermatt.");
+  settings.timeZone = field(raw.time_zone, (v) => (typeof v === "string" && isTimeZone(v) ? v : null), `time_zone "${String(raw.time_zone)}" is not a time zone (write one like Europe/Zurich).`) ?? macZone;
+  settings.confirmHours = field(raw.confirm_hours, (v) => (typeof v === "number" && v >= 1 && v <= 720 ? v : null), "confirm_hours must be a number from 1 to 720.") ?? DEFAULT_CONFIRM_HOURS;
+
+  const section = field(raw.calendar, (v) => (typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null), "calendar must be a list of settings, one per line.");
+  if (section === null) return { settings, problems };
+  const c = settings.calendar;
+  c.connector = field(section.connector, (v) => (v === "gws" || v === "claude" || v === "off" ? v : null), `calendar connector must be gws, claude or off, not "${String(section.connector)}".`) ?? "off";
+  c.account = field(section.account, path, "calendar account must be an absolute path (it starts with /).");
+  const missing = (value: unknown) => value === undefined || value === null;
+  /** A setting with a newer key and an older one that still works: the one that is written, and a problem line for both. */
+  const either = (key: string, old: string): unknown => {
+    if (!missing(section[key]) && !missing(section[old])) problems.push(`Use ${key} or ${old}, not both.`);
+    return section[key] ?? section[old];
+  };
+  const lessons = either("lessons_calendar", "calendar_id");
+  c.calendarId = field(lessons, text, "lessons_calendar must be the calendar's name or id, as words.");
+  c.busyCalendars = field(section.busy_calendars, list, "busy_calendars must be a list, like [primary].") ?? c.busyCalendars;
+  c.allDayBlocks = field(section.all_day_blocks, list, "all_day_blocks must be a list, like [primary].") ?? c.allDayBlocks;
+  c.blockedCalendars = field(either("days_off_calendars", "blocked_calendars"), list, "days_off_calendars must be a list, like [No lessons].") ?? c.blockedCalendars;
+  c.colorId = field(section.color_id, (v) => (/^([1-9]|1[01])$/.test(String(v)) ? String(v) : null), "color_id must be empty or a number from 1 to 11.");
+  c.gwsPath = field(section.gws_path, path, "gws_path must be an absolute path (it starts with /).");
+
+  // The Mac's own zone would move every event when another Mac runs the sync.
+  if (c.connector !== "off" && missing(raw.time_zone)) problems.push("time_zone is needed when the calendar is on, for example Europe/Zurich");
+  if (c.connector !== "off" && missing(lessons)) problems.push("lessons_calendar is missing: say which calendar the lessons go into.");
+  // Without it gws would sign in from its own default folder, which may be another account.
+  if (c.connector === "gws" && missing(section.account)) problems.push("calendar account is missing: give the folder gws signs in from.");
+  return { settings, problems };
+}
+
+/** The instructor's own notes: the markdown under settings.md's frontmatter, trimmed. "" when there is none (or no frontmatter). */
+export function settingsNotes(md: string): string {
+  const text = md.replace(/\r\n/g, "\n");
+  const m = /^---\n[\s\S]*?\n---[ \t]*(?:\n|$)/.exec(text);
+  return m === null ? "" : text.slice(m[0].length).trim();
+}
+
+/** on: the sync may write. dryRunOk: account and the lesson calendar are good enough to read (dry run works while off). */
+export function syncState(s: Settings, problems: string[]): { on: boolean; dryRunOk: boolean; why: string | null } {
+  const dryRunOk = problems.length === 0 && s.calendar.account !== null && s.calendar.calendarId !== null;
+  const why =
+    problems.length > 0
+      ? `Calendar sync is off: settings.md has a problem: ${problems[0]}`
+      : s.calendar.connector === "off"
+        ? "Calendar sync is off (settings.md)"
+        : s.calendar.connector === "claude"
+          ? "The claude connector isn't built yet"
+          : null;
+  return { on: why === null, dryRunOk, why };
+}

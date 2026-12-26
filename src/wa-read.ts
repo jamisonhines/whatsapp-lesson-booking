@@ -1,0 +1,466 @@
+// Reads one client's WhatsApp chat from the WhatsApp desktop app's own
+// database on this Mac. Read-only by three locks: sqlite3 -readonly, a
+// mode=ro URI, and PRAGMA query_only. Never writes, never marks a message
+// read. Runs inside each Mac's bb daemon (host.ts) and in tests.
+import { execFile } from "node:child_process";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join, resolve, sep } from "node:path";
+import { GROUP_JID, HIDDEN_TYPES, appleToIso, toMessage, type ChatRead, type GroupRead, type RawMessageRow, type SharedGroups } from "./chat";
+
+export const WHATSAPP_FOLDER = join(homedir(), "Library", "Group Containers", "group.net.whatsapp.WhatsApp.shared");
+export const SQLITE3 = "/usr/bin/sqlite3";
+export const PLUTIL = "/usr/bin/plutil";
+
+/** A file path as a read-only SQLite URI. */
+export function roUri(path: string): string {
+  return `file:${encodeURI(path).replace(/\?/g, "%3F").replace(/#/g, "%23")}?mode=ro`;
+}
+
+/** The sqlite3 arguments: three read-only locks (-readonly, query_only, a mode=ro URI). */
+export function sqliteArgs(path: string, sql: string): string[] {
+  return ["-readonly", "-json", "-cmd", "PRAGMA query_only=1;", "-cmd", ".timeout 3000", roUri(path), sql];
+}
+
+/** Runs one read-only query and returns its rows. */
+export function query<T>(sqlite3: string, path: string, sql: string, signal?: AbortSignal): Promise<T[]> {
+  return new Promise((resolve, reject) => {
+    execFile(
+      sqlite3,
+      sqliteArgs(path, sql),
+      { timeout: 10_000, maxBuffer: 16 * 1024 * 1024, signal },
+      (error, stdout, stderr) => {
+        if (error) {
+          reject(new Error(plainSqliteError(String(stderr || error.message))));
+          return;
+        }
+        const text = stdout.trim();
+        try {
+          resolve(text === "" ? [] : (JSON.parse(text) as T[]));
+        } catch {
+          reject(new Error("WhatsApp's database gave an answer this page can't read."));
+        }
+      },
+    );
+  });
+}
+
+/** A fixed phrase for SQLite's own error, never free text that could hold message data. */
+export function plainSqliteError(raw: string): string {
+  if (/locked|busy/i.test(raw)) return "WhatsApp's database is busy. Try again in a moment.";
+  if (/no such (table|column)/i.test(raw)) return "WhatsApp's database has changed shape (a WhatsApp update?). The reader needs a look.";
+  if (/unable to open|not a database|malformed|disk I\/O/i.test(raw)) return "WhatsApp's database can't be opened on this Mac.";
+  return "WhatsApp's database could not be read.";
+}
+
+const JID_PHONE = /^[1-9]\d{6,14}@s\.whatsapp\.net$/;
+const JID_LID = /^\d{1,30}@lid$/;
+
+const PHONE = /^[1-9]\d{6,14}$/;
+const isPersonJid = (j: unknown): j is string => typeof j === "string" && (JID_PHONE.test(j) || JID_LID.test(j));
+
+/** Person ids for SQL: only ids that match the phone or @lid pattern are quoted in. */
+const sqlJids = (jids: Iterable<string>): string => [...new Set(jids)].filter(isPersonJid).map((j) => `'${j}'`).join(",");
+
+/**
+ * The number's chat ids on this Mac: its phone id and, through LID.sqlite, its
+ * private @lid id. If LID.sqlite is missing or changed, only the phone id.
+ */
+async function phoneJids(phone: string, folder: string, sqlite3: string, signal?: AbortSignal): Promise<string[]> {
+  const jids = new Set<string>([`${phone}@s.whatsapp.net`]);
+  const lidDb = join(folder, "LID.sqlite");
+  if (existsSync(lidDb)) {
+    try {
+      const rows = await query<{ jid: string }>(sqlite3, lidDb, `SELECT ZIDENTIFIER AS jid FROM ZWAZACCOUNT WHERE ZPHONENUMBER = '${phone}'`, signal);
+      for (const r of rows) if (typeof r.jid === "string" && JID_LID.test(r.jid)) jids.add(r.jid);
+    } catch {
+      // carry on with the phone id
+    }
+  }
+  return [...jids].filter(isPersonJid);
+}
+
+/**
+ * The number's chat ids on this Mac, quoted for SQL. Every id is checked
+ * against a strict pattern before it is put in a query.
+ */
+async function jidList(phone: string, folder: string, sqlite3: string, signal?: AbortSignal): Promise<string> {
+  return sqlJids(await phoneJids(phone, folder, sqlite3, signal));
+}
+
+const cleanName = (name: unknown): string | null => (typeof name === "string" && name.trim() !== "" ? name.trim().slice(0, 120) : null);
+
+/**
+ * The name WhatsApp shows for a number on this Mac: the chat's name (from
+ * the address book or the chat), else the name the person set for
+ * themselves (push name). Null when neither is found or WhatsApp isn't here.
+ */
+export async function lookupName(phone: string, opts: { folder?: string; sqlite3?: string; signal?: AbortSignal } = {}): Promise<{ name: string | null }> {
+  if (!/^[1-9]\d{6,14}$/.test(phone)) throw new Error("Not a phone number with country code");
+  const folder = opts.folder ?? WHATSAPP_FOLDER;
+  const sqlite3 = opts.sqlite3 ?? SQLITE3;
+  const chatDb = join(folder, "ChatStorage.sqlite");
+  if (!existsSync(chatDb)) return { name: null };
+  const list = await jidList(phone, folder, sqlite3, opts.signal);
+  const chats = await query<{ name: string | null }>(
+    sqlite3,
+    chatDb,
+    `SELECT ZPARTNERNAME AS name FROM ZWACHATSESSION WHERE ZSESSIONTYPE = 0 AND ZCONTACTJID IN (${list}) ORDER BY Z_PK`,
+    opts.signal,
+  );
+  for (const c of chats) {
+    const name = cleanName(c.name);
+    if (name !== null) return { name };
+  }
+  try {
+    const push = await query<{ name: string | null }>(sqlite3, chatDb, `SELECT ZPUSHNAME AS name FROM ZWAPROFILEPUSHNAME WHERE ZJID IN (${list})`, opts.signal);
+    for (const p of push) {
+      const name = cleanName(p.name);
+      if (name !== null) return { name };
+    }
+  } catch {
+    // no push-name table in this WhatsApp version
+  }
+  return { name: null };
+}
+
+/** Largest photo file read: WhatsApp's small photos are 168 px, about 15 KB. */
+export const PHOTO_MAX = 200_000;
+
+/** A file under root (after following links), at most PHOTO_MAX bytes, that starts like a JPEG; else null. */
+function photoFile(root: string, file: string): Buffer | null {
+  try {
+    const real = realpathSync(file);
+    if (!real.startsWith(root + sep)) return null;
+    const st = statSync(real);
+    if (!st.isFile() || st.size > PHOTO_MAX) return null;
+    const bytes = readFileSync(real);
+    return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff ? bytes : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The number's WhatsApp profile photo as this Mac's WhatsApp keeps it (the
+ * small .thumb, else the .jpg), as a data URL. WhatsApp keeps photos only for
+ * chats it has shown lately, so null is common. Only files inside
+ * Media/Profile are read. Never throws for a missing photo.
+ */
+export async function readPhoto(phone: string, opts: { folder?: string; sqlite3?: string; signal?: AbortSignal } = {}): Promise<{ photo: string | null }> {
+  if (!/^[1-9]\d{6,14}$/.test(phone)) throw new Error("Not a phone number with country code");
+  const folder = opts.folder ?? WHATSAPP_FOLDER;
+  const sqlite3 = opts.sqlite3 ?? SQLITE3;
+  const chatDb = join(folder, "ChatStorage.sqlite");
+  const profile = join(folder, "Media", "Profile");
+  if (!existsSync(chatDb) || !existsSync(profile)) return { photo: null };
+  let root: string;
+  let rows: { path: string | null }[];
+  try {
+    root = realpathSync(profile);
+    const list = await jidList(phone, folder, sqlite3, opts.signal);
+    rows = await query<{ path: string | null }>(sqlite3, chatDb, `SELECT ZPATH AS path FROM ZWAPROFILEPICTUREITEM WHERE ZJID IN (${list}) ORDER BY Z_PK DESC`, opts.signal);
+  } catch {
+    return { photo: null };
+  }
+  for (const r of rows) {
+    if (typeof r.path !== "string" || r.path === "") continue;
+    for (const ext of [".thumb", ".jpg"]) {
+      const bytes = photoFile(root, resolve(folder, r.path + ext));
+      if (bytes !== null) return { photo: `data:image/jpeg;base64,${bytes.toString("base64")}` };
+    }
+  }
+  return { photo: null };
+}
+
+// Hidden types and empty text rows are left out in SQL; system-looking rows of unknown
+// types are dropped by toMessage, so reads take a margin past the limit and trim after.
+const VISIBLE =
+  `(ZMESSAGETYPE IS NULL OR ZMESSAGETYPE NOT IN (${HIDDEN_TYPES.join(",")}))` +
+  ` AND NOT (COALESCE(ZMESSAGETYPE, 0) IN (0, 7) AND (ZTEXT IS NULL OR ZTEXT = ''))`;
+
+/**
+ * The client's chat on this Mac: every one-to-one chat that belongs to the
+ * number (its phone chat and, through LID.sqlite, its @lid chat), merged.
+ * `phone` must already be digits only (the host contract checks it).
+ */
+export async function readChat(
+  phone: string,
+  limit: number,
+  opts: { folder?: string; sqlite3?: string; signal?: AbortSignal; now?: () => Date } = {},
+): Promise<ChatRead> {
+  if (!/^[1-9]\d{6,14}$/.test(phone)) throw new Error("Not a phone number with country code");
+  const folder = opts.folder ?? WHATSAPP_FOLDER;
+  const sqlite3 = opts.sqlite3 ?? SQLITE3;
+  const chatDb = join(folder, "ChatStorage.sqlite");
+  if (!existsSync(chatDb)) throw new Error("WhatsApp's chat database isn't on this Mac (is WhatsApp linked here?).");
+
+  const list = await jidList(phone, folder, sqlite3, opts.signal);
+
+  const chats = await query<{ pk: number; jid: string; name: string | null }>(
+    sqlite3,
+    chatDb,
+    `SELECT Z_PK AS pk, ZCONTACTJID AS jid, ZPARTNERNAME AS name FROM ZWACHATSESSION WHERE ZSESSIONTYPE = 0 AND ZCONTACTJID IN (${list}) ORDER BY Z_PK`,
+    opts.signal,
+  );
+  const readAt = (opts.now?.() ?? new Date()).toISOString();
+  if (chats.length === 0) return { chats: [], messages: [], total: 0, newestAt: null, newestJid: null, readAt };
+
+  const pks = chats.map((c) => Number(c.pk)).filter(Number.isInteger).join(",");
+  const shown = `ZCHATSESSION IN (${pks}) AND ${VISIBLE}`;
+  const rows = await query<RawMessageRow>(
+    sqlite3,
+    chatDb,
+    `SELECT Z_PK AS id, ZISFROMME AS fromMe, ZMESSAGETYPE AS type, ZTEXT AS text, ZMESSAGEDATE AS at, ZCHATSESSION AS chat FROM ZWAMESSAGE WHERE ${shown} ORDER BY ZMESSAGEDATE DESC, Z_PK DESC LIMIT ${Math.trunc(limit) + 50}`,
+    opts.signal,
+  );
+  const [{ total } = { total: 0 }] = await query<{ total: number }>(sqlite3, chatDb, `SELECT count(*) AS total FROM ZWAMESSAGE WHERE ${shown}`, opts.signal);
+
+  // Newest first here: the first shown row names the chat a send goes to.
+  const shownRows = rows.map((r) => ({ m: toMessage(r), chat: r.chat })).filter((x) => x.m !== null);
+  const newestPk = shownRows.length === 0 ? null : Number(shownRows[0].chat);
+  const newestJid = chats.find((c) => Number(c.pk) === newestPk)?.jid ?? null;
+  const messages = shownRows
+    .map((x) => x.m as NonNullable<typeof x.m>)
+    .slice(0, limit)
+    .reverse();
+  return {
+    chats: chats.map((c) => ({ jid: c.jid, name: typeof c.name === "string" && c.name.trim() !== "" ? c.name.trim().slice(0, 120) : null })),
+    messages,
+    total: Number(total) || 0,
+    newestAt: messages.length === 0 ? null : messages[messages.length - 1].at,
+    newestJid,
+    readAt,
+  };
+}
+
+
+type ReadOpts = { folder?: string; sqlite3?: string; plutil?: string; signal?: AbortSignal; now?: () => Date };
+
+/** A group member still in the group (WhatsApp keeps people who left, with ZISACTIVE = 0). */
+const ACTIVE = "(ZISACTIVE IS NULL OR ZISACTIVE <> 0)";
+
+type MemberRow = { pk: number; chat: number; jid: string | null; contact: string | null; active: number | null };
+
+const memberColumns = "Z_PK AS pk, ZCHATSESSION AS chat, ZMEMBERJID AS jid, ZCONTACTNAME AS contact, ZISACTIVE AS active";
+
+/**
+ * The instructor's own ids on this Mac (their phone id and their @lid id), from WhatsApp's
+ * preferences file, read with plutil (which only prints). Empty when unreadable.
+ */
+async function ownJids(folder: string, plutil: string, signal?: AbortSignal): Promise<Set<string>> {
+  const file = join(folder, "Library", "Preferences", "group.net.whatsapp.WhatsApp.shared.plist");
+  if (!existsSync(file)) return new Set();
+  const value = (key: string) =>
+    new Promise<string | null>((done) => {
+      execFile(plutil, ["-extract", key, "raw", "-o", "-", file], { timeout: 5_000, signal }, (error, stdout) => done(error ? null : String(stdout).trim()));
+    });
+  const values = await Promise.all([value("OwnJabberID"), value("lid")]);
+  return new Set(values.filter(isPersonJid));
+}
+
+/**
+ * The name to show for each of these person ids (group members), keyed by id:
+ * the instructor's chat with them (ZPARTNERNAME, by the id or by their number), else the
+ * name they set for themselves (ZWAPROFILEPUSHNAME, same ids), else +digits of
+ * their number. An @lid id reaches its number through LID.sqlite. WhatsApp
+ * 26.49 and 27.1 keep a code, not a name, in ZWAGROUPMEMBER.ZFIRSTNAME and in a
+ * group message's ZPUSHNAME (live 2026-12-22), so those are never read.
+ * Missing tables give fewer names, never an error.
+ */
+async function personNames(sqlite3: string, folder: string, chatDb: string, jids: string[], signal?: AbortSignal): Promise<Map<string, string>> {
+  const ids = [...new Set(jids.filter(isPersonJid))];
+  const names = new Map<string, string>();
+  if (ids.length === 0) return names;
+  const phoneOf = new Map<string, string>();
+  for (const j of ids) if (JID_PHONE.test(j)) phoneOf.set(j, j.slice(0, j.indexOf("@")));
+  const lids = ids.filter((j) => JID_LID.test(j));
+  const lidDb = join(folder, "LID.sqlite");
+  if (lids.length > 0 && existsSync(lidDb)) {
+    try {
+      const rows = await query<{ jid: unknown; phone: unknown }>(sqlite3, lidDb, `SELECT ZIDENTIFIER AS jid, ZPHONENUMBER AS phone FROM ZWAZACCOUNT WHERE ZIDENTIFIER IN (${sqlJids(lids)})`, signal);
+      for (const r of rows) if (typeof r.jid === "string" && typeof r.phone === "string" && PHONE.test(r.phone)) phoneOf.set(r.jid, r.phone);
+    } catch {
+      // no numbers for @lid ids
+    }
+  }
+  const all = sqlJids([...ids, ...[...phoneOf.values()].map((p) => `${p}@s.whatsapp.net`)]);
+  const found = async (sql: string): Promise<Map<string, string>> => {
+    const out = new Map<string, string>();
+    try {
+      for (const r of await query<{ jid: unknown; name: unknown }>(sqlite3, chatDb, sql, signal)) {
+        const name = cleanName(r.name);
+        if (isPersonJid(r.jid) && name !== null && !out.has(r.jid)) out.set(r.jid, name);
+      }
+    } catch {
+      // no such table in this WhatsApp version
+    }
+    return out;
+  };
+  const chats = await found(`SELECT ZCONTACTJID AS jid, ZPARTNERNAME AS name FROM ZWACHATSESSION WHERE ZSESSIONTYPE = 0 AND ZCONTACTJID IN (${all}) ORDER BY Z_PK`);
+  const push = await found(`SELECT ZJID AS jid, ZPUSHNAME AS name FROM ZWAPROFILEPUSHNAME WHERE ZJID IN (${all})`);
+  for (const j of ids) {
+    const phone = phoneOf.get(j);
+    const byPhone = phone === undefined ? undefined : `${phone}@s.whatsapp.net`;
+    const name =
+      chats.get(j) ?? (byPhone && chats.get(byPhone)) ?? push.get(j) ?? (byPhone && push.get(byPhone)) ?? (phone === undefined ? undefined : `+${phone}`);
+    if (name) names.set(j, name);
+  }
+  return names;
+}
+
+/** A member's name: their contact name, else personNames' name for their id; null when none. */
+function memberName(m: MemberRow, names: Map<string, string>): string | null {
+  return cleanName(m.contact) ?? (m.jid !== null ? names.get(m.jid) : undefined) ?? null;
+}
+
+/** Each current member once, in WhatsApp's order, without the instructor and people who left. */
+function currentMembers(rows: MemberRow[], own: Set<string>): MemberRow[] {
+  const seen = new Set<string>();
+  return rows.filter((m) => {
+    if (m.active === 0 || m.jid === null || own.has(m.jid) || seen.has(m.jid)) return false;
+    seen.add(m.jid);
+    return true;
+  });
+}
+
+/**
+ * One WhatsApp group on this Mac, by its group id: its messages oldest first,
+ * each from someone else with the writer's name; its current name; its
+ * current members. A group not on this Mac reads as empty.
+ */
+export async function readGroup(jid: string, limit: number, opts: ReadOpts = {}): Promise<GroupRead> {
+  if (!GROUP_JID.test(jid)) throw new Error("Not a WhatsApp group id");
+  const folder = opts.folder ?? WHATSAPP_FOLDER;
+  const sqlite3 = opts.sqlite3 ?? SQLITE3;
+  const chatDb = join(folder, "ChatStorage.sqlite");
+  if (!existsSync(chatDb)) throw new Error("WhatsApp's chat database isn't on this Mac (is WhatsApp linked here?).");
+
+  const sessions = await query<{ pk: number; name: string | null }>(
+    sqlite3,
+    chatDb,
+    `SELECT Z_PK AS pk, ZPARTNERNAME AS name FROM ZWACHATSESSION WHERE ZSESSIONTYPE = 1 AND ZCONTACTJID = '${jid}' ORDER BY Z_PK DESC`,
+    opts.signal,
+  );
+  const readAt = (opts.now?.() ?? new Date()).toISOString();
+  const pks = sessions.map((c) => Number(c.pk)).filter(Number.isInteger);
+  if (pks.length === 0) return { chats: [], messages: [], total: 0, newestAt: null, newestJid: null, readAt, members: [] };
+
+  const shown = `ZCHATSESSION IN (${pks.join(",")}) AND ${VISIBLE}`;
+  const rows = await query<RawMessageRow & { member: number | null }>(
+    sqlite3,
+    chatDb,
+    `SELECT Z_PK AS id, ZISFROMME AS fromMe, ZMESSAGETYPE AS type, ZTEXT AS text, ZMESSAGEDATE AS at, ZGROUPMEMBER AS member FROM ZWAMESSAGE WHERE ${shown} ORDER BY ZMESSAGEDATE DESC, Z_PK DESC LIMIT ${Math.trunc(limit) + 50}`,
+    opts.signal,
+  );
+  const [{ total } = { total: 0 }] = await query<{ total: number }>(sqlite3, chatDb, `SELECT count(*) AS total FROM ZWAMESSAGE WHERE ${shown}`, opts.signal);
+  const shownRows = rows
+    .map((r) => ({ m: toMessage(r), member: Number(r.member) }))
+    .filter((x) => x.m !== null)
+    .slice(0, limit)
+    .reverse();
+
+  // The group's members, plus any writer whose member row sits elsewhere.
+  const writers = shownRows.map((x) => x.member).filter((pk) => Number.isInteger(pk) && pk > 0);
+  const memberRows = await query<MemberRow>(
+    sqlite3,
+    chatDb,
+    `SELECT ${memberColumns} FROM ZWAGROUPMEMBER WHERE ZCHATSESSION IN (${pks.join(",")})${writers.length ? ` OR Z_PK IN (${[...new Set(writers)].join(",")})` : ""} ORDER BY Z_PK`,
+    opts.signal,
+  );
+  const [push, own] = await Promise.all([
+    personNames(sqlite3, folder, chatDb, memberRows.map((m) => m.jid).filter(isPersonJid), opts.signal),
+    ownJids(folder, opts.plutil ?? PLUTIL, opts.signal),
+  ]);
+  const byPk = new Map(memberRows.map((m) => [Number(m.pk), m]));
+  const messages = shownRows.map(({ m, member }) => {
+    const msg = m as NonNullable<typeof m>;
+    const writer = byPk.get(member);
+    return { ...msg, author: msg.fromMe ? null : (writer ? memberName(writer, push) : null) ?? "Someone" };
+  });
+  const inGroup = new Set(pks);
+  return {
+    chats: [{ jid, name: cleanName(sessions[0].name) }],
+    messages,
+    total: Number(total) || 0,
+    newestAt: messages.length === 0 ? null : messages[messages.length - 1].at,
+    newestJid: messages.length === 0 ? null : jid,
+    readAt,
+    members: currentMembers(
+      memberRows.filter((m) => inGroup.has(Number(m.chat))),
+      own,
+    ).map((m) => ({ jid: m.jid as string, name: memberName(m, push) })),
+  };
+}
+
+/** How many groups sharedGroups returns at most. */
+export const SHARED_GROUPS_MAX = 20;
+const SHARED_NAMES_MAX = 6;
+
+/**
+ * The WhatsApp groups on this Mac that any of these numbers is a current
+ * member of (by phone id or, through LID.sqlite, @lid id), newest last
+ * message first, at most 20. Removed groups are left out.
+ */
+export async function sharedGroups(phones: string[], opts: Omit<ReadOpts, "now"> = {}): Promise<SharedGroups> {
+  if (phones.length === 0 || phones.length > 20 || !phones.every((p) => PHONE.test(p))) throw new Error("Not a phone number with country code");
+  const folder = opts.folder ?? WHATSAPP_FOLDER;
+  const sqlite3 = opts.sqlite3 ?? SQLITE3;
+  const chatDb = join(folder, "ChatStorage.sqlite");
+  if (!existsSync(chatDb)) throw new Error("WhatsApp's chat database isn't on this Mac (is WhatsApp linked here?).");
+
+  const jids: string[] = [];
+  for (const phone of new Set(phones)) jids.push(...(await phoneJids(phone, folder, sqlite3, opts.signal)));
+  const [{ removed } = { removed: 0 }] = await query<{ removed: number }>(
+    sqlite3,
+    chatDb,
+    "SELECT count(*) AS removed FROM pragma_table_info('ZWACHATSESSION') WHERE name = 'ZREMOVED'",
+    opts.signal,
+  );
+  const sessions = await query<{ pk: number; jid: string; name: string | null; last: number | null }>(
+    sqlite3,
+    chatDb,
+    `SELECT s.Z_PK AS pk, s.ZCONTACTJID AS jid, s.ZPARTNERNAME AS name,` +
+      ` (SELECT max(ZMESSAGEDATE) FROM ZWAMESSAGE WHERE ZCHATSESSION = s.Z_PK AND ${VISIBLE}) AS last` +
+      ` FROM ZWACHATSESSION s WHERE s.ZSESSIONTYPE = 1${Number(removed) > 0 ? " AND COALESCE(s.ZREMOVED, 0) = 0" : ""}` +
+      ` AND s.Z_PK IN (SELECT ZCHATSESSION FROM ZWAGROUPMEMBER WHERE ZMEMBERJID IN (${sqlJids(jids)}) AND ${ACTIVE})` +
+      ` ORDER BY last IS NULL, last DESC, s.Z_PK DESC LIMIT ${SHARED_GROUPS_MAX * 2}`,
+    opts.signal,
+  );
+  const seen = new Set<string>();
+  const groups = sessions
+    .filter((g) => {
+      if (typeof g.jid !== "string" || !GROUP_JID.test(g.jid) || seen.has(g.jid)) return false;
+      seen.add(g.jid);
+      return true;
+    })
+    .slice(0, SHARED_GROUPS_MAX);
+  if (groups.length === 0) return { groups: [] };
+
+  const memberRows = await query<MemberRow>(
+    sqlite3,
+    chatDb,
+    `SELECT ${memberColumns} FROM ZWAGROUPMEMBER WHERE ZCHATSESSION IN (${groups.map((g) => Number(g.pk)).join(",")}) AND ${ACTIVE} ORDER BY Z_PK`,
+    opts.signal,
+  );
+  const [push, own] = await Promise.all([
+    personNames(sqlite3, folder, chatDb, memberRows.map((m) => m.jid).filter(isPersonJid), opts.signal),
+    ownJids(folder, opts.plutil ?? PLUTIL, opts.signal),
+  ]);
+  return {
+    groups: groups.map((g) => {
+      const members = currentMembers(
+        memberRows.filter((m) => Number(m.chat) === Number(g.pk)),
+        own,
+      );
+      const names = members.map((m) => memberName(m, push)).filter((n): n is string => n !== null);
+      return {
+        jid: g.jid,
+        name: cleanName(g.name),
+        members: names.slice(0, SHARED_NAMES_MAX),
+        memberCount: members.length,
+        lastAt: g.last === null || g.last === undefined ? null : appleToIso(Number(g.last)),
+      };
+    }),
+  };
+}

@@ -1,0 +1,40 @@
+{
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "Bash(bb lessons *)",
+      "Read(/{{ROOM}}/CONTEXT.md)",
+      "Read(/{{ROOM}}/days-off.md)",
+      "Read(/{{ROOM}}/settings.md)",
+      "Read(/{{ROOM}}/dispatch/*.md)"
+    ],
+    "deny": [
+      "Bash(bb lessons migrate*)",
+      "WebFetch",
+      "WebSearch",
+      "Write",
+      "Edit",
+      "NotebookEdit",
+      "Agent",
+      "Task",
+      "Glob",
+      "Grep"
+    ]
+  },
+  "enabledPlugins": {
+    "superpowers@claude-plugins-official": false,
+    "skill-creator@claude-plugins-official": false,
+    "frontend-design@claude-plugins-official": false,
+    "github@claude-plugins-official": false
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "/usr/bin/python3 -I '{{WORKSPACE}}/.claude/guard.py'" }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,78 @@
+import { describe, expect, test } from "vitest";
+import { calendarBlocks } from "../src/busy";
+import type { OtherEvent } from "../src/connector";
+import { FRIEND_RULES, TEST_RULES } from "./helpers/rules";
+
+const S = { busyCalendars: ["primary"], allDayBlocks: ["primary"], blockedCalendars: [], timeZone: "Asia/Dubai" };
+const FROM = "2026-12-29";
+const TO = "2027-01-05";
+const allDay = (title: string, start: string, end: string): OtherEvent => ({ title, allDay: true, start, end, busy: false, myAnswer: "none", ours: false });
+/** Dubai is UTC+4: "11:00" there is 07:00Z. */
+const timed = (from: string, to: string, o: Partial<OtherEvent> = {}): OtherEvent => ({ title: "Dentist", allDay: false, start: `2026-12-30T${from}:00Z`, end: `2026-12-30T${to}:00Z`, busy: true, myAnswer: "none", ours: false, ...o });
+const on = (calendarId: string, ...events: OtherEvent[]) => [{ calendarId, events }];
+const starts = (out: { from: string | null }[]) => out.map((d) => d.from);
+
+describe("calendarBlocks", () => {
+  test("the Laax trip: all-day, free (transparent), 30 Dec to 4 Jan end-exclusive, on primary: every day from 30 Dec to 3 Jan is busy", () => {
+    const out = calendarBlocks(on("primary", allDay("Mia's trip with Fam in Laax", "2026-12-30", "2027-01-04")), S, FROM, TO, TEST_RULES);
+    expect(out.map((d) => d.date)).toEqual(["2026-12-30", "2026-12-31", "2027-01-01", "2027-01-02", "2027-01-03"]);
+    expect(out[0]).toEqual({ date: "2026-12-30", from: null, to: null, what: "busy: Mia's trip with Fam in Laax", kind: "busy", title: "Mia's trip with Fam in Laax" });
+  });
+  test("a long all-day event is cut to the days asked for", () => {
+    const out = calendarBlocks(on("primary", allDay("Season", "2026-12-01", "2027-04-01")), S, FROM, TO, TEST_RULES);
+    expect([out[0].date, out.at(-1)!.date, out.length]).toEqual([FROM, TO, 8]);
+  });
+  test("an all-day event on a calendar not in all_day_blocks blocks nothing", () => {
+    expect(calendarBlocks(on("life", allDay("Holiday", "2026-12-30", "2026-12-31")), { ...S, busyCalendars: ["primary", "life"] }, FROM, TO, TEST_RULES)).toEqual([]);
+  });
+  test("a timed busy event 11:00 to 11:30 blocks only the 10:00 slot; one 13:30 to 15:30 blocks 12:00 and 15:00", () => {
+    const early = calendarBlocks(on("primary", timed("07:00", "07:30")), S, FROM, TO, TEST_RULES);
+    expect(early).toEqual([{ date: "2026-12-30", from: "10:00", to: "12:00", what: "busy: Dentist", kind: "busy", title: "Dentist" }]);
+    expect(starts(calendarBlocks(on("primary", timed("09:30", "11:30")), S, FROM, TO, TEST_RULES))).toEqual(["12:00", "15:00"]);
+  });
+  test("another table's starts and length: an event 13:00 to 13:30 blocks the 12:30 slot until 14:30", () => {
+    expect(calendarBlocks(on("primary", timed("09:00", "09:30")), S, FROM, TO, FRIEND_RULES)).toEqual([{ date: "2026-12-30", from: "12:30", to: "14:30", what: "busy: Dentist", kind: "busy", title: "Dentist" }]);
+    // 60-minute lessons at 10:00 and 11:00: an event at 11:15 blocks only the 11:00 slot, which ends at 12:00.
+    const short = { ...TEST_RULES, lessonMinutes: 60, starts: ["10:00", "11:00"] };
+    expect(calendarBlocks(on("primary", timed("07:15", "07:30")), S, FROM, TO, short)).toEqual([{ date: "2026-12-30", from: "11:00", to: "12:00", what: "busy: Dentist", kind: "busy", title: "Dentist" }]);
+  });
+  test("an event that only touches a slot's edge does not block it", () => {
+    expect(calendarBlocks(on("primary", timed("10:00", "11:00")), S, FROM, TO, TEST_RULES)).toEqual([]);
+  });
+  test("timed and transparent: not busy; declined: skipped; unanswered invite: busy; ours (lessons_app): skipped", () => {
+    expect(calendarBlocks(on("primary", timed("07:00", "07:30", { busy: false })), S, FROM, TO, TEST_RULES)).toEqual([]);
+    expect(calendarBlocks(on("primary", timed("07:00", "07:30", { myAnswer: "declined" })), S, FROM, TO, TEST_RULES)).toEqual([]);
+    expect(calendarBlocks(on("primary", timed("07:00", "07:30", { myAnswer: "needsAction" })), S, FROM, TO, TEST_RULES)).toHaveLength(1);
+    expect(calendarBlocks(on("primary", timed("07:00", "07:30", { ours: true })), S, FROM, TO, TEST_RULES)).toEqual([]);
+  });
+  test("a declined or our own all-day event blocks nothing", () => {
+    const e = allDay("Trip", "2026-12-30", "2026-12-31");
+    expect(calendarBlocks(on("primary", { ...e, myAnswer: "declined" }, { ...e, ours: true }), S, FROM, TO, TEST_RULES)).toEqual([]);
+  });
+  test("a timed event on a calendar not in busy_calendars blocks nothing", () => {
+    expect(calendarBlocks(on("trips", timed("07:00", "07:30")), { ...S, allDayBlocks: ["primary", "trips"] }, FROM, TO, TEST_RULES)).toEqual([]);
+  });
+  test("the same event on two calendars is one reason", () => {
+    const e = timed("07:00", "07:30");
+    const out = calendarBlocks([...on("primary", e), ...on("life", e)], { ...S, busyCalendars: ["primary", "life"] }, FROM, TO, TEST_RULES);
+    expect(out).toHaveLength(1);
+  });
+  test("an event with no title says so", () => {
+    expect(calendarBlocks(on("primary", timed("07:00", "07:30", { title: "" })), S, FROM, TO, TEST_RULES)[0]).toMatchObject({ what: "busy: (no title)", kind: "busy", title: "(no title)" });
+  });
+  const NOLES = "noles@group.calendar.google.com";
+  test("No lessons: a repeating all-day Weekend event (Free) blocks each of its days", () => {
+    expect(calendarBlocks(on(NOLES, allDay("Weekend", "2027-01-02", "2027-01-04")), { ...S, blockedCalendars: [NOLES] }, FROM, TO, TEST_RULES)).toEqual([
+      { date: "2027-01-02", from: null, to: null, what: "Blocked: Weekend", kind: "blocked", title: "Weekend" },
+      { date: "2027-01-03", from: null, to: null, what: "Blocked: Weekend", kind: "blocked", title: "Weekend" },
+    ]);
+  });
+  test("No lessons: a timed event marked Free still blocks the slots it overlaps", () => {
+    const out = calendarBlocks(on(NOLES, timed("07:00", "09:00", { title: "School pickup", busy: false })), { ...S, blockedCalendars: [NOLES] }, FROM, TO, TEST_RULES);
+    expect(out.map((b) => [b.from, b.what])).toEqual([["10:00", "Blocked: School pickup"], ["12:00", "Blocked: School pickup"]]);
+  });
+  test("a calendar in blocked_calendars and busy_calendars counts as days off only", () => {
+    const out = calendarBlocks(on(NOLES, timed("07:00", "07:30")), { ...S, busyCalendars: ["primary", NOLES], blockedCalendars: [NOLES] }, FROM, TO, TEST_RULES);
+    expect(out.map((b) => b.kind)).toEqual(["blocked"]);
+  });
+});

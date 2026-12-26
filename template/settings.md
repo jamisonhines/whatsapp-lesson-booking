@@ -1,0 +1,67 @@
+---
+# Your lessons settings. The Lessons page reads this block between the two
+# --- lines. A line starting with # is a note for you and changes nothing.
+# Change the values to yours. A bad value shows one plain problem line on the
+# Lessons page, and no bookings or prices, until it is fixed.
+#
+# The text under the closing --- line is your own rules: the AI reads it whole
+# every time it writes a draft, and so does the Agent. Replace the examples
+# there with your own (what the price includes, how you take payment).
+
+# name: your first name, as clients know you. Drafts are written as you, and a
+# client's calendar link says "lesson with <name>".
+name: Alex
+
+# place: where you teach (a resort or town). Used in drafts, as the place of a
+# calendar event that has no meeting point, and in a new WhatsApp group's name.
+place: Snowpeak
+
+# time_zone: the time zone every lesson date and start is in, written like
+# Europe/Zurich or America/Denver (a "tz database" name). Leave it out and the
+# Mac's own time zone is used; it is needed once the calendar is on.
+time_zone: Europe/Zurich
+
+# currency: the 3-letter code of the money you charge in, like USD, EUR, CHF.
+currency: USD
+
+# lesson_minutes: how long one lesson is, in minutes (5 to 600). Each lesson on
+# a booking is one slot this long.
+lesson_minutes: 120
+
+# starts: the only times a lesson may start, in 24-hour hh:mm, in quotes.
+# Starts must be at least lesson_minutes apart. Leave a gap for lunch by
+# leaving that time out. Examples:
+#   2-hour lessons:  lesson_minutes: 120  starts: ["09:00", "11:00", "14:00"]
+#   1-hour lessons:  lesson_minutes: 60   starts: ["09:00", "10:00", "11:00", "13:00", "14:00", "15:00"]
+#   30-minute ones:  lesson_minutes: 30   starts: ["09:00", "09:30", "10:00", "10:30", "11:00"]
+starts: ["09:00", "11:00", "14:00"]
+
+# prices: the price of one whole lesson (not per person), by how many people
+# are on it. Each row starts at a number of lessons in the trip:
+#   from_lessons: 1 is the row for a trip of 1 or more lessons (it must exist).
+#   from_lessons: 3 is the row once the trip has 3 or more lessons (a discount).
+# by_people is the price for 1 person, 2 people, 3 people and so on. Every row
+# must have the same number of prices, and that number is the most people
+# allowed on one lesson (here 4). Add or remove rows and prices to suit you.
+# Requested and offered lessons count toward the trip; cancelled ones do not.
+prices:
+  - from_lessons: 1
+    by_people: [120, 160, 200, 240]
+  - from_lessons: 3
+    by_people: [110, 150, 190, 230]
+
+# confirm_hours: how long (1 to 720 hours) a calendar invite on an Offered
+# lesson can wait for the client's Yes before its card turns amber. Nothing is
+# cancelled or sent.
+confirm_hours: 24
+
+# calendar: there is no calendar section here, so Google Calendar sync is off.
+# Adding one turns it on: see "Google Calendar" in the plugin's README for the
+# lines to add.
+---
+
+# My own rules
+
+- The price includes the lesson only. Lift pass and rental are not included.
+- I take cash or bank transfer, paid at the end of the last lesson.
+- Kids under 6: ask me before offering a lesson.

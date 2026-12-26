@@ -1,0 +1,43 @@
+// bb-plugin-lessons: the part that runs on each Mac, inside its bb daemon.
+//
+// Reads: readChat (one client's WhatsApp chat from this Mac's WhatsApp
+// database), readGroup (one group chat), sharedGroups (the groups shared with
+// some numbers), lookupName, readPhoto, and status (what this Mac says about
+// itself before a send). Writes: send hands one job file to Lessons Sender,
+// the separate app that presses Send; sendResult reads its result. create hands
+// a make-a-group job the same way; createResult reads its result. This entry
+// never types or clicks anything itself.
+import { homedir } from "node:os";
+import { experimental_defineHostEntry } from "@get-bb/plugin-sdk";
+import { hostContract } from "./src/chat";
+import { issuedTooLongAgo, readCreateResult, readResult, writeCreateJob, writeJob } from "./src/job-files";
+import { readMacState } from "./src/mac-status";
+import { lookupName, readChat, readGroup, readPhoto, sharedGroups } from "./src/wa-read";
+
+export default experimental_defineHostEntry({
+  contract: hostContract,
+  handlers: {
+    readChat: ({ phone, limit }, context) => readChat(phone, limit, { signal: context.signal }),
+    readGroup: ({ jid, limit }, context) => readGroup(jid, limit, { signal: context.signal }),
+    sharedGroups: ({ phones }, context) => sharedGroups(phones, { signal: context.signal }),
+    lookupName: ({ phone }, context) => lookupName(phone, { signal: context.signal }),
+    readPhoto: ({ phone }, context) => readPhoto(phone, { signal: context.signal }),
+    status: () => readMacState(),
+    send: async ({ issued_at, ...job }, context) => {
+      // A call that arrives late (or was given up on) writes nothing: the server already counts it as maybe sent.
+      if (context.signal.aborted) throw new Error("The send was called off before it was written.");
+      if (issuedTooLongAgo(issued_at, Date.now())) throw new Error("This send reached the Mac too late, so nothing was written.");
+      await writeJob(homedir(), job, new Date());
+      return { handed: true as const };
+    },
+    sendResult: ({ send_id }) => readResult(homedir(), send_id),
+    create: async ({ issued_at, ...job }, context) => {
+      // As send: a late or called-off call writes nothing, and the server counts it as maybe made.
+      if (context.signal.aborted) throw new Error("Making the group was called off before it was written.");
+      if (issuedTooLongAgo(issued_at, Date.now())) throw new Error("This reached the Mac too late, so nothing was written.");
+      await writeCreateJob(homedir(), job, new Date());
+      return { handed: true as const };
+    },
+    createResult: ({ create_id }) => readCreateResult(homedir(), create_id),
+  },
+});

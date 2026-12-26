@@ -1,0 +1,169 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { calendarDays } from "../src/free";
+import { monthBlocks } from "../src/calendar";
+import { CalendarView } from "../ui/CalendarView";
+import { TimelineView } from "../ui/TimelineView";
+import { Unplaced } from "../ui/Unplaced";
+import { FRIEND_RULES, pb, TEST_RULES } from "./helpers/rules";
+
+const scrolled: Element[] = [];
+beforeEach(() => {
+  scrolled.length = 0;
+  Element.prototype.scrollIntoView = function (this: Element) {
+    scrolled.push(this);
+  } as never;
+});
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+});
+
+const booking = (id: string, client: string, slots: unknown[], guests = 1) =>
+  pb(
+    id,
+    `---\nformat: 2\nclient: "${client}"\nwhatsapp: null\nsport: "snowboard"\nguests: ${JSON.stringify(Array.from({ length: guests }, (_, i) => ({ id: `g${i + 1}`, name: i === 0 ? client : `P${i + 1}`, whatsapp: null, level: null })))}\nslots: ${JSON.stringify(slots)}\nsample: false\n---\n`,
+  );
+const L = (id: string, date: string | null, start: string | null, status = "booked", sport = "snowboard") => ({ id, date, start, status, sport, guests: ["g1"] });
+const tomas = booking("tomas-2026-12", "Tomas", [L("l1", "2027-01-22", "10:00")]);
+const data = (bookings = [tomas], from = "2027-01-01", to = "2027-02-28") => calendarDays(bookings, [], from, to, TEST_RULES);
+
+describe("CalendarView", () => {
+  const show = (onDay = vi.fn()) => {
+    const { days } = data();
+    render(<CalendarView days={days} months={monthBlocks("2027-01-01", "2027-02-28")} today="2027-01-18" onDay={onDay} />);
+    return onDay;
+  };
+
+  test("each day is a button that says its slots; no client names; tapping it opens that day", () => {
+    const onDay = show();
+    const fri = screen.getByRole("button", { name: "Fri 22 Jan: 10:00 booked, 12:00 free, 15:00 free" });
+    expect(screen.queryByText(/Tomas/)).toBeNull();
+    fireEvent.click(fri);
+    expect(onDay).toHaveBeenCalledWith("2027-01-22");
+  });
+
+  test("today is marked, past days are dimmed, one title per month", () => {
+    show();
+    expect(screen.getByRole("button", { name: /^Mon 18 Jan/ }).getAttribute("aria-current")).toBe("date");
+    expect(screen.getByRole("button", { name: /^Sun 17 Jan/ }).getAttribute("data-past")).toBe("true");
+    expect(screen.getByRole("button", { name: /^Tue 19 Jan/ }).getAttribute("data-past")).toBe("false");
+    expect(screen.getByRole("heading", { name: "January 2027" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "February 2027" })).toBeTruthy();
+  });
+
+  test("opens on the current month", () => {
+    show();
+    expect(scrolled).toContain(screen.getByRole("heading", { name: "January 2027" }).closest("section"));
+  });
+});
+
+describe("TimelineView", () => {
+  const show = (opts: { focus?: string | null; bookings?: ReturnType<typeof booking>[]; availability?: boolean } = {}) => {
+    const onOpen = vi.fn();
+    const { days } = data(opts.bookings ?? [tomas], "2027-01-17", "2027-01-31");
+    render(<TimelineView days={days} today="2027-01-18" focus={opts.focus ?? null} onOpen={onOpen} availability={opts.availability ?? false} minutes={TEST_RULES.lessonMinutes} />);
+    return onOpen;
+  };
+
+  test("each day card links Availability to that day in Google Calendar, in a new tab", () => {
+    show({ availability: true });
+    const cards = screen.getAllByRole("article");
+    expect(screen.getAllByRole("link", { name: "Availability" })).toHaveLength(cards.length);
+    const link = within(screen.getByRole("article", { name: "Fri 22 Jan" })).getByRole("link", { name: "Availability" });
+    expect(link.getAttribute("href")).toBe("https://calendar.google.com/calendar/r/day/2027/01/22");
+    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("rel")).toBe("noreferrer");
+    expect(link.closest("header")).toBeTruthy();
+  });
+
+  test("no Availability link while the sync is off", () => {
+    show({ availability: false });
+    expect(screen.queryByRole("link", { name: "Availability" })).toBeNull();
+  });
+
+  test("a lesson shows who, sport, people and status; the name opens the chat", () => {
+    const onOpen = show();
+    const card = screen.getByRole("article", { name: "Fri 22 Jan" });
+    expect(within(card).getByText("Snowboard, 1 person")).toBeTruthy();
+    expect(within(card).getByText("Booked")).toBeTruthy();
+    expect(within(card).getAllByText("break")).toHaveLength(1);
+    expect(within(card).getAllByText("Free")).toHaveLength(2);
+    fireEvent.click(within(card).getByRole("button", { name: /Tomas/ }));
+    expect(onOpen).toHaveBeenCalledWith("tomas-2026-12");
+    expect(within(card).getAllByRole("button")).toHaveLength(1);
+  });
+
+  test("empty days fold into one line", () => {
+    show();
+    expect(screen.getByText("Sat 23 to Sun 31 Jan: all free")).toBeTruthy();
+    expect(screen.getByText("Tue 19 to Thu 21 Jan: all free")).toBeTruthy();
+  });
+
+  test("a focused day scrolls into view and is highlighted; without one, today", () => {
+    show({ focus: "2027-01-22" });
+    const fri = screen.getByRole("article", { name: "Fri 22 Jan" });
+    expect(fri.getAttribute("data-focus")).toBe("true");
+    expect(scrolled).toContain(fri);
+    cleanup();
+    scrolled.length = 0;
+    show();
+    expect(scrolled).toContain(screen.getByRole("article", { name: "Today, Mon 18 Jan" }));
+  });
+
+  test("today is the server's today, not the device clock", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2027-01-19T01:00:00+04:00"));
+    show();
+    expect(screen.getByRole("article", { name: "Today, Mon 18 Jan" })).toBeTruthy();
+  });
+
+  test("two lessons in one slot: both names and a warning line", () => {
+    show({ bookings: [tomas, booking("tom-2027-01", "Tom Brandt", [L("l1", "2027-01-22", "10:00", "offered", "ski")], 2)] });
+    const card = screen.getByRole("article", { name: "Fri 22 Jan" });
+    expect(within(card).getByRole("button", { name: /Tomas/ })).toBeTruthy();
+    expect(within(card).getByRole("button", { name: /Tom Brandt/ })).toBeTruthy();
+    expect(within(card).getByText("Two lessons at 10:00")).toBeTruthy();
+  });
+
+  test("a break shows only where one lesson ends before the next start, from settings.md", () => {
+    const friend = calendarDays([], [], "2027-01-18", "2027-01-18", FRIEND_RULES).days;
+    render(<TimelineView days={friend} today="2027-01-18" focus={null} onOpen={vi.fn()} availability={false} minutes={FRIEND_RULES.lessonMinutes} />);
+    const card = screen.getByRole("article", { name: /18 Jan/ });
+    expect(within(card).getAllByText("break")).toHaveLength(1);
+    expect(card.textContent).toMatch(/10:00.*break.*12:30.*14:30/);
+    cleanup();
+    const back = calendarDays([], [], "2027-01-18", "2027-01-18", { ...TEST_RULES, starts: ["10:00", "12:00", "14:00"] }).days;
+    render(<TimelineView days={back} today="2027-01-18" focus={null} onOpen={vi.fn()} availability={false} minutes={120} />);
+    expect(screen.queryByText("break")).toBeNull();
+  });
+
+  test("a day off shows what it is, and is not a button", () => {
+    const onOpen = vi.fn();
+    const { days } = calendarDays([], [{ date: "2027-01-20", from: null, to: null, what: "Mia's checkup" }], "2027-01-18", "2027-01-20", TEST_RULES);
+    render(<TimelineView days={days} today="2027-01-18" focus={null} onOpen={onOpen} availability={false} minutes={TEST_RULES.lessonMinutes} />);
+    const card = screen.getByRole("article", { name: "Wed 20 Jan" });
+    expect(within(card).getByText("Mia's checkup")).toBeTruthy();
+    expect(within(card).queryAllByRole("button")).toHaveLength(0);
+  });
+});
+
+describe("Unplaced", () => {
+  test("lessons with no date or no time, each name opens its chat; nothing when empty", () => {
+    const onOpen = vi.fn();
+    const { container } = render(<Unplaced items={[]} onOpen={onOpen} />);
+    expect(container.textContent).toBe("");
+    cleanup();
+    render(<Unplaced items={[{ bookingId: "snowbox-co-2026-12", client: "SNOWBOX.CO", lessonId: "l1", sport: "ski", date: null }]} onOpen={onOpen} />);
+    expect(screen.getByRole("status").textContent).toBe("1 lesson has no date yet: SNOWBOX.CO (ski)");
+    fireEvent.click(screen.getByRole("button", { name: "SNOWBOX.CO (ski)" }));
+    expect(onOpen).toHaveBeenCalledWith("snowbox-co-2026-12");
+    cleanup();
+    render(<Unplaced items={[{ bookingId: "a-2027-01", client: "A", lessonId: "l1", sport: "ski", date: "2027-01-22" }, { bookingId: "b-2027-01", client: "B", lessonId: "l1", sport: "snowboard", date: null }]} onOpen={onOpen} />);
+    expect(screen.getByRole("status").textContent).toBe("2 lessons have no date or time yet: A (ski, Fri 22 Jan), B (snowboard)");
+    cleanup();
+    render(<Unplaced items={[{ bookingId: "a-2027-01", client: "A", lessonId: "l1", sport: "ski", date: "2072-01-22", far: true }, { bookingId: "b-2027-01", client: "B", lessonId: "l1", sport: "snowboard", date: null }]} onOpen={onOpen} />);
+    expect(screen.getByRole("status").textContent).toBe("2 lessons are not on the calendar: A (ski, 22 Jan 2072: check the year), B (snowboard, no date)");
+  });
+});
