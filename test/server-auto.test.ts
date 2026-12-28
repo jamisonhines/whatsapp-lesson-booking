@@ -52,6 +52,7 @@ async function start(o: { on?: boolean; readMacs?: string; claude?: string } = {
       }
       if (call.method === "readChat") {
         if (m.readError !== undefined) throw m.readError;
+        if (m.delay !== undefined) await sleep(m.delay);
         const at = m.chats?.[call.input.phone!]?.at ?? ago(5);
         const jid = `${call.input.phone}@s.whatsapp.net`;
         const messages = m.messages ?? [{ id: 1, fromMe: false, at, kind: "text", text: "Hi! Any time next week?" }];
@@ -1375,6 +1376,20 @@ describe("the one-time study", () => {
     await start({ readMacs: "" });
     studySettings();
     expect(await cli("study")).toMatchObject({ exitCode: 1, stderr: WHATSAPP_OFF });
+  });
+
+  test("Run study during a learning run says so", async () => {
+    const claude = fakeClaude(bins, [style(["Short."])]);
+    await start({ claude });
+    studySettings();
+    // The learning run reads Cara's chat slowly: it is still going when Run study is pressed.
+    macs[AIR] = { study: read(), delay: 600 };
+    const learning = cli("auto", "learn");
+    await sleep(150);
+    await expect(call("study_start", {})).rejects.toThrow("A learning run is going now. Try again when it ends.");
+    await learning;
+    expect(calls(claude)).toBe(0);
+    expect(hostCalls().filter((c) => c.method === "studyRead")).toEqual([]);
   });
 
   test("study_start runs it once in the background and the card shows its line", async () => {

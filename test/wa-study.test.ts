@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { experimental_createHostEntryHarness } from "@get-bb/plugin-sdk/testing/host";
 import { beforeAll, describe, expect, test, vi } from "vitest";
-import { hostContract, MAX_CHATS, MIN_MINE } from "../src/chat";
+import { hostContract, MAX_CHATS, MIN_MINE, NAMES_MAX } from "../src/chat";
 import { studyRead } from "../src/wa-read";
 import { makeWaDb, type WaSpec } from "./helpers/wa-db";
 
@@ -123,6 +123,52 @@ describe("studyRead", () => {
     // Newest first, at most perChat; the first message of a chat has none before it.
     expect((await read([], 2)).chats.find((c) => c.jid === jid(ANNA))!.samples.map((s) => s.mine)).toEqual(["Ok", "x".repeat(300)]);
     expect((await read()).chats.find((c) => c.jid === jid(DAN))!.samples.at(-1)).toEqual({ before: null, mine: "Sounds good 1" });
+  });
+
+  test("a skipped person's message in a shared group is never sent", async () => {
+    const G = "120363000009@g.us";
+    const shared = makeWaDb({
+      sessions: [
+        { pk: 1, jid: G, name: "Snowpeak crew", type: 1 },
+        { pk: 2, jid: jid(BEN), name: "Ben Jones", type: 0 },
+      ],
+      messages: [
+        // Ben by name, Dan by number (his @lid id), Eve kept; one writer with no member row.
+        { pk: 1, chat: 1, fromMe: false, text: "Ben's secret", at: "2026-12-01T08:00:00Z", member: 1 },
+        { pk: 2, chat: 1, fromMe: true, text: "Got it 1", at: "2026-12-01T09:00:00Z" },
+        { pk: 3, chat: 1, fromMe: false, text: "Dan's secret", at: "2026-12-02T08:00:00Z", member: 2 },
+        { pk: 4, chat: 1, fromMe: true, text: "Got it 2", at: "2026-12-02T09:00:00Z" },
+        { pk: 5, chat: 1, fromMe: false, text: "Eve asks", at: "2026-12-03T08:00:00Z", member: 3 },
+        { pk: 6, chat: 1, fromMe: true, text: "Got it 3", at: "2026-12-03T09:00:00Z" },
+        { pk: 7, chat: 1, fromMe: false, text: "Who wrote this?", at: "2026-12-04T08:00:00Z", member: 99 },
+        { pk: 8, chat: 1, fromMe: true, text: "Got it 4", at: "2026-12-04T09:00:00Z" },
+        { pk: 9, chat: 1, fromMe: true, text: "Got it 5", at: "2026-12-05T09:00:00Z" },
+      ],
+      lids: [["888000111@lid", DAN]],
+      members: [
+        { pk: 1, chat: 1, jid: jid(BEN), contact: null },
+        { pk: 2, chat: 1, jid: "888000111@lid", contact: null },
+        { pk: 3, chat: 1, jid: jid("15550005555"), contact: "Eve Stone" },
+      ],
+    });
+    const studied = await studyRead(["ben jones", "+1 555 000 4444"], 20, { folder: shared });
+    const group = studied.chats.find((c) => c.jid === G)!;
+    expect(group.samples.map((x) => x.before)).toEqual(["Got it 4", null, "Eve asks", null, null]);
+    expect(JSON.stringify(studied)).not.toMatch(/secret/);
+    // With no skip list, every message before is kept.
+    expect((await studyRead([], 20, { folder: shared })).chats.find((c) => c.jid === G)!.samples.map((x) => x.before)).toEqual(["Got it 4", "Who wrote this?", "Eve asks", "Dan's secret", "Ben's secret"]);
+  });
+
+  test("a group with more members than the cap still reads, its names capped", async () => {
+    const G = "120363000010@g.us";
+    const big = makeWaDb({
+      sessions: [{ pk: 1, jid: G, name: "Big group", type: 1 }],
+      messages: many(1, 5, true, "2026-12-01T08:00:00Z"),
+      members: Array.from({ length: NAMES_MAX + 100 }, (_, i) => ({ pk: i + 1, chat: 1, jid: jid(`1555100${String(i).padStart(4, "0")}`), contact: `Person ${i}` })),
+    });
+    const studied = await studyRead([], 20, { folder: big });
+    expect(studied.chats[0].names).toHaveLength(NAMES_MAX);
+    expect(NAMES_MAX).toBe(500);
   });
 
   test("from and to span the history read", async () => {

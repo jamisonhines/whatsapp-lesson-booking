@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { GROUP_JID, HIDDEN_TYPES, MAX_CHATS, MIN_MINE, SAMPLE_CHARS, appleToIso, toMessage, type ChatMessage, type ChatRead, type GroupRead, type NewestRead, type RawMessageRow, type SharedGroups, type StudyRead } from "./chat";
+import { GROUP_JID, HIDDEN_TYPES, MAX_CHATS, MIN_MINE, NAMES_MAX, SAMPLE_CHARS, appleToIso, toMessage, type ChatMessage, type ChatRead, type GroupRead, type NewestRead, type RawMessageRow, type SharedGroups, type StudyRead } from "./chat";
 
 export const WHATSAPP_FOLDER = join(homedir(), "Library", "Group Containers", "group.net.whatsapp.WhatsApp.shared");
 export const SQLITE3 = "/usr/bin/sqlite3";
@@ -528,6 +528,21 @@ export async function sharedGroups(phones: string[], opts: Omit<ReadOpts, "now">
   };
 }
 
+/** Each @lid id's phone number through LID.sqlite; empty when it is missing or can't be read. */
+async function lidPhones(sqlite3: string, folder: string, lids: string[], signal?: AbortSignal): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const lidDb = join(folder, "LID.sqlite");
+  const ids = lids.filter((j) => JID_LID.test(j));
+  if (ids.length === 0 || !existsSync(lidDb)) return out;
+  try {
+    const rows = await query<{ jid: unknown; phone: unknown }>(sqlite3, lidDb, `SELECT ZIDENTIFIER AS jid, ZPHONENUMBER AS phone FROM ZWAZACCOUNT WHERE ZIDENTIFIER IN (${sqlJids(ids)})`, signal);
+    for (const r of rows) if (typeof r.jid === "string" && typeof r.phone === "string" && PHONE.test(r.phone)) out.set(r.jid, r.phone);
+  } catch {
+    // no numbers for @lid ids
+  }
+  return out;
+}
+
 /** A text message with text: the only rows the study reads. */
 const TEXT_ROW = "COALESCE(ZMESSAGETYPE, 0) IN (0, 7) AND ZTEXT IS NOT NULL AND ZTEXT <> ''";
 
@@ -581,17 +596,7 @@ export async function studyRead(skip: string[], perChat: number, opts: ReadOpts 
   const own = await ownJids(folder, opts.plutil ?? PLUTIL, opts.signal);
 
   // Each @lid chat's number, so a person's two chats are one.
-  const lids = sessions.flatMap((s) => (Number(s.type) === 0 && typeof s.jid === "string" && JID_LID.test(s.jid) ? [s.jid] : []));
-  const phoneOf = new Map<string, string>();
-  const lidDb = join(folder, "LID.sqlite");
-  if (lids.length > 0 && existsSync(lidDb)) {
-    try {
-      const rows = await query<{ jid: unknown; phone: unknown }>(sqlite3, lidDb, `SELECT ZIDENTIFIER AS jid, ZPHONENUMBER AS phone FROM ZWAZACCOUNT WHERE ZIDENTIFIER IN (${sqlJids(lids)})`, opts.signal);
-      for (const r of rows) if (typeof r.jid === "string" && typeof r.phone === "string" && PHONE.test(r.phone)) phoneOf.set(r.jid, r.phone);
-    } catch {
-      // each @lid chat stands alone
-    }
-  }
+  const phoneOf = await lidPhones(sqlite3, folder, sessions.flatMap((s) => (Number(s.type) === 0 && typeof s.jid === "string" && JID_LID.test(s.jid) ? [s.jid] : [])), opts.signal);
 
   const units = new Map<string, StudyUnit>();
   for (const s of sessions) {
@@ -639,8 +644,9 @@ export async function studyRead(skip: string[], perChat: number, opts: ReadOpts 
 
   const words = skip.map((w) => w.trim().toLowerCase()).filter((w) => w !== "");
   const numbers = skip.map((w) => w.replace(/\D/g, "")).filter((d) => d.length >= 7);
-  const skipped = (u: StudyUnit) =>
-    [...u.names, ...(u.title === null ? [] : [u.title])].some((n) => words.some((w) => n.toLowerCase().includes(w))) || (u.phone !== null && numbers.some((d) => u.phone!.endsWith(d)));
+  /** A name that holds a skip entry (any case), or a number that ends with a skip entry's 7+ digits. */
+  const onSkipList = (names: string[], phone: string | null) => names.some((n) => words.some((w) => n.toLowerCase().includes(w))) || (phone !== null && numbers.some((d) => phone.endsWith(d)));
+  const skipped = (u: StudyUnit) => onSkipList([...u.names, ...(u.title === null ? [] : [u.title])], u.phone);
   const kept = enough.filter((u) => !skipped(u));
   const chosen = [...kept].sort((a, b) => b.mine - a.mine || (b.last ?? 0) - (a.last ?? 0) || a.jid.localeCompare(b.jid)).slice(0, MAX_CHATS);
 
@@ -665,23 +671,43 @@ export async function studyRead(skip: string[], perChat: number, opts: ReadOpts 
   const pks = chosen.flatMap((u) => u.pks);
   if (pks.length > 0) {
     const unitOf = new Map(chosen.flatMap((u) => u.pks.map((pk) => [pk, u] as const)));
-    const rows = await query<{ chat: number; pk: number; text: unknown; before: unknown; at: number }>(
+    const rows = await query<{ chat: number; pk: number; text: unknown; before: unknown; beforeMine: number | null; beforeMember: number | null; at: number }>(
       sqlite3,
       chatDb,
-      `SELECT chat, pk, text, before, at FROM (` +
+      `SELECT chat, pk, text, before, beforeMine, beforeMember, at FROM (` +
         `SELECT ZCHATSESSION AS chat, Z_PK AS pk, ZISFROMME AS fromMe, substr(ZTEXT, 1, ${SAMPLE_CHARS}) AS text, ZMESSAGEDATE AS at,` +
         ` LAG(substr(ZTEXT, 1, ${SAMPLE_CHARS})) OVER (PARTITION BY ZCHATSESSION ORDER BY ZMESSAGEDATE, Z_PK) AS before,` +
+        ` LAG(ZISFROMME) OVER (PARTITION BY ZCHATSESSION ORDER BY ZMESSAGEDATE, Z_PK) AS beforeMine,` +
+        ` LAG(ZGROUPMEMBER) OVER (PARTITION BY ZCHATSESSION ORDER BY ZMESSAGEDATE, Z_PK) AS beforeMember,` +
         ` ROW_NUMBER() OVER (PARTITION BY ZCHATSESSION, ZISFROMME = 1 ORDER BY ZMESSAGEDATE DESC, Z_PK DESC) AS n` +
         ` FROM ZWAMESSAGE WHERE ZCHATSESSION IN (${pks.join(",")}) AND ${TEXT_ROW}` +
         `) WHERE fromMe = 1 AND n <= ${per}`,
       opts.signal,
     );
+    // In a group, the message before may be by someone on the skip list: it is never sent. A
+    // writer who can't be told apart counts as one while the skip list has anything on it.
+    const inGroup = (r: (typeof rows)[number]) => unitOf.get(Number(r.chat))?.kind === "group" && Number(r.beforeMine) !== 1 && typeof r.before === "string";
+    const writers = [...new Set(rows.filter(inGroup).map((r) => Number(r.beforeMember)).filter((pk) => Number.isInteger(pk) && pk > 0))];
+    const skippedWriter = new Set<number>();
+    if (skip.length > 0 && writers.length > 0) {
+      const members = await query<MemberRow>(sqlite3, chatDb, `SELECT ${memberColumns} FROM ZWAGROUPMEMBER WHERE Z_PK IN (${writers.join(",")})`, opts.signal);
+      const ids = members.map((m) => m.jid).filter(isPersonJid);
+      const [found, lidPhone] = await Promise.all([personNames(sqlite3, folder, chatDb, ids, opts.signal), lidPhones(sqlite3, folder, ids.filter((j) => JID_LID.test(j)), opts.signal)]);
+      const known = new Set(members.map((m) => Number(m.pk)));
+      for (const pk of writers) if (!known.has(pk)) skippedWriter.add(pk);
+      for (const m of members) {
+        const phone = m.jid === null ? null : JID_PHONE.test(m.jid) ? m.jid.slice(0, m.jid.indexOf("@")) : (lidPhone.get(m.jid) ?? null);
+        const names = [cleanName(m.contact), m.jid === null ? undefined : found.get(m.jid)].filter((n): n is string => typeof n === "string");
+        if (m.jid === null || onSkipList(names, phone)) skippedWriter.add(Number(m.pk));
+      }
+    }
     for (const r of rows) {
       const unit = unitOf.get(Number(r.chat));
       if (unit === undefined || typeof r.text !== "string") continue;
       const list = samples.get(unit) ?? [];
       samples.set(unit, list);
-      list.push({ at: Number(r.at), pk: Number(r.pk), before: typeof r.before === "string" ? cutSample(r.before) : null, mine: cutSample(r.text) });
+      const hidden = inGroup(r) && skip.length > 0 && (!(Number(r.beforeMember) > 0) || skippedWriter.has(Number(r.beforeMember)));
+      list.push({ at: Number(r.at), pk: Number(r.pk), before: typeof r.before === "string" && !hidden ? cutSample(r.before) : null, mine: cutSample(r.text) });
     }
   }
 
@@ -691,7 +717,7 @@ export async function studyRead(skip: string[], perChat: number, opts: ReadOpts 
     phone: u.phone,
     jid: u.jid,
     title: u.title,
-    names: u.names,
+    names: u.names.slice(0, NAMES_MAX),
     mine: u.mine,
     theirs: u.theirs,
     firstAt: iso(u.first),

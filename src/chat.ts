@@ -100,6 +100,8 @@ export const MIN_MINE = 5;
 export const MAX_CHATS = 200;
 /** Each text a study sample holds is cut to this many characters. */
 export const SAMPLE_CHARS = 300;
+/** The most names one study chat carries (a large group's members): more would fail the read's check. */
+export const NAMES_MAX = 500;
 
 const sampleText = z.string().max(SAMPLE_CHARS * 2);
 const studyOut = z
@@ -116,7 +118,7 @@ const studyOut = z
             /** A group's title; null for a person. */
             title: z.string().max(120).nullable(),
             /** People's names: a person's contact and push names, a group's members' names. */
-            names: z.array(z.string().max(120)).max(2000),
+            names: z.array(z.string().max(120)).max(NAMES_MAX),
             /** Text messages by the instructor, and by everyone else. */
             mine: z.number().int(),
             theirs: z.number().int(),

@@ -3037,7 +3037,10 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     group_unlink: ({ id: i, chat, force }) => unlinkGroup(i, chat, force === true),
     lead_set: ({ id: i, guest }) => setLead(i, guest),
     study_start: async () => {
-      if (!studying) void studyNow(false).catch(() => undefined);
+      if (studying) return { running: true };
+      // Refused at once, so the page shows why: a study never runs beside a learning run.
+      if (learning) throw new Error(LEARN_BUSY);
+      void studyNow(false).catch(() => undefined);
       return { running: true };
     },
     draft_start: async ({ id: i, chat }) => {
