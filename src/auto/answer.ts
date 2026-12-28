@@ -182,14 +182,15 @@ export function planApply(
   const set = (c: Record<string, unknown>) => {
     const lesson = b.slots.find((l) => l.id === c.lesson) ?? refuse("There is no such lesson on this booking.");
     if (HIS.includes(lesson.status)) return left(`Wanted to change ${lesson.id}, which is ${lesson.status}`);
-    if (given(c.status) && c.status !== "offered") refuse("A lesson can only be set to Offered.");
+    // The lesson's own status written back is no change.
+    if (given(c.status) && c.status !== lesson.status && c.status !== "offered") refuse("A lesson can only be set to Offered.");
     if (given(c.sport) && c.sport !== lesson.sport) left(`Wanted to change the sport of ${lesson.id}`);
     const before: LessonPoint = { date: lesson.date, start: lesson.start, status: lesson.status };
     const after: LessonPoint = {
       date: readDate(c.date) ?? before.date,
       // An odd start already in the file may be echoed back.
       start: c.start === before.start ? before.start : (readStart(c.start) ?? before.start),
-      status: given(c.status) ? "offered" : before.status,
+      status: c.status === "offered" ? "offered" : before.status,
     };
     if (after.date === before.date && after.start === before.start && after.status === before.status) return;
     if (changed.has(lesson.id)) refuse(`${lesson.id} is changed twice.`);

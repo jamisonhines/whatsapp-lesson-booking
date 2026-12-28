@@ -111,6 +111,13 @@ describe("planApply: what is added and set", () => {
       { lesson: "l4", before: { date: "2027-01-07", start: "10:00", status: "offered" }, after: { date: "2027-01-15", start: "12:00", status: "offered" } },
     ]);
   });
+  test("set moves a requested lesson, status echoed", () => {
+    expect(plan([set("l3", { date: "2027-01-15", status: "requested" })])).toEqual({
+      adds: [],
+      sets: [{ lesson: "l3", before: { date: "2027-01-06", start: "10:00", status: "requested" }, after: { date: "2027-01-15", start: "10:00", status: "requested" } }],
+      leftForYou: [],
+    });
+  });
   test("set requested to offered at the lesson's own time", () => {
     expect(plan([set("l3", { status: "offered" })]).sets[0].after).toEqual({ date: "2027-01-06", start: "10:00", status: "offered" });
   });
