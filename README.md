@@ -149,6 +149,114 @@ The Agent folder is `~/.lessons-agent` unless you set **Agent folder** to anothe
 
 The Agent's threads are hidden from the sidebar. The project itself stays there; you can collapse it.
 
+## Auto drafts and how they learn
+
+With auto drafts on, a client's message on a booking gets a reply drafted for you, and the lessons it offers are added to the booking. You read it, edit it if you like, and tap Send. It never sends anything and never notifies you: no push, badge, count or sound.
+
+It needs WhatsApp reading (above) and Claude Code on the Mac the bb server runs on.
+
+### Turning it on
+
+Add this to `settings.md`, inside the block between the two `---` lines (a copy of the template has it already):
+
+```yaml
+auto_drafts:
+  on: true
+  quiet_minutes: 2
+  files:
+    # voice: ../notes/voice.md
+    teaching: ai/teaching.md
+    learned: ai/learned.md
+  study_skip: []
+```
+
+No reload is needed. The **Auto drafts** card on the Overview shows whether it is on, the files and any problem with them, the skip list, the last learning run and a **Run study** button.
+
+The plugin then looks once a minute at the chats on your bookings (each person's private chat and linked groups). Samples, cancelled bookings and bookings paid long ago are left out, and so is a chat whose newest message is already over 48 hours old when first seen. A chat is drafted for once the client has been quiet for `quiet_minutes`, wrote last, and the booking's draft box is empty or holds an untouched auto draft. A draft you wrote or edited, or one from AI draft or the Agent, is never replaced. Typing in the reply box holds auto drafts for that booking for 3 minutes, renewed while you keep typing. At most 60 runs a day.
+
+On the page you see a **Draft ready** tag, a line above the box saying what was added ("Auto added: ..."), and sometimes "Left for you: ...". "No reply needed" and "Auto draft skipped" lines show only while auto drafts are on.
+
+### What the AI is fed
+
+A script gathers everything and makes one call. The AI has no tools.
+
+| Input | Where from | Notes |
+|---|---|---|
+| The booking | the booking file | people, levels, lessons, prices, notes, status |
+| The chats | WhatsApp on your Mac, read-only | the newest messages (up to 40) of the chat being answered; the booking's other chats as background |
+| Prices and rules | `settings.md` | the price table and your own rules |
+| Free times | your bookings, days off and calendar | the next 45 days, start by start |
+| Voice | `files.voice` | optional; only read |
+| Teaching | `files.teaching` | how you teach and answers to common questions |
+| Learned | `files.learned` | how you write; only the rules being followed |
+
+It also gets the kind of person (new or returning client, sport, private or group) and any message you tagged to answer. Each of the three files is cut at 12,000 characters.
+
+**What it never sees** while drafting: other clients' names, the titles of calendar events, why a day is blocked, or any chat that is not on a booking. A time is open or taken. A time only another client has asked for says "open, also asked for by someone else", with no name, and this booking's own lessons are marked as its own. What you write yourself in your notes and the three files is sent as written. The study, below, is different: it reads your wider history.
+
+### What it may change
+
+It may add Requested or Offered lessons, and move a lesson that is Requested or Offered (or mark a Requested one Offered).
+
+It never can book, cancel, mark done or paid, change a price, change people or levels, remove a lesson, or touch a Booked lesson. The code enforces this, not the prompt. What it wanted to do is listed under "Left for you". If it asks for a time that is taken or not allowed, nothing at all is applied and no draft is saved.
+
+If an auto draft is not used (you clear it, a newer one replaces it, or you answer in your own words while auto drafts are on), the lessons it added or moved are taken back, with a dated note such as "you answered in the chat". A lesson you have touched since is kept. An auto draft you send from WhatsApp yourself (the WhatsApp link or a paste) counts as sent: its lessons stay.
+
+### The study
+
+A one-time read of your WhatsApp history that fills `learned.md` and `teaching.md` to start with. It needs the `auto_drafts` block (`on` may still be `false`).
+
+```sh
+bb lessons study --dry-run   # the date range read and the chat count per kind; sends nothing to the AI
+bb lessons study             # or the card's Run study button
+```
+
+It reads private chats and groups where you wrote at least 5 messages (at most 200 chats), and takes samples of your messages, each with the message before it. **The samples go to the AI through your Claude Code sign-in**, as AI draft does. Kept: short style rules for each kind of person, and from client chats, questions about lessons with your answers. The study's style rules are followed right away. An answer holding a name or number from those chats is thrown away.
+
+To keep someone out, list names or numbers in `study_skip`, like `["Ben Jones"]`. Their private chat, and any chat named after them, is left out, and in groups you share their messages are not sent. Your own messages in those groups still are. If `study_skip` has a problem line, the study refuses to run.
+
+Running it again replaces the style rules the earlier study wrote, and adds only new questions. It does not shorten an over-long `learned.md`; the next nightly run that changes the file does.
+
+### Writing `teaching.md` by hand
+
+Write anything under its eight headings, in your own words:
+
+- What a first lesson is like
+- Ski or snowboard for a beginner
+- What to bring
+- Weather
+- Kids
+- Levels
+- What I teach at each level
+- Other questions
+
+Lines you write are never changed by the plugin. Only its own lines, which end in an `<!-- id: ... -->` comment, can be updated.
+
+### How `learned.md` grows
+
+Once a night (in the 03:00 hour of your `time_zone`, only with `on: true`), the plugin compares its drafts with what you really sent and asks the AI what to learn. A new style rule waits under **Seen once** until a second conversation shows it too; only then does the drafter get it. Teaching answers are added right away. Past its size limit (4,000 characters for `learned.md`, 12,000 for `teaching.md`), a file is shortened, and only if every rule survives.
+
+The run writes only `learned.md`, `teaching.md` and `changes.md`. The method is written out in [docs/learning-loop.md](docs/learning-loop.md).
+
+### Undoing a learned change
+
+`changes.md`, in the same folder as `learned.md`, lists every change with its text before and after. Open `learned.md` or `teaching.md` and delete or restore the line by hand. To stop a rule coming back, write your own line saying what you want instead: your lines are never changed.
+
+### Keeping the files in a notes folder or wiki
+
+Change the paths under `files` in `settings.md`, for example `teaching: /full/path/to/notes/teaching.md`. A path is either under the lessons folder or a full path that starts with `/` (no `~`). `changes.md` follows `learned.md`.
+
+### Commands
+
+```sh
+bb lessons auto due                 # each watched chat and whether it is due now; changes nothing
+bb lessons auto run <booking id>    # one auto draft now; --chat g2 or c1 picks the chat
+bb lessons auto learn --dry-run     # what a learning run would read; writes nothing
+bb lessons auto learn               # a learning run now, even with auto drafts off
+```
+
+`auto run` is a manual tool: it works with `on: false`, ignores the quiet time, who wrote last, the typing hold and the 60-a-day limit (its runs still count toward it). It still never replaces your draft, and refuses while a send is in progress.
+
 ## WhatsApp: read this first
 
 WhatsApp has no official way to do this for a personal account. Reading opens WhatsApp's own files on your Mac, and sending presses buttons in the WhatsApp app for you. This can break when WhatsApp updates, and it may be against WhatsApp's terms. An account could be limited or banned. Use it at your own risk.

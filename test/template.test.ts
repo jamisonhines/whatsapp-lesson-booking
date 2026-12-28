@@ -5,10 +5,11 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
 import { describe, expect, test } from "vitest";
 import { frontmatter, lessonsFingerprint, parseBooking } from "../src/booking";
+import { LEARNED_SECTIONS, LEARNED_TEMPLATE, TEACHING_HEADINGS, TEACHING_TEMPLATE } from "../src/auto/learned";
 import { parseDaysOff } from "../src/daysoff";
 import { parseInstructors } from "../src/instructors";
 import { parseRules, type Rules } from "../src/rules";
-import { parseSettings, settingsNotes, syncState } from "../src/settings";
+import { parseAutoDrafts, parseOneDayPerWeek, parseSettings, settingsNotes, syncState } from "../src/settings";
 
 const ROOT = join(__dirname, "..");
 const TEMPLATE = join(ROOT, "template");
@@ -79,6 +80,25 @@ describe("template/settings.md", () => {
       const md = `---\ncurrency: USD\nlesson_minutes: ${minutes}\nstarts: ${starts}\nprices:\n  - from_lessons: 1\n    by_people: [100]\n---\n`;
       expect(parseRules(md).problems, line).toEqual([]);
     }
+  });
+
+  test("auto drafts are there and off, with the voice file left commented out", () => {
+    const md = read("settings.md");
+    expect(parseAutoDrafts(md)).toEqual({
+      auto: { on: false, quietMinutes: 2, files: { voice: null, teaching: "ai/teaching.md", learned: "ai/learned.md" }, studySkip: [] },
+      problems: [],
+      present: true,
+    });
+    expect(md).toMatch(/^\s*# voice: \.\.\/notes\/voice\.md$/m);
+  });
+
+  test("one_day_per_week is only a commented example, which reads when uncommented", () => {
+    const md = read("settings.md");
+    expect(parseOneDayPerWeek(md)).toEqual({ rule: null, problems: [] });
+    const example = /^# one_day_per_week:\n#   days: \[mon, fri\]\n#   prefer: mon$/m.exec(md);
+    expect(example).not.toBeNull();
+    expect(parseOneDayPerWeek(`---\n${example![0].replace(/^# /gm, "")}\n---\n`)).toEqual({ rule: { days: ["mon", "fri"], prefer: "mon" }, problems: [] });
+    expect(md).toMatch(/Booked[\s\S]{0,120}blocked/);
   });
 
   test("the body is the instructor's own notes, not the key explanations", () => {
@@ -166,12 +186,26 @@ describe("template/CONTEXT.md", () => {
   });
 });
 
+describe("template/ai", () => {
+  test("the two files are the ones the plugin starts with", () => {
+    expect(read("ai/teaching.md")).toBe(TEACHING_TEMPLATE);
+    expect(read("ai/learned.md")).toBe(LEARNED_TEMPLATE);
+  });
+
+  test("every teaching heading and learned section is a ## heading", () => {
+    for (const h of TEACHING_HEADINGS) expect(read("ai/teaching.md").split("\n"), h).toContain(`## ${h}`);
+    for (const s of LEARNED_SECTIONS) expect(read("ai/learned.md").split("\n"), s).toContain(`## ${s}`);
+  });
+});
+
 describe("the whole template", () => {
   test("no real person, place, path or number, and no em dash", () => {
     const files = allFiles();
-    expect(files.length).toBeGreaterThanOrEqual(8);
-    for (const f of files) {
-      const text = read(f);
+    expect(files.length).toBeGreaterThanOrEqual(10);
+    expect(files).toEqual(expect.arrayContaining(["ai/teaching.md", "ai/learned.md"]));
+    const docs = [...files.map((f) => join("template", f)), join("docs", "learning-loop.md")];
+    for (const f of docs) {
+      const text = readFileSync(join(ROOT, f), "utf8");
       expect(text, f).not.toMatch(/\/Users\/|host_[a-z0-9]{6,}|proj_[a-z0-9]{6,}/);
       expect(text, f).not.toMatch(/(\+995|00995)[0-9 ]{7,}/);
       expect(text, f).not.toContain("\u2014");

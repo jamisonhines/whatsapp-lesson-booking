@@ -55,6 +55,31 @@ prices:
 # cancelled or sent.
 confirm_hours: 24
 
+# one_day_per_week: two days of which you work only one in any week (Monday to
+# Sunday). Once a lesson on one of them is Booked, the other is blocked that
+# week; Requested and Offered lessons do not block it. prefer is the day auto
+# drafts offer first when both are open. Take the # off the three lines to use it.
+# one_day_per_week:
+#   days: [mon, fri]
+#   prefer: mon
+
+# auto_drafts: replies written for you when a client messages, never sent. See
+# "Auto drafts and how they learn" in the plugin's README.
+auto_drafts:
+  # on: true turns auto drafts on. No reload needed.
+  on: false
+  # quiet_minutes: how long (1 to 60) a client must be quiet before a draft.
+  quiet_minutes: 2
+  # files: a path under this folder, or a full path that starts with /. voice is
+  # an optional file of your own about how you write; take the # off to use it.
+  files:
+    # voice: ../notes/voice.md
+    teaching: ai/teaching.md
+    learned: ai/learned.md
+  # study_skip: names or numbers, in quotes, that the one-time study never
+  # reads, like ["Ben Jones"].
+  study_skip: []
+
 # calendar: there is no calendar section here, so Google Calendar sync is off.
 # Adding one turns it on: see "Google Calendar" in the plugin's README for the
 # lines to add.

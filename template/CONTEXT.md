@@ -28,6 +28,7 @@ The file is **format 2** (`format: 2` on its second line). A booking lists its p
 | `draft` | the drafted reply, or `null`. The page's chat box holds it. One draft per booking |
 | `draft_chat` | the chat the draft is for (`g2` or `c1`). Set when a draft is saved (`--to` picks it; with no `--to` it is the open chat). Missing = the lead's chat. Never write it by hand |
 | `draft_for` | the lessons (dates, people, prices) the draft was written for. Saving a draft fills it in; never write it by hand. When the lessons change, the page shows an amber "This draft was written before the lessons changed" line above the box. Write a new draft to clear it |
+| `draft_by` | who made the draft: `auto`, `ai` (the AI draft button), `agent` or `you`, with a fingerprint of its text. The plugin writes it with every saved draft; never write it by hand, and an agent never writes it |
 | `reply_to` | the chat message the draft answers (who, when, its first 200 characters, and the chat it came from), or `null`; set from the page (tap a message, Reply or AI reply). It stays when the draft is saved, replaced or cleared, until the instructor removes it, and it clears after a send only when that send replied to it. AI draft and the Agent answer that message |
 | `email` | their email, or `null`. Invite by email sends the calendar invite to it (see Calendar) |
 | `sample` | `true` on made-up bookings; the page shows a "Sample" tag. Real bookings say `false` |
@@ -78,6 +79,10 @@ Every booking goes through these steps. **What's next** is the first step not do
 - **Making groups.** The + Chat menu has Make a new WhatsApp group, for the instructor only. Nothing is sent in the new group. No `bb lessons` command makes a group.
 - A draft that names another booking's person (full name or number) shows an amber "This draft mentions another client" line on the page, and `bb lessons set` prints it. It warns; it does not block.
 
+## Auto drafts
+
+Off unless `auto_drafts` in `settings.md` says `on: true`. Then the plugin drafts a reply when a client writes, and may add or move Requested and Offered lessons to match; it never sends. Each saved draft carries `draft_by`. Only the plugin replaces an auto draft, and only while nobody has edited it; a draft from anyone else is left alone. `bb lessons auto` and `bb lessons study` are the instructor's commands, not an agent's.
+
 ## Calendar
 
 Calendar sync is off unless `settings.md` has a `calendar` section. With it on, every lesson that is Booked, Done or Paid, has a date and start and is the instructor's to teach (not handed out) has one event in their Google Calendar; so does an Offered lesson that has an invite. It follows the booking files by itself: a moved lesson moves, and one that is cancelled, handed out or deleted loses its event. Sample bookings never get one.
@@ -87,7 +92,7 @@ Calendar sync is off unless `settings.md` has a `calendar` section. With it on, 
 - **Invite by email.** Only the instructor sends it, from the lesson card; no `bb lessons` command can. After that Google emails the client every change and the cancellation.
 - **Yes books it.** A Yes on an Offered lesson makes it Booked, with a dated note. An Offered invite with no Yes after `confirm_hours` is flagged amber; nothing is cancelled or sent.
 - **Heads-up.** A notice, never a hold. When a lesson lands on a date or start that another booking's lesson or a day off also uses, the page shows a pop-up, and `bb lessons lesson add` and `lesson set` print `Heads-up <lessonId>: ...` lines after `Updated <id>`. Pass every one to the instructor, and say which booking is the longer trip (more lessons).
-- **Free check.** `bb lessons free <from> <to>` lists each start in `settings.md` per day: free, a lesson (whose), asked for (requested or offered, not booked yet), or off (a day off, or busy in the calendar). Don't offer a time that is off unless the instructor says so.
+- **Free check.** `bb lessons free <from> <to>` lists each start in `settings.md` per day: free, a lesson (whose), asked for (requested or offered, not booked yet), or off (a day off, or busy in the calendar). With `one_day_per_week` in `settings.md`, a Booked lesson on one of its two days makes the other day of that week off. Don't offer a time that is off unless the instructor says so.
 
 ## Days off
 
