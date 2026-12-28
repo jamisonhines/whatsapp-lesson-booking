@@ -55,3 +55,15 @@ export function undoNote(r: RunRecord, plan: UndoPlan): string | null {
   ];
   return parts.length === 0 ? null : `Auto: took back ${parts.join(", ")}, draft not used`;
 }
+
+const squash = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/**
+ * True when one of your messages after `since` is the draft: the same words (spacing aside), or the
+ * draft with something added around it. Sent through the WhatsApp link or pasted, the draft was used.
+ */
+export function draftWasSent(draft: string, messages: { fromMe: boolean; at: string; text: string | null }[], since: string): boolean {
+  const want = squash(draft);
+  if (want === "") return false;
+  return messages.some((m) => m.fromMe && m.text !== null && Date.parse(m.at) > Date.parse(since) && squash(m.text).includes(want));
+}

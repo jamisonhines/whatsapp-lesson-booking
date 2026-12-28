@@ -7,7 +7,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import plugin from "../server";
 import { TICK_MS } from "../src/auto/watch";
-import { WHATSAPP_OFF, type ChatRead, type NewestRead } from "../src/chat";
+import { WHATSAPP_OFF, type ChatMessage, type ChatRead, type NewestRead } from "../src/chat";
 import { addDays } from "../src/tz";
 import { shortDate, todayIn } from "../src/format";
 import { fakeClaude } from "./helpers/fake-claude";
@@ -22,7 +22,7 @@ let bins: string;
 let data: string;
 let fake: ReturnType<typeof createFakePluginHost>;
 /** Per Mac: the newest message per asked key (phone digits or group id), an error, or a partial answer. Missing: not connected. */
-let macs: Record<string, { chats?: Record<string, { at: string; fromMe: boolean }>; error?: Error; partial?: boolean }>;
+let macs: Record<string, { chats?: Record<string, { at: string; fromMe: boolean }>; error?: Error; partial?: boolean; messages?: ChatMessage[]; readError?: Error }>;
 /** What a Mac says about a send it was handed (sendResult); unset: it doesn't answer. */
 let sendResult: { state: string; code: string | null; pressed: boolean | null } | undefined;
 
@@ -48,9 +48,11 @@ async function start(o: { on?: boolean; readMacs?: string; claude?: string } = {
         return sendResult;
       }
       if (call.method === "readChat") {
+        if (m.readError !== undefined) throw m.readError;
         const at = m.chats?.[call.input.phone!]?.at ?? ago(5);
         const jid = `${call.input.phone}@s.whatsapp.net`;
-        return { chats: [{ jid, name: "Cara" }], messages: [{ id: 1, fromMe: false, at, kind: "text", text: "Hi! Any time next week?" }], total: 1, newestAt: at, newestJid: jid, readAt: new Date().toISOString() } satisfies ChatRead;
+        const messages = m.messages ?? [{ id: 1, fromMe: false, at, kind: "text", text: "Hi! Any time next week?" }];
+        return { chats: [{ jid, name: "Cara" }], messages, total: messages.length, newestAt: messages.at(-1)?.at ?? null, newestJid: jid, readAt: new Date().toISOString() } satisfies ChatRead;
       }
       if (call.method !== "newest") throw new Error(`no fake for ${call.method}`);
       const keys = [...call.input.phones, ...call.input.groups];
@@ -566,5 +568,76 @@ describe("taking back what an unused auto draft changed", () => {
     } finally {
       chmodSync(runsFolder(), 0o700);
     }
+  });
+
+  /** The chat after you wrote `text` in WhatsApp yourself: the client's question, then yours. */
+  const youWrote = (text: string) => {
+    const at = new Date().toISOString();
+    macs[AIR] = {
+      chats: { [CARA]: { at, fromMe: true } },
+      messages: [
+        { id: 1, fromMe: false, at: ago(1), kind: "text", text: "Hi! Any time next week?" },
+        { id: 2, fromMe: true, at, kind: "text", text },
+      ],
+    };
+  };
+
+  test("you sent the auto draft from WhatsApp: lessons kept, draft cleared", async () => {
+    await start({ on: true, claude: fakeClaude(bins, [offer(week())]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const runId = await drafted();
+    // Sent through the page's WhatsApp link, its spacing changed on the way.
+    youWrote("Hi Cara!  How about\n10:00 that day? ");
+    tick();
+    await until(() => !bookingFile().includes("Hi Cara! How about 10:00 that day?"));
+    await sleep(200);
+    const after = await show();
+    expect(after.draft).toBeNull();
+    expect(after.slots.map((l) => l.id)).toEqual(["l1", "l2"]);
+    expect(after.notes).not.toContain("took back");
+    expect(run(runId).undone).toBeNull();
+    expect(logs()).toContain(`Auto drafts: ${ID} auto draft sent from WhatsApp`);
+    expect(logs()).not.toContain("How about");
+    expect(logs()).not.toContain(CARA);
+  });
+
+  test("you added a line to the auto draft in WhatsApp: lessons kept", async () => {
+    await start({ on: true, claude: fakeClaude(bins, [offer(week())]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const runId = await drafted();
+    youWrote("Hi Cara! How about 10:00 that day?\nBring your own boots if you have them.");
+    tick();
+    await until(() => !bookingFile().includes("Hi Cara! How about 10:00 that day?"));
+    await sleep(200);
+    const after = await show();
+    expect(after.draft).toBeNull();
+    expect(after.slots.map((l) => l.id)).toEqual(["l1", "l2"]);
+    expect(after.notes).not.toContain("took back");
+    expect(run(runId).undone).toBeNull();
+  });
+
+  test("you wrote something else from your phone: taken back", async () => {
+    await start({ on: true, claude: fakeClaude(bins, [offer(week())]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const runId = await drafted();
+    youWrote("Let me check and come back to you.");
+    tick();
+    await until(() => run(runId).undone !== null);
+    const after = await show();
+    expect(after.draft).toBeNull();
+    expect(after.slots.map((l) => l.id)).toEqual(["l1"]);
+    expect(run(runId).undone).toBe("answered-elsewhere");
+  });
+
+  test("the chat's text can't be read: taken back as before", async () => {
+    await start({ on: true, claude: fakeClaude(bins, [offer(week())]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const runId = await drafted();
+    youWrote("Hi Cara! How about 10:00 that day?");
+    macs[AIR].readError = new Error("database is locked");
+    tick();
+    await until(() => run(runId).undone !== null);
+    expect(run(runId).undone).toBe("answered-elsewhere");
+    expect((await show()).slots.map((l) => l.id)).toEqual(["l1"]);
   });
 });

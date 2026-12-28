@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import type { RunRecord } from "../src/auto/state";
-import { undoNote, undoPlan } from "../src/auto/undo";
+import { draftWasSent, undoNote, undoPlan } from "../src/auto/undo";
 import { pb } from "./helpers/rules";
 
 const booking = (slots: object[]) =>
@@ -71,5 +71,27 @@ describe("undoPlan", () => {
     // Moved again, or booked, by you: kept.
     expect(undoPlan(booking([{ ...l1, date: "2027-01-15", start: "15:00", status: "offered" }]), r)).toEqual({ remove: [], revert: [], kept: ["l1"] });
     expect(undoPlan(booking([{ ...l1, date: "2027-01-15", start: "12:00", status: "booked" }]), r)).toEqual({ remove: [], revert: [], kept: ["l1"] });
+  });
+});
+
+describe("draftWasSent", () => {
+  const DRAFT = "Hi Cara! How about 10:00 that day?";
+  const RUN_AT = "2027-01-04T06:00:00Z";
+  const mine = (text: string | null, at = "2027-01-04T06:05:00Z") => ({ fromMe: true, at, text });
+
+  test("the same words, spacing aside, count as sent", () => {
+    expect(draftWasSent(DRAFT, [mine("Hi Cara!  How about\n10:00 that day? ")], RUN_AT)).toBe(true);
+  });
+
+  test("the draft with a line added counts as sent", () => {
+    expect(draftWasSent(DRAFT, [mine(`Morning!\n${DRAFT}\nBring boots.`)], RUN_AT)).toBe(true);
+  });
+
+  test("other words, the client's copy, an older message or no text do not", () => {
+    expect(draftWasSent(DRAFT, [mine("Let me check and come back to you.")], RUN_AT)).toBe(false);
+    expect(draftWasSent(DRAFT, [{ fromMe: false, at: "2027-01-04T06:05:00Z", text: DRAFT }], RUN_AT)).toBe(false);
+    expect(draftWasSent(DRAFT, [mine(DRAFT, "2027-01-04T05:00:00Z")], RUN_AT)).toBe(false);
+    expect(draftWasSent(DRAFT, [mine(null)], RUN_AT)).toBe(false);
+    expect(draftWasSent("  ", [mine("anything")], RUN_AT)).toBe(false);
   });
 });

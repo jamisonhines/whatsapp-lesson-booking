@@ -53,7 +53,7 @@ import { dueChats, mergeNewest, TICK_MS, watchedChats, type DueChat, type Handle
 import { autoDir, latestRun, MAX_AUTO_RUNS_PER_DAY, readHandled, runsSince, writeHandled, writeRun, type RunRecord } from "./src/auto/state";
 import { AUTO_BUSY, AUTO_PAUSED, autoRun, type AutoDeps, type TakenBack } from "./src/auto/run";
 import { draftHash, draftSource } from "./src/draft-by";
-import { undoNote, undoPlan } from "./src/auto/undo";
+import { draftWasSent, undoNote, undoPlan } from "./src/auto/undo";
 import { loadAutoFiles, privateSlots, type SlotView } from "./src/auto/inputs";
 import { CHANGED_MEANWHILE } from "./src/booking";
 import { otherClientMention } from "./src/crosscheck";
@@ -2153,11 +2153,27 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   }
 
   /**
+   * True when the instructor's messages in the run's chat since the run hold the auto draft (sent through
+   * the page's WhatsApp link, or pasted). False when they don't, or the chat's text can't be read.
+   */
+  async function sentFromWhatsApp(b: Booking, r: RunRecord, draft: string): Promise<boolean> {
+    try {
+      const view = await chatFor(b, READ_LIMIT, r.tab);
+      return view.state === "ok" && draftWasSent(draft, view.messages, r.at);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * Trigger 3: a booking whose untouched auto draft's chat now has a newer message from the instructor
-   * (answered from the phone) and no page send on its way or just finished: the draft is cleared, only
-   * while it is still that text, then its run is taken back ("answered-elsewhere": the archive pairs the
-   * next message later, so nothing here counts it as not used). Clearing first keeps Send from ever
-   * sending an offer that is being taken back. Never throws.
+   * and no page send on its way or just finished. When that message is the draft itself (sent through the
+   * WhatsApp link or pasted, read from the chat's text), the draft is only cleared: the client has the
+   * offer, so its lessons stay and the record stays open, like a page send. Otherwise (answered from the
+   * phone in other words, or the text can't be read) the draft is cleared, only while it is still that
+   * text, then its run is taken back ("answered-elsewhere": the archive pairs the next message later, so
+   * nothing here counts it as not used). Clearing first keeps Send from ever sending an offer that is
+   * being taken back. Never throws; never logs the text.
    */
   async function answeredElsewhere(look: AutoLook): Promise<void> {
     const now = Date.now();
@@ -2169,7 +2185,12 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         if (r === null || r.undone !== null) continue;
         const n = look.newest.get(r.chatKey);
         if (n === undefined || n.at === null || n.fromMe !== true || Date.parse(n.at) <= Date.parse(r.at)) continue;
+        const sent = await sentFromWhatsApp(b, r, b.draft);
         if (!(await clearAutoDraft(b.id, b.draft))) continue;
+        if (sent) {
+          bb.log.info(`Auto drafts: ${b.id} auto draft sent from WhatsApp; draft cleared, its changes kept.`);
+          continue;
+        }
         await takeBack(r, "answered-elsewhere");
         bb.log.info(`Auto drafts: ${b.id} answered elsewhere; its auto draft cleared and its changes taken back.`);
       } catch {
