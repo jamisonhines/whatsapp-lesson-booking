@@ -10,7 +10,7 @@
 // page never goes stale, including after a hand edit. While settings.md's
 // rules (prices, lesson length, starts) have a problem, one panel says what to
 // fix in place of the list: nothing is priced on a guess.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { definePluginApp, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import type { Booking, DraftJob, rpcContract } from "./server";
 import type { CalendarView } from "./src/calsync";
@@ -26,6 +26,7 @@ import { CSS } from "./ui/style";
 import { THEME } from "./ui/theme";
 import { boardPath, parseRoute, routePath, type View } from "./src/route";
 import { Overview } from "./ui/Overview";
+import { readLastPage, reopenTarget, saveLastPage } from "./ui/lastPage";
 
 export type Rpc = ReturnType<typeof useRpc<typeof rpcContract>>;
 
@@ -76,7 +77,20 @@ export function LessonsPage({ subPath }: { subPath: string }) {
   const nav = useBbNavigate();
   // `from`: the view this booking was opened from, kept in the address, so Back returns there (never history.back()).
   const { id: selected, view, board, day, from, money } = parseRoute(subPath);
-  const go = (sub: string) => nav.toPluginPanel("lessons", { subPath: sub });
+  // ownGo: the last sub-path this page went to itself. bb opens the page at its top
+  // every time he comes back; then it goes back to the page he was on (ui/lastPage).
+  const ownGo = useRef<string | undefined>(undefined);
+  const go = (sub: string) => {
+    ownGo.current = sub;
+    nav.toPluginPanel("lessons", { subPath: sub });
+  };
+  useEffect(() => {
+    const back = reopenTarget(subPath, ownGo.current, readLastPage());
+    if (back !== null) go(back);
+    else saveLastPage(subPath);
+    // go is a fresh function each render; subPath alone decides.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subPath]);
   const row = rows?.find((r) => r.id === selected) ?? null;
   const openFromBoard = (id: string, view: View) => go(routePath(id, view, board === "list" ? null : boardPath(board, day)));
   // Only a phone needs this: it hides the list while a booking or the Overview is shown.
