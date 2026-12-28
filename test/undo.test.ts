@@ -37,6 +37,7 @@ describe("undoPlan", () => {
     const plan = undoPlan(booking([l1, l2]), record());
     expect(plan).toEqual({ remove: ["l2"], revert: [], kept: [] });
     expect(undoNote(record(), plan)).toBe("Auto: took back Jan 14 10:00, draft not used");
+    expect(undoNote(record(), plan, "answered-elsewhere")).toBe("Auto: took back Jan 14 10:00, you answered in the chat");
   });
 
   test("moved by you is kept", () => {

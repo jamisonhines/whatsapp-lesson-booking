@@ -476,7 +476,7 @@ describe("taking back what an unused auto draft changed", () => {
     const after = await show();
     expect(after.draft).toBeNull();
     expect(after.slots.map((l) => l.id)).toEqual(["l1"]);
-    expect(after.notes).toContain(tookBack(week()));
+    expect(after.notes).toContain(`- ${today()}: Auto: took back ${shortDate(week())} 10:00, you answered in the chat`);
     expect(run(runId).undone).toBe("answered-elsewhere");
     expect(logs()).toContain(`Auto drafts: ${ID} answered elsewhere`);
     expect(logs()).not.toContain(CARA);
@@ -679,6 +679,128 @@ describe("taking back what an unused auto draft changed", () => {
     expect(after.notes).not.toContain("took back");
     expect(run(runId).undone).toBeNull();
     expect(logs()).not.toContain("How about");
+  });
+
+  describe("the draft archive", () => {
+    const archiveDir = () => join(data, "plugins", "lessons", "data", "auto", "archive");
+    type Entry = { source: string; text: string; chat: string; kind: string; runId: string | null; files: unknown; at: string; outcome: null | { kind: string; why?: string; text?: string; via?: string } };
+    const entries = (): Entry[] =>
+      existsSync(archiveDir())
+        ? readdirSync(archiveDir())
+            .map((f) => JSON.parse(readFileSync(join(archiveDir(), f), "utf8")) as Entry)
+            .sort((a, b) => a.at.localeCompare(b.at))
+        : [];
+    const brief = () => entries().map((e) => [e.source, e.text, e.outcome === null ? "open" : (e.outcome.why ?? e.outcome.kind)]);
+    const DRAFT = "Hi Cara! How about 10:00 that day?";
+    const save = async (draft: string | null) => call("booking_patch", { id: ID, patch: { draft }, baseDraft: (await show()).draft });
+    const autoRan = async (answers: string[] = [offer(week())]) => {
+      const claude = fakeClaude(bins, answers);
+      await start({ claude });
+      macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+      return { claude, runId: await drafted() };
+    };
+
+    test("a page send links the sent text to the auto entry", async () => {
+      const { claude, runId } = await autoRan();
+      expect(entries()).toEqual([expect.objectContaining({ source: "auto", text: DRAFT, chat: "g1", runId, kind: "new client, ski, private chat", outcome: null })]);
+      expect(entries()[0].files).toEqual({ voice: null, teaching: null, learned: null });
+      // You add a line before sending: the auto entry is what gets the sent text.
+      const edited = `${DRAFT} Bring gloves.`;
+      await save(edited);
+      await fake.harness.lifecycle.dispose();
+      sendRow("handed", { text: edited, chat: "g1", handedAt: new Date().toISOString() });
+      sendResult = { state: "sent", code: "ok", pressed: true };
+      await start({ claude });
+      await until(() => bookingFile().includes("Sent from the MacBook Air"));
+      expect(entries().map((e) => [e.source, e.outcome])).toEqual([
+        ["auto", expect.objectContaining({ kind: "sent", text: edited, via: "page" })],
+        ["you", expect.objectContaining({ kind: "sent", text: edited, via: "page" })],
+      ]);
+    });
+
+    test("AI draft, Agent and page saves are archived with their source", async () => {
+      await start();
+      macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+      await call("draft_start", { id: ID });
+      await until(() => entries().length === 1);
+      expect((await cli("set", ID, "draft=From the Agent")).exitCode).toBe(0);
+      await save("Typed by hand");
+      await save("Typed by hand, then more");
+      // Saving what is already there is no new draft.
+      await save("Typed by hand, then more");
+      expect(brief()).toEqual([
+        ["ai", "Hi", "replaced"],
+        ["agent", "From the Agent", "open"],
+        ["you", "Typed by hand, then more", "open"],
+      ]);
+      await save(null);
+      expect(brief().map((e) => e[2])).toEqual(["replaced", "cleared", "cleared"]);
+      expect(logs()).not.toContain("Typed by hand");
+    });
+
+    test("clearing the auto draft resolves it cleared, from the page and the CLI", async () => {
+      await autoRan([offer(week()), offer(week())]);
+      await save(null);
+      expect(brief()).toEqual([["auto", DRAFT, "cleared"]]);
+      await drafted();
+      expect((await cli("set", ID, "draft=")).exitCode).toBe(0);
+      expect(brief().map((e) => e[2])).toEqual(["cleared", "cleared"]);
+    });
+
+    test("a replacing run resolves the old draft replaced, with or without a new one", async () => {
+      const quiet = JSON.stringify({ reply: null, no_reply_reason: "They only said thanks.", lessons: [], note: null, left_for_you: null });
+      await autoRan([offer(week()), offer(addDays(today(), 8)), quiet]);
+      await drafted();
+      expect(brief().map((e) => e[2])).toEqual(["replaced", "open"]);
+      await cli("auto", "run", ID);
+      expect(brief().map((e) => e[2])).toEqual(["replaced", "replaced"]);
+    });
+
+    test("answered in the chat: the entry stays open, also past the next auto draft", async () => {
+      const claude = fakeClaude(bins, [offer(week()), offer(addDays(today(), 8))]);
+      await start({ on: true, claude });
+      macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+      const runId = await drafted();
+      youWrote("Let me check and come back to you.");
+      tick();
+      await until(() => run(runId).undone !== null);
+      expect(brief()).toEqual([["auto", DRAFT, "open"]]);
+      expect((await show()).notes).toContain(`Auto: took back ${shortDate(week())} 10:00, you answered in the chat`);
+      macs[AIR] = { chats: { [CARA]: { at: new Date().toISOString(), fromMe: false } } };
+      await drafted();
+      expect(brief().map((e) => e[2])).toEqual(["open", "open"]);
+      await save(null);
+      expect(brief().map((e) => e[2])).toEqual(["open", "cleared"]);
+    });
+
+    test("sent from WhatsApp then cleared: the entry stays open", async () => {
+      await autoRan();
+      youWrote(DRAFT);
+      await save(null);
+      expect(brief()).toEqual([["auto", DRAFT, "open"]]);
+    });
+
+    test("an archive that can't be written never fails the draft write", async () => {
+      await start();
+      mkdirSync(archiveDir(), { recursive: true });
+      chmodSync(archiveDir(), 0o500);
+      try {
+        expect((await cli("set", ID, "draft=Secret words")).exitCode).toBe(0);
+        expect((await show()).draft).toBe("Secret words");
+        expect(logs()).toContain(`${ID}: the draft archive could not be written`);
+        expect(logs()).not.toContain("Secret words");
+      } finally {
+        chmodSync(archiveDir(), 0o700);
+      }
+    });
+
+    test("the archive is under plugins/lessons/data/auto/archive and nothing is written to the lessons folder", async () => {
+      await start();
+      const before = files(root);
+      expect((await cli("set", ID, "draft=Hello")).exitCode).toBe(0);
+      expect(entries()).toHaveLength(1);
+      expect(files(root)).toEqual(before);
+    });
   });
 });
 

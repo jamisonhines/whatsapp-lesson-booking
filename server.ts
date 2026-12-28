@@ -54,7 +54,8 @@ import { allRuns, autoDir, latestRun, MAX_AUTO_RUNS_PER_DAY, readHandled, runsSi
 import { AUTO_BUSY, AUTO_PAUSED, autoRun, type AutoDeps, type TakenBack } from "./src/auto/run";
 import { draftHash, draftSource } from "./src/draft-by";
 import { draftWasSent, undoNote, undoPlan } from "./src/auto/undo";
-import { loadAutoFiles, privateSlots, type AutoFile, type SlotView } from "./src/auto/inputs";
+import { addEntry, convId, newEntryId, pruneEntries, resolveOpen, type ArchiveEntry } from "./src/auto/archive";
+import { loadAutoFiles, personKind, privateSlots, type AutoFile, type SlotView } from "./src/auto/inputs";
 import { fillAutoLines } from "./src/auto/view";
 import { CHANGED_MEANWHILE } from "./src/booking";
 import { otherClientMention } from "./src/crosscheck";
@@ -999,7 +1000,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       const output = await runClaude(s.claudePath, s.draftModel, buildPrompt({ booking, today: await localToday(), chats, target, replyTo: tagged, rules, who: await readPlace(), instructorNotes: await readNotes(), chatOff }), { signal: stopRuns.signal });
       const draft = extractDraft(output);
       if (disposed) return;
-      await oneAtATime(bookingId, () => writeDraftIfUnchanged(d, bookingId, draft, expected, new Date(), rules, "ai"));
+      const saved = await oneAtATime(bookingId, () => writeDraftIfUnchanged(d, bookingId, draft, expected, new Date(), rules, "ai"));
+      await archiveDraft(booking, saved);
       drafting.delete(bookingId);
     } catch (cause) {
       if (disposed) return;
@@ -1483,6 +1485,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
 
     const lead = b.guests[0];
     const draftText = inviteDraft(firstWord(lead?.name ?? b.client), email, sent.map((l) => `${dayText(l.date!)}, ${timeRange(l.start!, lessonMinutes)}`));
+    let written: Booking | null = null;
     try {
       const draft = await write(bookingId, async (dd): Promise<Invited["draft"]> => {
         const rules = await needRules();
@@ -1491,7 +1494,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         let saved: Invited["draft"] = "kept-yours";
         if (now.draft === null) {
           try {
-            await patchBooking(dd, bookingId, { ...address, draft: draftText, draft_chat: lead?.id ?? "g1" }, { baseDraft: null, by: "you" }, rules);
+            written = await patchBooking(dd, bookingId, { ...address, draft: draftText, draft_chat: lead?.id ?? "g1" }, { baseDraft: null, by: "you" }, rules);
             saved = "saved";
           } catch (cause) {
             // A draft appeared meanwhile: it is never written over.
@@ -1501,6 +1504,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         if (saved === "kept-yours" && address.email !== undefined) await patchBooking(dd, bookingId, address, {}, rules);
         await addBookingNote(dd, bookingId, `Calendar invite sent to ${email} for ${sent.map(whenWords).join(", ")}`, await localToday(), new Date(), rules);
         return saved;
+      }).finally(async () => {
+        if (written !== null) await archiveDraft(null, written);
       });
       return { invited, already, failed, draft, draftText };
     } catch (cause) {
@@ -1777,6 +1782,12 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   async function afterSent(row: SendRow): Promise<void> {
     const d = await dir();
     const replied = row.reply === true;
+    // Rows from before drafts had a tab have no chat: the nightly pairing takes those.
+    const chat = row.chat;
+    if (chat !== undefined) {
+      const sent = { kind: "sent", text: row.text, at: new Date().toISOString(), via: "page" } as const;
+      await archived(row.bookingId, () => resolveOpen(autoFolder, row.bookingId, chat, sent, row.text));
+    }
     await oneAtATime(row.bookingId, async () => {
       // Needs no rules: a send that went is noted, and its draft cleared, even while settings.md has a problem.
       const first = row.text.replace(/\s+/g, " ").trim();
@@ -2144,7 +2155,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       for (const v of plan.revert) p = updateLesson(p, v.lessonId, { date: v.to.date, start: v.to.start, status: v.to.status }, rules);
       await patchBooking(d, record.bookingId, { slots: p.slots }, { baseHash: partHash(b) }, rules);
       changed();
-      const note = undoNote(record, plan);
+      const note = undoNote(record, plan, why);
       if (note === null) return true;
       try {
         await addBookingNote(d, record.bookingId, note, await localToday(), new Date(), rules);
@@ -2159,33 +2170,98 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     return noted ? "done" : "note-failed";
   }
 
+  // ---- The draft archive: every draft saved, and what became of it. Always after the booking's queue work. ----
+
+  /** Archive work, one at a time. It never fails the draft write it follows; the log gets the booking id only. */
+  function archived(bookingId: string, work: () => Promise<void>): Promise<void> {
+    return oneAtATime("auto.archive", work).catch(() => bb.log.warn(`Auto drafts: ${bookingId}: the draft archive could not be written.`));
+  }
+
+  /** The tab a booking's draft is for. */
+  const draftTab = (b: Booking) => b.draft_chat ?? b.guests[0]?.id ?? "g1";
+
+  const notUsed = (why: "cleared" | "replaced") => ({ kind: "not-used", at: new Date().toISOString(), why }) as const;
+
+  /** The draft `was` held is gone, or a new one took its place: its open entries are not used. */
+  function draftDropped(was: Booking, why: "cleared" | "replaced"): Promise<void> {
+    const text = was.draft;
+    if (text === null || was.sample) return Promise.resolve();
+    return archived(was.id, () => resolveOpen(autoFolder, was.id, draftTab(was), notUsed(why), text));
+  }
+
+  /**
+   * Archives the draft a write left on `now`; `was` is the booking before it. A save that changes neither
+   * the text nor its chat is no new draft (an auto run's always is: it has its own run). A machine's
+   * draft over another one replaces that one.
+   */
+  async function archiveDraft(was: Booking | null, now: Booking, run?: { id: string; kind: string; files: RunRecord["files"] }): Promise<void> {
+    const text = now.draft;
+    const source = draftSource(now);
+    if (text === null || source === null || now.sample) return;
+    const chat = draftTab(now);
+    const before = was !== null && was.draft !== null ? was : null;
+    if (run === undefined && before !== null && before.draft === text && draftTab(before) === chat) return;
+    const at = new Date().toISOString();
+    if (before !== null && source !== "you") await draftDropped(before, "replaced");
+    await archived(now.id, async () => {
+      const tab = bookingChats(now).find((t) => t.key === chat);
+      let kind = run?.kind ?? "";
+      if (run === undefined && tab !== undefined) kind = personKind(now, tab, await listBookings(await dir(), await needRules()).catch(() => []));
+      const entry: ArchiveEntry = {
+        id: newEntryId(),
+        bookingId: now.id,
+        chat,
+        chatJid: tab?.jid ?? null,
+        conv: convId(now.id, chat),
+        at,
+        source,
+        text,
+        kind,
+        runId: run?.id ?? null,
+        files: run?.files ?? null,
+        outcome: null,
+        learnedAt: null,
+        over: before !== null && draftTab(before) === chat,
+      };
+      await addEntry(autoFolder, entry);
+    });
+  }
+
   /** Clears the booking's draft only while it is still `text` by auto, in the booking's queue; false when it is not. */
-  function clearAutoDraft(bookingId: string, text: string): Promise<boolean> {
-    return write(bookingId, async (dd) => {
+  async function clearAutoDraft(bookingId: string, text: string, why?: "replaced"): Promise<boolean> {
+    let was: Booking | null = null;
+    const cleared = await write(bookingId, async (dd) => {
       const rules = await needRules();
       const b = await readBooking(dd, bookingId, rules);
       if (b.draft !== text || draftSource(b) !== "auto") return false;
       await patchBooking(dd, bookingId, { draft: null }, { baseDraft: text }, rules);
+      was = b;
       return true;
     });
+    // Without `why` the entry stays open: you answered in the chat, and the nightly run pairs it.
+    if (was !== null && why !== undefined) await draftDropped(was, why);
+    return cleared;
   }
 
   /**
-   * Trigger 1, for clears from the page save and the CLI only (never a send's clean-up): `was`, read in
-   * the clearing write, held an untouched auto draft that `now` no longer has, so the run that wrote it
-   * is taken back, unless the chat shows the draft was sent from WhatsApp first. Call it once that
-   * write's queue work has finished. Never throws; never logs the text.
+   * After a write by the page or the CLI (never a send's clean-up), with `was` read in that write: the
+   * new draft is archived; a cleared one is not used, unless it was an auto draft the chat shows was
+   * sent from WhatsApp first. Trigger 1: a cleared untouched auto draft has the run that wrote it taken
+   * back. Call it once that write's queue work has finished. Never throws; never logs the text.
    */
-  async function afterClear(was: Booking | null, now: Booking): Promise<void> {
-    if (was === null || was.draft === null || now.draft !== null || draftSource(was) !== "auto") return;
+  async function afterDraftWrite(was: Booking | null, now: Booking): Promise<void> {
+    if (now.draft !== null) return archiveDraft(was, now);
+    if (was === null || was.draft === null) return;
+    if (draftSource(was) !== "auto") return draftDropped(was, "cleared");
     try {
       const r = await runFor(was.id, draftHash(was.draft));
-      if (r === null || r.undone !== null) return;
+      if (r === null || r.undone !== null) return await draftDropped(was, "cleared");
       // Sent from WhatsApp before it was cleared: the client has the offer, so it stays.
       if (await sentFromWhatsApp(was, r, was.draft)) {
         bb.log.info(`Auto drafts: ${was.id} auto draft sent from WhatsApp, then cleared; its changes kept.`);
         return;
       }
+      await draftDropped(was, "cleared");
       await takeBack(r, "cleared");
     } catch {
       bb.log.warn(`Auto drafts: ${was.id}: the cleared auto draft's lessons could not be taken back.`);
@@ -2306,7 +2382,16 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     addNote: async (bookingId, text) => {
       await write(bookingId, async (dd) => addBookingNote(dd, bookingId, text, await localToday(), new Date(), await needRules()));
     },
-    writeDraft: (bookingId, text, expected) => write(bookingId, async (dd) => writeDraftIfUnchanged(dd, bookingId, text, expected, new Date(), await needRules(), "auto")),
+    writeDraft: async (bookingId, text, expected, run) => {
+      let was: Booking | null = null;
+      const saved = await write(bookingId, async (dd) => {
+        const rules = await needRules();
+        was = await readBooking(dd, bookingId, rules).catch(() => null);
+        return writeDraftIfUnchanged(dd, bookingId, text, expected, new Date(), rules, "auto");
+      });
+      await archiveDraft(was, saved, run);
+      return saved;
+    },
     takeBack,
     runFor,
     clearDraft: clearAutoDraft,
@@ -2375,12 +2460,24 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     return out;
   }
 
+  /** The day (UTC) old drafts and run records were last pruned. */
+  let prunedOn = "";
+  async function pruneDaily(): Promise<void> {
+    const now = new Date();
+    const day = now.toISOString().slice(0, 10);
+    if (day === prunedOn) return;
+    prunedOn = day;
+    await oneAtATime("auto.archive", () => pruneEntries(autoFolder, now)).catch(() => bb.log.warn("Auto drafts: old drafts could not be pruned."));
+  }
+
   /** One look a minute while auto drafts are on: marks chats seen first with only old messages, and drafts for the first due chat. */
   let ticking = false;
   async function autoTick(): Promise<void> {
     if (disposed || ticking) return;
     ticking = true;
     try {
+      // Drafts are archived whether auto drafts are on or not.
+      await pruneDaily();
       if (await noFolder()) return;
       const auto = await readAuto();
       if (!auto.on || (await readRules()).rules === null || (await whatsappOff())) return;
@@ -2491,8 +2588,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       changed();
       return out;
     });
-    // An auto draft dropped with its group is a clear: after the write's queue work (R9).
-    await afterClear(was, out);
+    // A draft dropped with its group is a clear: after the write's queue work (R9).
+    if (was !== null && out.draft === null) await afterDraftWrite(was, out);
     return out;
   }
 
@@ -2561,12 +2658,12 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     booking_patch: async ({ id: i, patch, baseHash, baseDraft }) => {
       const { was, b } = await write(i, async (d) => {
         const rules = await needRules();
-        // What the draft was, for a clear of an auto draft (read in this same queue work).
+        // What the draft was, for the archive and a clear of an auto draft (read in this same queue work).
         const was = patch.draft === undefined ? null : await readBooking(d, i, rules).catch(() => null);
         return { was, b: await patchBooking(d, i, patch as BookingPatch, { baseHash, baseDraft, by: "you" }, rules) };
       });
       // Its queue work is done: a take back may now wait on the booking's queue (R9).
-      await afterClear(was, b);
+      if ("draft" in patch) await afterDraftWrite(was, b);
       // A draft saved by hand replaces a failed Redraft's message.
       if ("draft" in patch && drafting.get(i)?.running === false) {
         drafting.delete(i);
@@ -2765,7 +2862,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
             const was = patch.draft === undefined ? null : await readBooking(dd, target, rules).catch(() => null);
             return { was, b: await patchBooking(dd, target, patch, { by: "agent" }, rules) };
           });
-          await afterClear(was, b);
+          if (patch.draft !== undefined) await afterDraftWrite(was, b);
           // A draft naming another booking's person is saved, and the writer (often the Agent) is told.
           const warning = typeof patch.draft === "string" ? (await readBooking(d, target, await needRules())).otherClientWarning : null;
           if (warning !== null && !json) return { exitCode: 0, stdout: `Updated ${b.id}\nWARNING: ${warning}` };

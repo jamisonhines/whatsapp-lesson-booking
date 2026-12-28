@@ -1,7 +1,7 @@
 // Auto drafts' own records, in the plugin's data folder (never the lessons folder): per chat, the
 // newest message time the watcher has handled, so a reload never drafts twice; and one record per run.
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, rename, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { LessonStatus, Sport } from "../booking";
 import type { LessonPoint } from "./answer";
@@ -13,7 +13,7 @@ export const autoDir = (ownData: string): string => join(ownData, "auto");
 const handledPath = (dir: string) => join(dir, "handled.json");
 
 /** Replaces a whole file at once: a write cut off half way leaves the old file. Private (600). */
-async function writeWhole(path: string, text: string): Promise<void> {
+export async function writeWhole(path: string, text: string): Promise<void> {
   const tmp = `${path}.tmp`;
   await writeFile(tmp, text, { mode: 0o600 });
   await rename(tmp, path);
@@ -126,6 +126,11 @@ async function records(dir: string, since?: number): Promise<RunRecord[]> {
     }
   }
   return out;
+}
+
+/** Deletes the records of runs that started before `cutoff` (ms). */
+export async function pruneRuns(dir: string, cutoff: number): Promise<void> {
+  for (const r of await records(dir)) if (Date.parse(r.at) < cutoff) await rm(runPath(dir, r.id), { force: true });
 }
 
 /** Every run record there is. */

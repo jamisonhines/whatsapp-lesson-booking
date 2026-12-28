@@ -44,8 +44,9 @@ const word = (status: string) => status.charAt(0).toUpperCase() + status.slice(1
 /**
  * The dated note for a take back, like "Auto: took back Jan 14 10:00, draft not used" or "Auto: took
  * back l2 at Jan 15 12:00 (now no date, Requested), draft not used"; null when nothing was taken back.
+ * It ends "you answered in the chat" instead when that is `why`.
  */
-export function undoNote(r: RunRecord, plan: UndoPlan): string | null {
+export function undoNote(r: RunRecord, plan: UndoPlan, why?: RunRecord["undone"]): string | null {
   const parts = [
     ...r.added.filter((a) => plan.remove.includes(a.lessonId)).map((a) => (a.date === null ? "a lesson with no date" : when(a))),
     ...plan.revert.map((v) => {
@@ -53,7 +54,7 @@ export function undoNote(r: RunRecord, plan: UndoPlan): string | null {
       return `${v.lessonId}${after === undefined ? "" : ` at ${when(after)}`} (now ${when(v.to)}, ${word(v.to.status)})`;
     }),
   ];
-  return parts.length === 0 ? null : `Auto: took back ${parts.join(", ")}, draft not used`;
+  return parts.length === 0 ? null : `Auto: took back ${parts.join(", ")}, ${why === "answered-elsewhere" ? "you answered in the chat" : "draft not used"}`;
 }
 
 const squash = (text: string) => text.replace(/\s+/g, " ").trim();

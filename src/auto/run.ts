@@ -40,7 +40,7 @@ export type AutoDeps = {
   applyLessons(bookingId: string, plan: ApplyPlan, baseHash: string): Promise<Booking>;
   addNote(bookingId: string, text: string): Promise<void>;
   /** Saves the draft by "auto"; refuses when the draft or its chat changed since `expected`. */
-  writeDraft(bookingId: string, text: string, expected: { draft: string | null; draftFor: string; draftChat: DraftTarget }): Promise<Booking>;
+  writeDraft(bookingId: string, text: string, expected: { draft: string | null; draftFor: string; draftChat: DraftTarget }, run: Pick<RunRecord, "id" | "kind" | "files">): Promise<Booking>;
   /**
    * Takes back what run `record` changed that is still as it left it, and sets `record.undone`.
    * Throws when the lessons could not be taken back (then nothing changed and `undone` stays null).
@@ -53,8 +53,8 @@ export type AutoDeps = {
   draftSent(b: Booking, record: RunRecord, draft: string): Promise<boolean>;
   /** The booking's newest run whose draft had this draftHash; null when none is on record. */
   runFor(bookingId: string, hash: string): Promise<RunRecord | null>;
-  /** Clears the draft only while it is still this very text by auto; false when it is not. */
-  clearDraft(bookingId: string, text: string): Promise<boolean>;
+  /** Clears the draft only while it is still this very text by auto; false when it is not. `why` "replaced": this run replaces it. */
+  clearDraft(bookingId: string, text: string, why?: "replaced"): Promise<boolean>;
 };
 
 /** A take back that went through: "note-failed" when its lessons went back but the dated note could not be saved. */
@@ -150,10 +150,10 @@ async function replace(deps: AutoDeps, record: RunRecord, chat: WatchedChat & { 
     else if (!mayAutoReplace(fresh)) out = ended(record, "skipped", DRAFT_WHY[draftSource(fresh) as keyof typeof DRAFT_WHY]);
     else out = await draftFrom(deps, record, chat, fresh);
   } catch (cause) {
-    await deps.clearDraft(b.id, old).catch(() => false);
+    await deps.clearDraft(b.id, old, "replaced").catch(() => false);
     throw cause;
   }
-  if (out.outcome !== "drafted") await deps.clearDraft(b.id, old).catch(() => false);
+  if (out.outcome !== "drafted") await deps.clearDraft(b.id, old, "replaced").catch(() => false);
   return out;
 }
 
@@ -232,7 +232,7 @@ async function draftFrom(deps: AutoDeps, record: RunRecord, chat: WatchedChat & 
 
   try {
     // Last, so draft_for matches the lessons as they now are and no stale-draft line shows.
-    const saved = await deps.writeDraft(b.id, answer.reply, { draft: b.draft, draftFor: lessonsFingerprint(after, rules.currency), draftChat: { key: target.key, jid: target.jid, phone: target.phone } });
+    const saved = await deps.writeDraft(b.id, answer.reply, { draft: b.draft, draftFor: lessonsFingerprint(after, rules.currency), draftChat: { key: target.key, jid: target.jid, phone: target.phone } }, record);
     record.draftHash = saved.draft === null ? null : draftHash(saved.draft);
   } catch (cause) {
     const why = errorText(cause);
