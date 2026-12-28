@@ -84,7 +84,7 @@ test("invite on an offered lesson makes its event, adds the guest, saves the dra
   expect(out).toEqual({ invited: ["l1"], already: [], failed: [], draft: "saved", draftText: DRAFT });
   expect(events()).toMatchObject([{ marker: `${ID}/l1`, guests: [{ email: EMAIL, answer: "needsAction" }] }]);
   expect(file()).toContain(`draft: ${JSON.stringify(DRAFT)}`);
-  // Jaymo pressed Invite, so the draft counts as theirs and is never replaced.
+  // The instructor pressed Invite, so the draft counts as theirs and is never replaced.
   expect(file()).toContain(`draft_by: ${JSON.stringify({ by: "you", hash: draftHash(DRAFT) })}`);
   expect(file()).toMatch(/draft_chat: "?g1"?/);
   expect(file()).toContain(`Calendar invite sent to ${EMAIL} for Fri 22 Jan 10:00`);

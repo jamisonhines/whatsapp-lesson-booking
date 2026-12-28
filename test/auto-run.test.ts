@@ -145,7 +145,7 @@ describe("autoRun", () => {
     expect(readFileSync(join(dir, "cara-2027-01.md"), "utf8")).toBe(before);
   });
 
-  test("the draft write is refused (Jaymo saved meanwhile): the run's lesson is taken back and his draft kept", async () => {
+  test("the draft write is refused (you saved meanwhile): the run's lesson is taken back and your draft kept", async () => {
     outputs = [answer({ lessons: [OFFER] })];
     beforeDraft = () => {
       const path = join(dir, "cara-2027-01.md");
