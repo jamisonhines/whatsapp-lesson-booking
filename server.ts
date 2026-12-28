@@ -2139,13 +2139,19 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   /**
    * Trigger 1, for clears from the page save and the CLI only (never a send's clean-up): `was`, read in
    * the clearing write, held an untouched auto draft that `now` no longer has, so the run that wrote it
-   * is taken back. Call it once that write's queue work has finished. Never throws.
+   * is taken back, unless the chat shows the draft was sent from WhatsApp first. Call it once that
+   * write's queue work has finished. Never throws; never logs the text.
    */
   async function afterClear(was: Booking | null, now: Booking): Promise<void> {
     if (was === null || was.draft === null || now.draft !== null || draftSource(was) !== "auto") return;
     try {
       const r = await runFor(was.id, draftHash(was.draft));
       if (r === null || r.undone !== null) return;
+      // Sent from WhatsApp before it was cleared: the client has the offer, so it stays.
+      if (await sentFromWhatsApp(was, r, was.draft)) {
+        bb.log.info(`Auto drafts: ${was.id} auto draft sent from WhatsApp, then cleared; its changes kept.`);
+        return;
+      }
       await takeBack(r, "cleared");
     } catch {
       bb.log.warn(`Auto drafts: ${was.id}: the cleared auto draft's lessons could not be taken back.`);
@@ -2176,16 +2182,19 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
    * being taken back. Never throws; never logs the text.
    */
   async function answeredElsewhere(look: AutoLook): Promise<void> {
-    const now = Date.now();
-    const settling = (id: string) => look.rows.some((r) => r.bookingId === id && !r.dry && r.finishedAt !== null && now - Date.parse(r.finishedAt) < SEND_SETTLE_MS);
+    /** A page send on its way, or finished in the last SEND_SETTLE_MS. */
+    const sendNear = (rows: SendRow[], id: string) =>
+      sendingOn(rows, id) || rows.some((r) => r.bookingId === id && !r.dry && r.finishedAt !== null && Date.now() - Date.parse(r.finishedAt) < SEND_SETTLE_MS);
     for (const b of look.bookings) {
-      if (b.draft === null || draftSource(b) !== "auto" || look.busy.has(b.id) || sendingOn(look.rows, b.id) || settling(b.id)) continue;
+      if (b.draft === null || draftSource(b) !== "auto" || look.busy.has(b.id) || sendNear(look.rows, b.id)) continue;
       try {
         const r = await runFor(b.id, draftHash(b.draft));
         if (r === null || r.undone !== null) continue;
         const n = look.newest.get(r.chatKey);
         if (n === undefined || n.at === null || n.fromMe !== true || Date.parse(n.at) <= Date.parse(r.at)) continue;
         const sent = await sentFromWhatsApp(b, r, b.draft);
+        // A page Send may have started during the chat read.
+        if (sendNear(await listRows(sendsDir), b.id)) continue;
         if (!(await clearAutoDraft(b.id, b.draft))) continue;
         if (sent) {
           bb.log.info(`Auto drafts: ${b.id} auto draft sent from WhatsApp; draft cleared, its changes kept.`);
@@ -2267,6 +2276,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     takeBack,
     runFor,
     clearDraft: clearAutoDraft,
+    draftSent: sentFromWhatsApp,
   };
 
   /** True while an auto run (the tick's or the CLI's) is going: one at a time, across every booking. */

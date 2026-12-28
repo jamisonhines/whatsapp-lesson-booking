@@ -46,6 +46,11 @@ export type AutoDeps = {
    * Throws when the lessons could not be taken back (then nothing changed and `undone` stays null).
    */
   takeBack(record: RunRecord, why: NonNullable<RunRecord["undone"]>): Promise<TakenBack>;
+  /**
+   * True when the instructor's messages in `record`'s chat since the run hold `draft` (sent through the
+   * WhatsApp link, or pasted); false when they don't or the chat's text can't be read. Read only.
+   */
+  draftSent(b: Booking, record: RunRecord, draft: string): Promise<boolean>;
   /** The booking's newest run whose draft had this draftHash; null when none is on record. */
   runFor(bookingId: string, hash: string): Promise<RunRecord | null>;
   /** Clears the draft only while it is still this very text by auto; false when it is not. */
@@ -112,12 +117,23 @@ export async function autoRun(deps: AutoDeps, chat: WatchedChat & { at: string }
  * Over an untouched auto draft: the run that wrote it is taken back first ("replaced"), then the
  * booking is read again and the run drafts from that read. A run that then ends without a draft of its
  * own (no reply, skipped, or an error) clears the old draft too, only while it is still that very text,
- * so Send can never send an offer the booking no longer holds.
+ * so Send can never send an offer the booking no longer holds. A draft the chat shows was already sent
+ * from WhatsApp is not replaced: the client has its offer, so it is only cleared (while still that
+ * text), nothing is taken back, and the run goes on as over no draft.
  */
 async function replace(deps: AutoDeps, record: RunRecord, chat: WatchedChat & { at: string }, b: Booking): Promise<RunRecord> {
   const old = b.draft as string;
   const prior = await deps.runFor(b.id, draftHash(old));
   if (prior === null) return ended(record, "skipped", "the auto draft's run is not on record");
+  if (prior.undone === null && (await deps.draftSent(b, prior, old))) {
+    await deps.clearDraft(b.id, old);
+    const fresh = await deps.readBooking(b.id);
+    const refused = unwritable(fresh);
+    if (refused !== null) return ended(record, "skipped", refused);
+    // Only a draft written meanwhile is here now: it is never replaced.
+    if (fresh.draft !== null) return ended(record, "skipped", draftSource(fresh) === "auto" ? "the sent auto draft could not be cleared" : DRAFT_WHY[draftSource(fresh) as keyof typeof DRAFT_WHY]);
+    return draftFrom(deps, record, chat, fresh);
+  }
   // A run already taken back (its draft could not be cleared then) has nothing left to take.
   if (prior.undone === null) {
     try {

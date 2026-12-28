@@ -640,4 +640,45 @@ describe("taking back what an unused auto draft changed", () => {
     expect(run(runId).undone).toBe("answered-elsewhere");
     expect((await show()).slots.map((l) => l.id)).toEqual(["l1"]);
   });
+
+  test("sent from WhatsApp, the client answered before the tick: the next run keeps the first offer", async () => {
+    const w8 = addDays(today(), 8);
+    await start({ claude: fakeClaude(bins, [offer(week()), offer(w8)]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const first = await drafted();
+    // You sent the auto draft through the WhatsApp link; the client answered at once.
+    const sentAt = new Date().toISOString();
+    await sleep(5);
+    const answeredAt = new Date().toISOString();
+    macs[AIR] = {
+      chats: { [CARA]: { at: answeredAt, fromMe: false } },
+      messages: [
+        { id: 1, fromMe: false, at: ago(1), kind: "text", text: "Hi! Any time next week?" },
+        { id: 2, fromMe: true, at: sentAt, kind: "text", text: "Hi Cara! How about 10:00 that day?" },
+        { id: 3, fromMe: false, at: answeredAt, kind: "text", text: "Could my friend come too, another day?" },
+      ],
+    };
+    expect(await cli("auto", "run", ID)).toMatchObject({ exitCode: 0, stdout: `drafted\nAuto added: ${shortDate(w8)}, 10:00, Offered` });
+    const after = await show();
+    expect(after.slots.filter((l) => l.status === "offered").map((l) => l.date)).toEqual([week(), w8]);
+    expect(after.notes).not.toContain("took back");
+    expect(run(first).undone).toBeNull();
+    expect(logs()).not.toContain("How about");
+  });
+
+  test("sent from WhatsApp, then cleared on the page: lessons kept", async () => {
+    await start({ claude: fakeClaude(bins, [offer(week())]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const runId = await drafted();
+    youWrote("Hi Cara! How about 10:00 that day?");
+    const b = await show();
+    await call("booking_patch", { id: ID, patch: { draft: null }, baseDraft: b.draft });
+    const after = await show();
+    expect(after.draft).toBeNull();
+    expect(after.slots.map((l) => l.id)).toEqual(["l1", "l2"]);
+    expect(after.notes).not.toContain("took back");
+    expect(run(runId).undone).toBeNull();
+    expect(logs()).not.toContain("How about");
+  });
 });
+

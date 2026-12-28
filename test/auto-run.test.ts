@@ -28,6 +28,8 @@ let calls: string[];
 let beforeDraft: () => void;
 /** Earlier runs' records, as the server keeps them. */
 let saved: RunRecord[];
+/** What the chat says about the old auto draft: sent from WhatsApp, or not (or not readable). */
+let sentAlready: boolean;
 
 const fileText = (client: string, phone: string, extra = "") =>
   `---\nformat: 2\nclient: "${client}"\nwhatsapp: "+${phone}"\nsport: "ski"\nguests: [{"id":"g1","name":"${client}","whatsapp":"+${phone}","level":null}]\nslots: [{"id":"l1","date":null,"start":null,"status":"requested","sport":"ski","guests":["g1"]}]\n${extra}email: null\nsample: false\ncreated: "2026-12-30T08:00:00Z"\nupdated: "2026-12-30T08:00:00Z"\n---\n\n## Notes\n`;
@@ -84,6 +86,10 @@ const deps = (): AutoDeps => ({
     record.undone = why;
     return "done";
   },
+  draftSent: async () => {
+    calls.push("chat");
+    return sentAlready;
+  },
   runFor: async (id, hash) => saved.filter((r) => r.bookingId === id && r.draftHash === hash).at(-1) ?? null,
   clearDraft: async (id, text) => {
     calls.push("clear");
@@ -102,6 +108,7 @@ beforeEach(() => {
   calls = [];
   beforeDraft = () => {};
   saved = [];
+  sentAlready = false;
 });
 
 describe("autoRun", () => {
@@ -285,7 +292,7 @@ describe("autoRun over an untouched auto draft", () => {
     outputs = [answer({ reply: "Hi Cara! Jan 12 at 10:00 then?", lessons: [{ ...OFFER, date: "2027-01-12" }] })];
     const r2 = await autoRun(deps(), CHAT);
     expect(r2).toMatchObject({ outcome: "drafted", added: [{ lessonId: "l2", date: "2027-01-12" }] });
-    expect(calls).toEqual(["takeBack replaced", "model", "lessons", "note", "draft"]);
+    expect(calls).toEqual(["chat", "takeBack replaced", "model", "lessons", "note", "draft"]);
     expect(r1.undone).toBe("replaced");
     // The prompt came from the read after the take back: Jan 11 is open again.
     expect(prompts.at(-1)).toContain("Mon 11 Jan: 10:00 open");
@@ -299,7 +306,7 @@ describe("autoRun over an untouched auto draft", () => {
     outputs = [answer({ reply: null, no_reply_reason: "They only said thanks." })];
     const r2 = await autoRun(deps(), CHAT);
     expect(r2).toMatchObject({ outcome: "no-reply" });
-    expect(calls).toEqual(["takeBack replaced", "model", "clear"]);
+    expect(calls).toEqual(["chat", "takeBack replaced", "model", "clear"]);
     const b = await read();
     expect(b.draft).toBeNull();
     expect(b.slots.map((l) => l.id)).toEqual(["l1"]);
@@ -308,7 +315,7 @@ describe("autoRun over an untouched auto draft", () => {
   test("a model error after the take back clears the old auto draft, then throws", async () => {
     await first();
     await expect(autoRun(deps(), CHAT)).rejects.toThrow("The AI stopped with an error.");
-    expect(calls).toEqual(["takeBack replaced", "model", "clear"]);
+    expect(calls).toEqual(["chat", "takeBack replaced", "model", "clear"]);
     expect((await read()).draft).toBeNull();
   });
 
@@ -330,4 +337,19 @@ describe("autoRun over an untouched auto draft", () => {
     expect(r2).toMatchObject({ outcome: "skipped", reason: "the auto draft's lessons could not be taken back" });
     expect((await read()).slots.map((l) => l.id)).toEqual(["l1", "l2"]);
   });
+
+  test("the old auto draft was sent from WhatsApp: nothing taken back, it is cleared and the run drafts as over none", async () => {
+    const r1 = await first();
+    sentAlready = true;
+    outputs = [answer({ reply: "Hi Cara! Jan 12 at 10:00 too?", lessons: [{ ...OFFER, date: "2027-01-12" }] })];
+    const r2 = await autoRun(deps(), CHAT);
+    expect(r2).toMatchObject({ outcome: "drafted" });
+    expect(calls).toEqual(["chat", "clear", "model", "lessons", "note", "draft"]);
+    expect(r1.undone).toBeNull();
+    const b = await read();
+    expect(b.slots.map((l) => [l.id, l.date])).toEqual([["l1", null], ["l2", "2027-01-11"], ["l3", "2027-01-12"]]);
+    expect(b.notes).not.toContain("took back");
+    expect(b.draft).toBe("Hi Cara! Jan 12 at 10:00 too?");
+  });
 });
+
