@@ -135,9 +135,9 @@ async function replace(deps: AutoDeps, record: RunRecord, chat: WatchedChat & { 
   const old = b.draft as string;
   const prior = await deps.runFor(b.id, draftHash(old));
   if (prior === null) return ended(record, "skipped", "the auto draft's run is not on record");
-  // A run already taken back (its draft could not be cleared then) has nothing left to take.
   const sent = prior.undone === null && (await deps.draftSent(b, prior, old));
   if (!(await deps.clearDraft(b.id, old, sent ? undefined : "replaced"))) return ended(record, "skipped", "the old auto draft could not be cleared");
+  // A run already taken back (its draft could not be cleared then) has nothing left to take.
   if (!sent && prior.undone === null) {
     try {
       await deps.takeBack(prior, "replaced");
