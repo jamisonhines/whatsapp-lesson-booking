@@ -172,6 +172,39 @@ describe("parseAutoDrafts", () => {
     const all = parseAutoDrafts(md("  files: nope\n"));
     expect([all.auto.files, all.problems.length]).toEqual([AUTO_DEFAULTS.files, 1]);
   });
+  describe("a file the learning run writes is never settings.md, the voice file, a booking or another of its files", () => {
+    const files = (lines: string) => parseAutoDrafts(md(`  files:\n${lines}`), "/r");
+    test.each([
+      ["teaching: settings.md", "teaching", "auto_drafts files teaching settings.md is settings.md; the learning run writes it, so ai/teaching.md is used."],
+      ["teaching: ai/../Settings.md", "teaching", "auto_drafts files teaching ai/../Settings.md is settings.md; the learning run writes it, so ai/teaching.md is used."],
+      ["teaching: /r/settings.md", "teaching", "auto_drafts files teaching /r/settings.md is settings.md; the learning run writes it, so ai/teaching.md is used."],
+      ["learned: bookings/ai.md", "learned", "auto_drafts files learned bookings/ai.md is in bookings/; the learning run writes it, so ai/learned.md is used."],
+      ["learned: ./bookings", "learned", "auto_drafts files learned ./bookings is in bookings/; the learning run writes it, so ai/learned.md is used."],
+      ["voice: notes/voice.md\n    teaching: notes/voice.md", "teaching", "auto_drafts files teaching notes/voice.md is the voice file; the learning run writes it, so ai/teaching.md is used."],
+      ["teaching: ai/learned.md", "teaching", "auto_drafts files teaching ai/learned.md is the learned file; the learning run writes it, so ai/teaching.md is used."],
+      ["teaching: ai/changes.md", "teaching", "auto_drafts files teaching ai/changes.md is changes.md beside the learned file; the learning run writes it, so ai/teaching.md is used."],
+      ["voice: notes/changes.md\n    learned: notes/learned.md", "learned", "auto_drafts files learned notes/learned.md has the voice file as its changes.md; the learning run writes it, so ai/learned.md is used."],
+    ])("%s: a problem, and the default", (lines, key, problem) => {
+      const r = files(`    ${lines}\n`);
+      expect(r.problems).toEqual([problem]);
+      expect(r.auto.files[key as "teaching" | "learned"]).toBe(AUTO_DEFAULTS.files[key as "teaching" | "learned"]);
+    });
+    test("a voice file that is a default the learning run writes is left out, with a problem", () => {
+      const r = files("    voice: ai/learned.md\n");
+      expect(r.auto.files).toEqual({ voice: null, teaching: "ai/teaching.md", learned: "ai/learned.md" });
+      expect(r.problems).toEqual(["auto_drafts files voice ai/learned.md is a file the learning run writes (teaching, learned or changes.md), so it is left out."]);
+    });
+    test("a teaching file that falls back onto the learned file moves the learned file back too", () => {
+      const r = files("    teaching: settings.md\n    learned: ai/teaching.md\n");
+      expect(r.auto.files).toEqual({ voice: null, teaching: "ai/teaching.md", learned: "ai/learned.md" });
+      expect(r.problems).toHaveLength(2);
+    });
+    test("files apart from each other, here or anywhere, are fine; without the folder, relative paths are still checked", () => {
+      expect(files("    voice: /notes/voice.md\n    teaching: /notes/teaching.md\n    learned: ai/learned.md\n").problems).toEqual([]);
+      expect(files("    teaching: bookings-notes/teaching.md\n").problems).toEqual([]);
+      expect(parseAutoDrafts(md("  files:\n    teaching: settings.md\n")).problems).toHaveLength(1);
+    });
+  });
   test("a bad block leaves calendar sync alone", () => {
     expect(parseSettings(md("  on: yes-please\n  quiet_minutes: 0\n"), "UTC").problems).toEqual([]);
   });

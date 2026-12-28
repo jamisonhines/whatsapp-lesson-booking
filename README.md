@@ -244,7 +244,7 @@ The run writes only `learned.md`, `teaching.md` and `changes.md`. The method is 
 
 ### Keeping the files in a notes folder or wiki
 
-Change the paths under `files` in `settings.md`, for example `teaching: /full/path/to/notes/teaching.md`. A path is either under the lessons folder or a full path that starts with `/` (no `~`). `changes.md` follows `learned.md`.
+Change the paths under `files` in `settings.md`, for example `teaching: /full/path/to/notes/teaching.md`. A path is either under the lessons folder or a full path that starts with `/` (no `~`). `changes.md` follows `learned.md`. The learning run never writes `settings.md`, the voice file or anything in `bookings/`: a `teaching` or `learned` path that would be one of those (or the other's file, or `changes.md`) keeps its default, and the card says so.
 
 ### Commands
 

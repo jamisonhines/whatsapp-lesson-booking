@@ -1,7 +1,8 @@
 // The settings file beside bookings/: whose lessons these are, where, in what
 // time zone, and the Google Calendar they go into. YAML frontmatter plus a short
 // body for people. Pure: no file access.
-import { isAbsolute, join } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
+import { changesPath } from "./auto/learned";
 import { frontmatter } from "./booking";
 
 export type ConnectorName = "gws" | "claude" | "off";
@@ -116,11 +117,15 @@ export function parseOneDayPerWeek(md: string): { rule: OneDayRule | null; probl
 export type AutoSettings = { on: boolean; quietMinutes: number; files: { voice: string | null; teaching: string; learned: string }; studySkip: string[] };
 export const AUTO_DEFAULTS: AutoSettings = { on: false, quietMinutes: 2, files: { voice: null, teaching: "ai/teaching.md", learned: "ai/learned.md" }, studySkip: [] };
 
+/** Where relative paths are compared when the lessons folder is not given. */
+const STAND_IN_ROOM = "/lessons-folder";
+
 /**
  * settings.md's auto_drafts block. Never throws; a bad value keeps its default with one problem
  * line. Kept apart from parseSettings, like one_day_per_week: these problems must not turn calendar sync off.
+ * `room`: the lessons folder, so a full path into it is checked too (filesWritten).
  */
-export function parseAutoDrafts(md: string): { auto: AutoSettings; problems: string[]; present: boolean } {
+export function parseAutoDrafts(md: string, room?: string): { auto: AutoSettings; problems: string[]; present: boolean } {
   const auto: AutoSettings = { ...AUTO_DEFAULTS, files: { ...AUTO_DEFAULTS.files }, studySkip: [] };
   const problems: string[] = [];
   let block: unknown;
@@ -154,7 +159,52 @@ export function parseAutoDrafts(md: string): { auto: AutoSettings; problems: str
   auto.files.teaching = field(files.teaching, path, auto.files.teaching, "files teaching must be a file path, as words.");
   auto.files.learned = field(files.learned, path, auto.files.learned, "files learned must be a file path, as words.");
   auto.studySkip = field(section.study_skip, skip, auto.studySkip, "study_skip must be a list of names or numbers in quotes, like [Ben Jones].");
+  filesWritten(auto.files, room ?? STAND_IN_ROOM, problems);
   return { auto, problems, present: true };
+}
+
+/**
+ * The learning run writes the teaching file, the learned file and changes.md beside it: never
+ * settings.md, the voice file, anything in bookings/, or one of the others. A path that would be one
+ * of those keeps its default, with a problem line; a voice file that is then one of them is left out.
+ * Paths are compared resolved, in any case (a Mac's disk ignores case).
+ */
+function filesWritten(files: AutoSettings["files"], room: string, problems: string[]): void {
+  const at = (path: string) => resolve(resolveFile(room, path)).toLowerCase();
+  const settingsAt = at("settings.md");
+  const bookingsAt = at("bookings");
+  const voiceAt = files.voice === null ? null : at(files.voice);
+  /** Why the learning run may not write `path`, given the files it writes besides; null when it may. */
+  const why = (path: string, besides: [string, string][]): string | null => {
+    if (path === settingsAt) return "is settings.md";
+    if (path === bookingsAt || path.startsWith(bookingsAt + sep)) return "is in bookings/";
+    if (path === voiceAt) return "is the voice file";
+    return besides.find(([other]) => other === path)?.[1] ?? null;
+  };
+  const refuse = (key: "teaching" | "learned", reason: string) => {
+    // Already the default: only the voice file can be in its way, and that is left out below.
+    if (at(files[key]) === at(AUTO_DEFAULTS.files[key])) return;
+    problems.push(`auto_drafts files ${key} ${files[key]} ${reason}; the learning run writes it, so ${AUTO_DEFAULTS.files[key]} is used.`);
+    files[key] = AUTO_DEFAULTS.files[key];
+  };
+  const learnedFiles = (): [string, string][] => [
+    [at(files.learned), "is the learned file"],
+    [changesPath(at(files.learned)), "is changes.md beside the learned file"],
+  ];
+
+  const changesWhy = why(changesPath(at(files.learned)), []);
+  const learned = why(at(files.learned), []) ?? (changesWhy === null ? null : `has ${changesWhy.replace(/^is /, "")} as its changes.md`);
+  if (learned !== null) refuse("learned", learned);
+  const teaching = why(at(files.teaching), learnedFiles());
+  if (teaching !== null) refuse("teaching", teaching);
+  // The teaching file's default may be the learned file as written: then that goes back to its default too.
+  const onTeaching = learnedFiles().find(([path]) => path === at(files.teaching));
+  if (onTeaching !== undefined) refuse("learned", "is the teaching file");
+  const written = [at(files.teaching), ...learnedFiles().map(([path]) => path)];
+  if (voiceAt !== null && written.includes(voiceAt)) {
+    problems.push(`auto_drafts files voice ${files.voice} is a file the learning run writes (teaching, learned or changes.md), so it is left out.`);
+    files.voice = null;
+  }
 }
 
 /** A file named in settings.md: an absolute path as written, else under the lessons folder. */

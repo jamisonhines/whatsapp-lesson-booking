@@ -1191,10 +1191,11 @@ describe("the nightly learning run", () => {
     if (off > 14) off -= 24;
     return off === 0 ? "Etc/GMT" : `Etc/GMT${off > 0 ? "-" : "+"}${Math.abs(off)}`;
   };
-  const learnSettings = (o: { on?: boolean; zone?: string; voice?: boolean } = {}) =>
+  /** `files`: lines under files:, in place of the voice line. */
+  const learnSettings = (o: { on?: boolean; zone?: string; voice?: boolean; files?: string } = {}) =>
     writeFileSync(
       join(root, "settings.md"),
-      testSettings(`name: Sam\nplace: Snowpeak\ntime_zone: ${o.zone ?? "Asia/Dubai"}\nauto_drafts:\n  on: ${o.on ?? true}\n${o.voice === true ? "  files:\n    voice: notes/voice.md\n" : ""}`),
+      testSettings(`name: Sam\nplace: Snowpeak\ntime_zone: ${o.zone ?? "Asia/Dubai"}\nauto_drafts:\n  on: ${o.on ?? true}\n${o.files !== undefined ? `  files:\n${o.files}` : o.voice === true ? "  files:\n    voice: notes/voice.md\n" : ""}`),
     );
   const B32 = "abcdefghijklmnopqrstuvwxyz234567";
   let seq = 0;
@@ -1278,6 +1279,19 @@ describe("the nightly learning run", () => {
     // Only the two files and the log were written in the lessons folder.
     expect(readFileSync(join(root, "ai", "teaching.md"), "utf8")).toContain("- **Q:** From what age? **A:** From five. <!-- id: t1 -->");
     expect(readdirSync(join(root, "ai")).sort()).toEqual(["changes.md", "learned.md", "teaching.md"]);
+  });
+
+  test("a teaching path that is settings.md: settings.md is never written, the default is, and the card says why", async () => {
+    const claude = fakeClaude(bins, [edits([], [{ action: "add", heading: "Kids", q: "From what age?", a: "From five." }])]);
+    await start({ claude });
+    learnSettings({ files: `    teaching: ${join(root, "Settings.md")}\n` });
+    withLearned();
+    twoPairs();
+    const before = hash(join(root, "settings.md"));
+    expect((await cli("auto", "learn")).exitCode).toBe(0);
+    expect(hash(join(root, "settings.md"))).toBe(before);
+    expect(readFileSync(join(root, "ai", "teaching.md"), "utf8")).toContain("From five.");
+    expect((await list()).auto.problems).toContain(`auto_drafts files teaching ${join(root, "Settings.md")} is settings.md; the learning run writes it, so ai/teaching.md is used.`);
   });
 
   test("an edit naming a client is dropped", async () => {

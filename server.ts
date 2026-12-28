@@ -2073,10 +2073,16 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   /** The most chats one newest read may ask for (the host contract's limits). */
   const NEWEST_MAX = { phones: 200, groups: 100 };
 
+  /** settings.md's auto_drafts block read now, its paths checked against the lessons folder; no folder, or a file that can't be read, is no block. */
+  async function autoBlock(): Promise<ReturnType<typeof parseAutoDrafts> & { md: string }> {
+    if (await noFolder()) return { md: "", ...parseAutoDrafts("") };
+    const md = await readFile(await settingsPath(), "utf8").catch(() => "");
+    return { md, ...parseAutoDrafts(md, await roomPath()) };
+  }
+
   /** settings.md's auto_drafts block; no lessons folder, or a file that can't be read, is the defaults (off). */
   async function readAuto(): Promise<AutoSettings> {
-    const md = (await noFolder()) ? "" : await readFile(await settingsPath(), "utf8").catch(() => "");
-    return parseAutoDrafts(md).auto;
+    return (await autoBlock()).auto;
   }
 
   /** Bookings someone is typing on, with when each hold ends. */
@@ -2531,8 +2537,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
 
   /** The card: what settings.md asks for and what is wrong with it, worked out now. `rows`: every booking. */
   async function autoStatus(rows: Booking[]): Promise<AutoStatus> {
-    const md = (await noFolder()) ? "" : await readFile(await settingsPath(), "utf8").catch(() => "");
-    const { auto, problems, present } = parseAutoDrafts(md);
+    const { md, auto, problems, present } = await autoBlock();
     const out: AutoStatus = { present, on: auto.on, quietMinutes: auto.quietMinutes, files: [], skip: auto.studySkip, problems: [], paused: null, lastLearn: null, study: null };
     if (!present) return out;
     out.lastLearn = (await readLearn(autoFolder).catch(() => null))?.lastLine ?? null;
@@ -2852,8 +2857,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
    * their templates when missing) and the change log; never settings.md, the voice file or a booking.
    */
   async function studyOnce(dryRun: boolean): Promise<string> {
-    const md = (await noFolder()) ? "" : await readFile(await settingsPath(), "utf8").catch(() => "");
-    const { auto, problems, present } = parseAutoDrafts(md);
+    const { auto, problems, present } = await autoBlock();
     if (!present) throw new Error(STUDY_NO_BLOCK);
     // A skip list that can't be read is no list at all: every chat would be read.
     const skipProblem = problems.find((p) => p.startsWith("auto_drafts study_skip "));
