@@ -76,7 +76,8 @@ class LadderOrderTest(unittest.TestCase):
         self.assertEqual(ladder_calls(ops)[-1], ("select_child", tuple(ROW_PATH)))
         self.assertNotIn("click_row", names(ops))
         self.assertEqual(sender.LADDER_RUNGS, ("already_open", "url", "frontmost", "chats_back",
-                                               "press", "select", "selected_children"))
+                                               "chats_top", "press", "select",
+                                               "selected_children"))
 
     def test_already_open_and_the_url_keep_todays_behaviour(self):
         res = run(Wa())

@@ -177,6 +177,49 @@ def press_back(path, native=None) -> str:
                           "no_accessibility", "path_gone") else "press_failed"
 
 
+# WhatsApp's chat list left scrolled down (2026-12-28, the Air, 27.1.19): the left pane's
+# AXGroup described "List of chats" [0, 25] 414x875 held only older chats, so the recipient's
+# row was not rendered (row_not_found). It offers AXScrollUpByPage; that action, twice, brought
+# the list back to the top and the row was found.
+CHATS_LIST = "List of chats"
+SCROLL_UP = "AXScrollUpByPage"
+
+
+def chats_list(snap):
+    """The path of WhatsApp's chat list (exactly one AXGroup whose whole description, _norm,
+    is "List of chats"), else None. A blind or unreadable snapshot, two of them, or anything
+    else is None: nothing is scrolled."""
+    if not isinstance(snap, dict) or not snap.get("ok") or snap.get("blind") is True:
+        return None
+    els = snap.get("elements")
+    if not isinstance(els, list):
+        return None
+    hits = [e for e in els if isinstance(e, dict) and e.get("role") == "AXGroup"
+            and isinstance(e.get("desc"), str) and _norm(e["desc"]) == CHATS_LIST]
+    if len(hits) != 1:
+        return None
+    p = _index_path(hits[0].get("path"))
+    return list(p) if p is not None and len(p) >= 2 else None
+
+
+def list_view(snap, path) -> tuple:
+    """What the chat list at path shows: (path, role, frame, labels) of every element under it
+    in the snapshot, in order. Held in memory only, to tell whether a page scroll moved the
+    list (an unchanged view is its top); never recorded."""
+    if not isinstance(snap, dict) or not isinstance(snap.get("elements"), list):
+        return ()
+    p = tuple(path)
+    out = []
+    for e in snap["elements"]:
+        if not isinstance(e, dict):
+            continue
+        q = _index_path(e.get("path"))
+        if q is None or len(q) <= len(p) or q[:len(p)] != p:
+            continue
+        out.append((q, e.get("role"), _box(e), tuple(_labels(e))))
+    return tuple(out)
+
+
 SET_CODES = ("ok", "no_accessibility", "path_gone", "not_text_box", "box_changed", "set_failed",
              "bad_how")
 

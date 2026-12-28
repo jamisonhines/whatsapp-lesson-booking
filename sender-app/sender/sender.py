@@ -45,10 +45,19 @@ OPEN_TRIES = 3
 # the config: changing the user's config needs a person in that session. The click rung
 # (axnative.click_row) is off (D-2026-10-26-05): it returns with the search-field round, with
 # an aim rule that proves the point is on the visible row. Nothing in the ladder posts an event.
-LADDER_RUNGS = ("already_open", "url", "frontmost", "chats_back", "press", "select",
-                "selected_children")
+LADDER_RUNGS = ("already_open", "url", "frontmost", "chats_back", "chats_top", "press",
+                "select", "selected_children")
 LADDER_LEVELS = (0, 1, 2, 3)  # the press and select rungs, levels up from the row element
 VERIFY_WAIT = 1.5  # seconds after a rung acted, before the one look that decides it
+# Rung chats_top (2026-12-28): at most this many AXScrollUpByPage on the chat list per send,
+# each followed after CHATS_TOP_WAIT seconds (the wait the live fix on the Air used) by one look.
+CHATS_TOP_PAGES = 6
+CHATS_TOP_WAIT = 1.2
+# Why chats_top stopped scrolling: something carrying the header showed (row), the list did not
+# move (top), the page cap (cap), no page plus a row rung fit the budget (budget), the look was
+# not chat_not_open (look), the list was no longer there (no_list), the scroll was refused
+# before acting (refused) or its call failed (failed).
+CHATS_TOP_STOPS = ("row", "top", "cap", "budget", "look", "no_list", "refused", "failed")
 OPEN_BUDGET = 45  # seconds of wall clock for the whole open_chat step
 OPEN_CEILING = 60  # not enforced: the budget is checked only before a rung starts, so a rung
 # already running (an AX call can block up to its 10 s timeout) can take the step past this
@@ -367,22 +376,25 @@ def _clear_read_back(run, ops, header, digits):
 
 
 def _open_chat(run, ops, digits, header, url=True):
-    """Make the recipient's chat the open conversation, climbing the ladder (LADDER_RUNGS) one
-    rung at a time, each at most once, in rising order of how physical it is: already open,
-    the chat URL (url: phone chats only, never an @lid chat or a group), WhatsApp made
-    frontmost in its own session, AXPress on the row levels 0 to 3, AXSelected on the same
-    levels, the row set as its list's selected child. No rung posts an event (the click rung
-    is off, D-2026-10-26-05). An AX return code is not evidence: after every rung that acted,
-    a fresh look with the same header rule (ax.chat_view) decides, and the first rung it
-    passes for wins. The ladder goes on only while that look says chat_not_open; a rung that
-    opens another chat is not a send risk, because the header check and the contents checks
-    still stand before the compose box, and no rung types anything. The row is resolved once,
-    before the first ladder rung, and every row rung gets that one path; a row rung answering
-    row_changed or path_gone ends the row phase (no later row rung is asked). The step
-    records `routes` (one record per rung), `shape` (the AX shape around the row, label-free,
-    whenever the ladder climbs past the URL, and when already_open wins) and stays inside OPEN_BUDGET seconds: a rung
-    that would cross it is skipped (`budget_hit`). When already_open wins while WhatsApp is not
-    in front, the frontmost rung is asked there, once, and a fresh look decides (AO1).
+    """Make the recipient's chat the open conversation, climbing the ladder (LADDER_RUNGS) one rung
+    at a time, each at most once, in rising order of how physical it is: already open, the chat
+    URL (url: phone chats only, never an @lid chat or a group), WhatsApp made frontmost in its
+    own session, the community view's "Chats" back button (chats_back) and the chat list
+    scrolled to its top (chats_top), each only when the row is not found and each recorded as
+    `chats_back` / `chats_top` too, AXPress on the row levels 0 to 3, AXSelected on the same
+    levels, the row set as its list's selected child. No rung posts an event (the click rung is
+    off, D-2026-10-26-05). An AX return code is not evidence: after every rung that acted, a
+    fresh look with the same header rule (ax.chat_view) decides, and the first rung it passes
+    for wins. The ladder goes on only while that look says chat_not_open; a rung that opens
+    another chat is not a send risk, because the header check and the contents checks still
+    stand before the compose box, and no rung types anything. The row is resolved once, before
+    the first ladder rung, and every row rung gets that one path; a row rung answering
+    row_changed or path_gone ends the row phase (no later row rung is asked). The step records
+    `routes` (one record per rung), `shape` (the AX shape around the row, label-free, whenever
+    the ladder climbs past the URL, and when already_open wins) and stays inside OPEN_BUDGET
+    seconds: a rung that would cross it is skipped (`budget_hit`). When already_open wins while
+    WhatsApp is not in front, the frontmost rung is asked there, once, and a fresh look decides
+    (AO1).
     Returns (snap, box) or (None, None)."""
     t0 = ops.clock()
     tries, routes, extra = [], [], {}
@@ -426,7 +438,7 @@ def _open_chat(run, ops, digits, header, url=True):
         rec = {"rung": name}
         if level is not None:
             rec["level"] = level
-        cost = wait + 2 * (looks - 1) + looks * est["snap"] + est["act"]
+        cost = wait + 2 * max(looks - 1, 0) + looks * est["snap"] + est["act"]
         if ops.clock() - t0 + cost > OPEN_BUDGET:
             flags["budget_hit"] = True
             rec.update(code="budget", acted=False, verify=False, ms=0)
@@ -437,7 +449,7 @@ def _open_chat(run, ops, digits, header, url=True):
         est["act"] = max(est["act"], ops.clock() - t)
         rec.update(more)
         rec.update(code=code, acted=bool(acted))
-        if acted:
+        if acted and looks:  # looks 0: the rung took its own looks (chats_top)
             ops.sleep(wait)
             look(looks)
         rec.update(verify=bool(acted and cur["ok"]), ms=ms(t))
@@ -551,10 +563,72 @@ def _open_chat(run, ops, digits, header, url=True):
             return code, code in ACTED, {}
         return act
 
+    def scroll_top():
+        """Rung chats_top (2026-12-28): WhatsApp's chat list left scrolled down does not render
+        the newer chats, so the row cannot be found. Only then, and only when the latest look
+        holds exactly one "List of chats" group (ax.chats_list) that offers AXScrollUpByPage,
+        that group is scrolled up one page at a time (ops.perform, which re-reads its role and
+        description first), each page followed by one fresh look, until something carrying the
+        header shows, the list stops moving (its top), or CHATS_TOP_PAGES or the budget (a
+        page plus one row rung must still fit) is reached. The rung presses, selects and types
+        nothing; the row is looked for again in its last look and the row rungs go on as
+        before. Skipped (no record) when either does not hold. The record gains `pages` (how
+        many scrolls may have acted) and `stop` (CHATS_TOP_STOPS)."""
+        if target["path"] is not None or target["why"] != "row_not_found":
+            return None
+        path = ax.chats_list(cur["snap"])
+        if path is None or ax.SCROLL_UP not in ops.raw_actions(path):
+            return None
+        info = {"pages": 0, "stop": "cap"}
+
+        def fits():
+            page = CHATS_TOP_WAIT + est["snap"] + est["act"]
+            after = VERIFY_WAIT + est["snap"] + est["act"]
+            return ops.clock() - t0 + page + after <= OPEN_BUDGET
+
+        def act():
+            code, here = "ok", path
+            for _ in range(CHATS_TOP_PAGES):
+                if not fits():
+                    flags["budget_hit"] = True
+                    info["stop"] = "budget"
+                    if not info["pages"]:
+                        code = "budget"
+                    break
+                before = ax.list_view(cur["snap"], here)
+                t = ops.clock()
+                got = ops.perform(here, ax.SCROLL_UP, "AXGroup", ax.CHATS_LIST)
+                est["act"] = max(est["act"], ops.clock() - t)
+                if got not in ("ok", "failed"):  # refused before acting: nothing was done
+                    code, info["stop"] = got, "refused"
+                    break
+                info["pages"] += 1
+                ops.sleep(CHATS_TOP_WAIT)
+                look(1)
+                if got != "ok":  # the call failed but may have scrolled: looked at, then stop
+                    code, info["stop"] = got, "failed"
+                    break
+                if not going():
+                    info["stop"] = "look"
+                    break
+                if ax.chat_row(cur["snap"], header, digits)[1] != "row_not_found":
+                    info["stop"] = "row"
+                    break
+                now = ax.chats_list(cur["snap"])
+                if now is None:
+                    info["stop"] = "no_list"
+                    break
+                if now == here and ax.list_view(cur["snap"], here) == before:
+                    info["stop"] = "top"
+                    break
+                here = now
+            return code, info["pages"] > 0, dict(info)
+        return act
+
     if going():
         resolve()
         ladder = [] if raised else [("frontmost", front, None)]
-        ladder += [("chats_back", None, None)]
+        ladder += [("chats_back", None, None), ("chats_top", None, None)]
         ladder += [("press", row_level("press", lv), lv) for lv in LADDER_LEVELS]
         ladder += [("select", row_level("select", lv), lv) for lv in LADDER_LEVELS]
         ladder += [("selected_children", on_row(select_child), None)]
@@ -571,6 +645,17 @@ def _open_chat(run, ops, digits, header, url=True):
                     how = name
                     if going():
                         resolve()  # the fresh look after the press decides the row
+                continue
+            if name == "chats_top":
+                act = scroll_top()
+                if act is None:
+                    continue
+                rung(name, act, looks=0, wait=0)  # its own looks, one after each page
+                extra["chats_top"] = routes[-1]["code"]
+                if routes[-1]["acted"]:
+                    how = name
+                    if going():
+                        resolve()  # the last look after the scrolling decides the row
                 continue
             if name in ROW_LADDER and target["gone"]:
                 continue  # the pinned row is gone: no later row rung asks for its path
