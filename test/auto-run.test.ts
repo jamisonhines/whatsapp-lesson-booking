@@ -30,6 +30,8 @@ let beforeDraft: () => void;
 let saved: RunRecord[];
 /** What the chat says about the old auto draft: sent from WhatsApp, or not (or not readable). */
 let sentAlready: boolean;
+/** The lessons with a calendar invite. */
+let invited: string[];
 
 const fileText = (client: string, phone: string, extra = "") =>
   `---\nformat: 2\nclient: "${client}"\nwhatsapp: "+${phone}"\nsport: "ski"\nguests: [{"id":"g1","name":"${client}","whatsapp":"+${phone}","level":null}]\nslots: [{"id":"l1","date":null,"start":null,"status":"requested","sport":"ski","guests":["g1"]}]\n${extra}email: null\nsample: false\ncreated: "2026-12-30T08:00:00Z"\nupdated: "2026-12-30T08:00:00Z"\n---\n\n## Notes\n`;
@@ -49,6 +51,7 @@ const deps = (): AutoDeps => ({
   listBookings: () => listBookings(dir, TEST_RULES),
   readChats: async (_b, target) => [{ tab: target, messages: [{ id: 1, fromMe: false, at: CHAT.at, kind: "text", text: "Any time next Monday?" }], members: [] }],
   freeTimes: async (all, b, from, to) => ({ slots: privateSlots(all, b, [], from, to, TEST_RULES, null), checked: true }),
+  invited: async () => new Set(invited),
   runModel: async (prompt) => {
     calls.push("model");
     prompts.push(prompt);
@@ -77,7 +80,7 @@ const deps = (): AutoDeps => ({
   takeBack: async (record: RunRecord, why) => {
     calls.push(`takeBack ${why}`);
     const b = await read(record.bookingId);
-    const plan = undoPlan(b, record);
+    const plan = undoPlan(b, record, new Set(invited));
     let p: Part = { guests: b.guests, slots: b.slots, client: b.client, whatsapp: b.whatsapp, past_guests: b.past_guests };
     for (const id of plan.remove) p = deleteLesson(p, id);
     await patchBooking(dir, record.bookingId, { slots: p.slots }, { baseHash: partHash(b), now: NOW }, TEST_RULES);
@@ -109,6 +112,7 @@ beforeEach(() => {
   beforeDraft = () => {};
   saved = [];
   sentAlready = false;
+  invited = [];
 });
 
 describe("autoRun", () => {
@@ -199,6 +203,19 @@ describe("autoRun", () => {
     const r = await autoRun(deps(), CHAT);
     expect(r.outcome).toBe("drafted");
     expect(r.leftForYou).toBe("Wanted to book l1; They want a discount for three days.");
+  });
+
+  test("a lesson invited while the model thought is never moved: left for you", async () => {
+    outputs = [answer({ lessons: [{ action: "set", lesson: "l1", date: "2027-01-11", start: "10:00", status: "offered" }] })];
+    const d = deps();
+    const model = d.runModel;
+    d.runModel = async (prompt) => {
+      invited = ["l1"];
+      return model(prompt);
+    };
+    const r = await autoRun(d, CHAT);
+    expect(r).toMatchObject({ outcome: "drafted", set: [], leftForYou: "Wanted to move l1, which has a calendar invite" });
+    expect((await read()).slots[0]).toMatchObject({ date: null, start: null, status: "requested" });
   });
 
   test("a draft by you is never touched, and the model never runs", async () => {

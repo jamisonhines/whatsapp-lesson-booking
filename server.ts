@@ -517,6 +517,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   let syncWaiting: Promise<SyncOutcome> | null = null;
   /** What the last run saw, for the page. */
   let calView: CalendarView = { on: false, why: null, lastRun: null, error: null, confirmHours: 24, lessons: {} };
+  /** Lessons (markers) invited since the last full calendar read began, with when: that read has not seen their guest yet. */
+  const freshInvites = new Map<string, number>();
   const syncSoon = () => {
     if (syncTimer !== null) clearTimeout(syncTimer);
     syncTimer = setTimeout(() => {
@@ -1278,6 +1280,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       }
       syncFailures = failures;
       calView = { on: true, why: null, lastRun: at, error: null, confirmHours: s.confirmHours, lessons };
+      // Invites run in the same queue as this run, so every one sent before it began is in its read.
+      for (const [marker, when] of freshInvites) if (when < Date.parse(at)) freshInvites.delete(marker);
       return done({ ran: true, error: null, actions: plan.actions, failures, confirmed, bookings });
     } catch (cause) {
       bb.log.warn(`Calendar sync could not run: ${errorText(cause)}`);
@@ -1419,6 +1423,26 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     return rows;
   }
 
+  /**
+   * The ids of `b`'s lessons that have a calendar invite, as far as the plugin knows: the last full
+   * calendar read, and invites sent since. A change to such a lesson's time, or taking it back, would
+   * have Google email the client. While the sync is on and the calendar has not been read in full (none
+   * yet, or the last read failed), every dated Offered lesson counts, and so does one whose last write
+   * failed. Sync off: none, as nothing is written to the calendar then.
+   */
+  async function invitedLessons(b: Booking): Promise<Set<string>> {
+    const { settings: s, problems } = await readSettings();
+    if (!syncState(s, problems).on) return new Set();
+    const known = calView.on && calView.lastRun !== null && calView.error === null;
+    const invited = (l: Lesson) => {
+      const marker = markerOf(b.id, l.id);
+      const cal = calView.lessons[marker];
+      if (freshInvites.has(marker) || (cal?.state === "in" && cal.guests.length > 0)) return true;
+      return l.status === "offered" && l.date !== null && (!known || cal?.state === "failed");
+    };
+    return new Set(b.slots.filter(invited).map((l) => l.id));
+  }
+
   const INVITE_WORDS: Record<Answer, string> = { needsAction: "invite not answered", accepted: "invite accepted", declined: "invite declined", tentative: "said maybe", unknown: "invite answer unknown" };
   /** Where a lesson's invite stands, as the last sync saw it; null with no invite. */
   function inviteWords(bookingId: string, lessonId: string): string | null {
@@ -1506,6 +1530,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         const target = event?.id ?? (await connector.create(body)).id;
         eventId = target;
         stillHere();
+        // Counted as invited from now on (auto drafts never move it), even if the call fails: it may have gone.
+        freshInvites.set(marker, Date.now());
         if ((await connector.invite(target, email, new Date().toISOString())) === "already") already.push(l.id);
         else sent.push(l);
       } catch (cause) {
@@ -2191,7 +2217,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     const noted = await oneAtATime(record.bookingId, async () => {
       const rules = await needRules();
       const b = await readBooking(d, record.bookingId, rules);
-      const plan = undoPlan(b, record);
+      const plan = undoPlan(b, record, await invitedLessons(b));
       if (plan.remove.length + plan.revert.length === 0) return true;
       let p: Part = { guests: b.guests, slots: b.slots, client: b.client, whatsapp: b.whatsapp, past_guests: b.past_guests };
       for (const id of plan.remove) p = deleteLesson(p, id);
@@ -2406,6 +2432,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       return chats;
     },
     freeTimes: autoFreeTimes,
+    invited: invitedLessons,
     runModel: async (prompt) => {
       const s = await settings.get();
       return runClaude(s.claudePath, s.draftModel, prompt, { signal: stopRuns.signal });

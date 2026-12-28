@@ -35,6 +35,11 @@ export type AutoDeps = {
   readChats(b: Booking, target: ChatTab): Promise<DraftInput["chats"]>;
   /** `checked` false when the calendar or days off could not be read. */
   freeTimes(all: Booking[], b: Booking, from: string, to: string): Promise<{ slots: SlotView[]; checked: boolean }>;
+  /**
+   * The ids of `b`'s lessons that have a calendar invite, or may have one: while the sync is on and
+   * the calendar has not been read in full, every dated Offered lesson. Never moved by a run.
+   */
+  invited(b: Booking): Promise<ReadonlySet<string>>;
   runModel(prompt: string): Promise<string>;
   /** One lessons write; throws CHANGED_MEANWHILE when the people or lessons no longer match `baseHash`. */
   applyLessons(bookingId: string, plan: ApplyPlan, baseHash: string): Promise<Booking>;
@@ -190,7 +195,8 @@ async function draftFrom(deps: AutoDeps, record: RunRecord, chat: WatchedChat & 
   }
   record.leftForYou = answer.leftForYou;
   if (answer.reply === null) return ended(record, "no-reply", answer.noReplyReason ?? "no reason given");
-  const planned = planApply(answer, b, slots, window, free.checked, rules, now);
+  // Asked after the model call, so an invite sent while it thought counts.
+  const planned = planApply(answer, b, slots, window, free.checked, rules, now, await deps.invited(b));
   if ("refused" in planned) return ended(record, "skipped", planned.refused);
   const { plan } = planned;
   record.leftForYou = [...plan.leftForYou, ...(answer.leftForYou === null ? [] : [answer.leftForYou])].join("; ") || null;

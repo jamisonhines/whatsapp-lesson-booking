@@ -14,6 +14,7 @@ import { convId } from "../src/auto/archive";
 import { addDays } from "../src/tz";
 import { shortDate, todayIn } from "../src/format";
 import { fakeClaude } from "./helpers/fake-claude";
+import { fakeConnector, type FakeConnector } from "./fake-connector";
 import { testSettings } from "./helpers/rules";
 
 const AIR = "host_air1";
@@ -36,8 +37,10 @@ const real = (id: string, whatsapp: string) =>
     `---\nformat: 2\nclient: "Cara"\nwhatsapp: "${whatsapp}"\nsport: "ski"\nguests: [{"id":"g1","name":"Cara","whatsapp":"${whatsapp}","level":null}]\nslots: [{"id":"l1","date":null,"start":null,"status":"requested","sport":"ski","guests":["g1"]}]\ndraft: null\nemail: null\nsample: false\ncreated: "2026-12-18T08:00:00Z"\nupdated: "2026-12-18T08:00:00Z"\n---\n\n## Notes\n`,
   );
 
-async function start(o: { on?: boolean; readMacs?: string; claude?: string } = {}): Promise<void> {
-  writeFileSync(join(root, "settings.md"), testSettings(`time_zone: Asia/Dubai\n${o.on ? "auto_drafts:\n  on: true\n" : ""}`));
+/** `calendar`: the sync is on, with this fake Google. */
+async function start(o: { on?: boolean; readMacs?: string; claude?: string; calendar?: FakeConnector } = {}): Promise<void> {
+  const sync = o.calendar === undefined ? "" : `calendar:\n  connector: gws\n  account: ${join(root, "gws")}\n  calendar_id: cal@x\n`;
+  writeFileSync(join(root, "settings.md"), testSettings(`time_zone: Asia/Dubai\n${sync}${o.on ? "auto_drafts:\n  on: true\n" : ""}`));
   fake = createFakePluginHost({
     pluginId: "lessons",
     dataDir: data,
@@ -73,7 +76,8 @@ async function start(o: { on?: boolean; readMacs?: string; claude?: string } = {
       return { chats: keys.map((key) => ({ key, at: m.chats?.[key]?.at ?? null, fromMe: m.chats?.[key]?.fromMe ?? null })), readAt: new Date().toISOString(), partial: m.partial ?? false } satisfies NewestRead;
     },
   } as unknown as Parameters<typeof createFakePluginHost>[0]);
-  await plugin(fake.bb);
+  const calendar = o.calendar;
+  await plugin(fake.bb, calendar === undefined ? {} : { connector: () => calendar });
 }
 
 beforeEach(() => {
@@ -816,6 +820,108 @@ describe("taking back what an unused auto draft changed", () => {
       expect(files(root)).toEqual(before);
     });
   });
+});
+
+
+describe("a lesson with a calendar invite", () => {
+  const ID = "cara-2026-12";
+  const today = () => todayIn("Asia/Dubai");
+  const week = () => addDays(today(), 7);
+  const marker = `${ID}/l1`;
+  const show = async () => JSON.parse((await cli("show", ID, "--json")).stdout!) as { draft: string | null; slots: { id: string; date: string | null; start: string | null; status: string }[]; notes: string };
+  const calendarView = async () => ((await fake.harness.behavior.callRpc("bookings_list", null)) as { calendar: { lastRun: string | null; error: string | null; lessons: Record<string, { state: string }> } }).calendar;
+  /** Cara's booking with l1 Offered a week from today at 10:00; `email` on the booking. */
+  const offeredFile = (email: string | null = null) =>
+    writeFileSync(
+      join(root, "bookings", `${ID}.md`),
+      `---\nformat: 2\nclient: "Cara"\nwhatsapp: "+${CARA}"\nsport: "ski"\nguests: [{"id":"g1","name":"Cara","whatsapp":"+${CARA}","level":null}]\nslots: [{"id":"l1","date":"${week()}","start":"10:00","status":"offered","sport":"ski","guests":["g1"]}]\ndraft: null\nemail: ${email === null ? "null" : `"${email}"`}\nsample: false\ncreated: "2026-12-18T08:00:00Z"\nupdated: "2026-12-18T08:00:00Z"\n---\n\n## Notes\n`,
+    );
+  /** The event Google holds for l1, a week from today 10:00 in Dubai (06:00 UTC), with a guest. */
+  const invitedEvent = (lesson = "l1", date = week()) => ({
+    id: `ev-${lesson}`,
+    marker: `${ID}/${lesson}`,
+    title: "Ski lesson: Cara",
+    startUtc: `${date}T06:00:00Z`,
+    endUtc: `${date}T08:00:00Z`,
+    location: null,
+    description: "Ski lesson\nWith: Cara\nLift pass and rental not included.",
+    link: null,
+    guests: [{ email: "cara@example.com", answer: "needsAction" as const }],
+    invitedAt: ago(60),
+    confirmed: false,
+  });
+  const moveL1 = () => JSON.stringify({ reply: "Hi Cara! How about the next day at 10:00?", no_reply_reason: null, lessons: [{ action: "set", lesson: "l1", date: addDays(week(), 1), start: "10:00", status: "offered" }], note: null, left_for_you: null });
+  const emails = (cal: FakeConnector) => cal.calls.filter((c) => (c.op === "update" || c.op === "remove") && c.notify === true);
+  /** Waits for one more calendar run than `lists` (the sync after a booking change). */
+  const nextSync = (cal: FakeConnector, lists: number) => until(() => cal.calls.filter((c) => c.op === "list").length > lists, 10_000).then(() => sleep(200));
+
+  test("an auto set on an invited Offered lesson moves nothing, is left for you, and emails nobody", async () => {
+    offeredFile();
+    const cal = fakeConnector();
+    cal.events_.set("ev-l1", invitedEvent());
+    await start({ claude: fakeClaude(bins, [moveL1()]), calendar: cal });
+    for (let i = 0; i < 50 && (await calendarView()).lessons[marker]?.state !== "in"; i += 1) await sleep(50);
+    expect((await calendarView()).lessons[marker]).toMatchObject({ state: "in" });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const lists = cal.calls.filter((c) => c.op === "list").length;
+    const out = await cli("auto", "run", ID);
+    expect(out.stdout).toBe("drafted\nLeft for you: Wanted to move l1, which has a calendar invite");
+    expect((await show()).slots).toEqual([expect.objectContaining({ id: "l1", date: week(), start: "10:00", status: "offered" })]);
+    await nextSync(cal, lists);
+    expect(emails(cal)).toEqual([]);
+    expect(cal.calls.filter((c) => c.op === "update")).toEqual([]);
+  }, 20_000);
+
+  test("sync on but no finished calendar read: every dated Offered lesson counts as invited", async () => {
+    offeredFile();
+    const cal = fakeConnector();
+    cal.failNext("list", "before");
+    await start({ claude: fakeClaude(bins, [moveL1()]), calendar: cal });
+    for (let i = 0; i < 50 && (await calendarView()).error === null; i += 1) await sleep(50);
+    expect((await calendarView()).error).not.toBeNull();
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    expect((await cli("auto", "run", ID)).stdout).toBe("drafted\nLeft for you: Wanted to move l1, which has a calendar invite");
+    expect((await show()).slots[0]).toMatchObject({ date: week(), start: "10:00" });
+  }, 20_000);
+
+  test("an invite sent just now counts before the next sync has read it", async () => {
+    offeredFile("cara@example.com");
+    const cal = fakeConnector();
+    await start({ claude: fakeClaude(bins, [moveL1()]), calendar: cal });
+    for (let i = 0; i < 50 && (await calendarView()).lastRun === null; i += 1) await sleep(50);
+    expect((await calendarView()).lessons[marker]).toMatchObject({ state: "none" });
+    await fake.harness.behavior.callRpc("calendar_invite", { id: ID, lessons: ["l1"], email: "cara@example.com", source: "booking" });
+    expect(cal.calls.filter((c) => c.op === "invite")).toHaveLength(1);
+    // The invite wrote a draft under your name: cleared, so an auto run may draft.
+    expect((await cli("set", ID, "draft=")).exitCode).toBe(0);
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const lists = cal.calls.filter((c) => c.op === "list").length;
+    expect((await cli("auto", "run", ID)).stdout).toBe("drafted\nLeft for you: Wanted to move l1, which has a calendar invite");
+    await nextSync(cal, lists);
+    expect(emails(cal)).toEqual([]);
+  }, 20_000);
+
+  test("taking back keeps a lesson that has an invite now", async () => {
+    // l1 as the test booking has it (Requested, no date); the run adds l2 Offered a week from today.
+    const cal = fakeConnector();
+    await start({ claude: fakeClaude(bins, [offer(week())]), calendar: cal });
+    for (let i = 0; i < 50 && (await calendarView()).lastRun === null; i += 1) await sleep(50);
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    expect((await cli("auto", "run", ID)).stdout).toMatch(/^drafted/);
+    // The client was invited to l2 (as from the page), and a sync has seen it.
+    cal.events_.set("ev-l2", invitedEvent("l2"));
+    expect((await cli("calendar", "sync")).exitCode).toBe(0);
+    expect((await calendarView()).lessons[`${ID}/l2`]).toMatchObject({ state: "in" });
+    const lists = cal.calls.filter((c) => c.op === "list").length;
+    expect((await cli("set", ID, "draft=")).exitCode).toBe(0);
+    const after = await show();
+    expect(after.draft).toBeNull();
+    expect(after.slots.map((l) => l.id)).toEqual(["l1", "l2"]);
+    expect(after.notes).not.toContain("took back");
+    await nextSync(cal, lists);
+    expect(emails(cal)).toEqual([]);
+    expect(cal.events_.has("ev-l2")).toBe(true);
+  }, 20_000);
 });
 
 

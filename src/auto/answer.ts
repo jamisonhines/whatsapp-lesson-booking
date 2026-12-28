@@ -1,7 +1,8 @@
 // The auto drafter's JSON answer, and what of it may be applied. The AI has read a client's own
 // words, so nothing it asks for is trusted: planApply lets through only a new requested or offered
-// lesson, or a new date, start or Offered on a lesson that is still requested or offered. Other
-// wishes are listed for the instructor; a wrong time or person refuses the whole run. Pure.
+// lesson, or a new date, start or Offered on a lesson that is still requested or offered and has no
+// calendar invite (moving it would have Google email the client). Other wishes are listed for the
+// instructor; a wrong time or person refuses the whole run. Pure.
 import { isDate, SPORTS, type Booking, type Lesson, type LessonStatus, type Sport } from "../booking";
 import { cleanReply, MAX_DRAFT } from "../draft";
 import { shortDate, startsText } from "../format";
@@ -112,8 +113,9 @@ export type Now = { date: string; time: string };
 
 /**
  * What of the answer may be applied to `b`, or why none of it may. `slots` and `window` are what the
- * drafter was shown, `checked` false when the calendar could not be read, and `now` the clock in
- * settings.md's time zone (utcToWall).
+ * drafter was shown, `checked` false when the calendar could not be read, `now` the clock in
+ * settings.md's time zone (utcToWall), and `invited` the ids of `b`'s lessons that have (or may
+ * have) a calendar invite: a new date or start on one is only listed, never applied.
  */
 export function planApply(
   answer: AutoAnswer,
@@ -123,6 +125,7 @@ export function planApply(
   checked: boolean,
   rules: Rules,
   now: Now,
+  invited: ReadonlySet<string>,
 ): { plan: ApplyPlan } | { refused: string } {
   const plan: ApplyPlan = { adds: [], sets: [], leftForYou: [] };
   const left = (line: string) => {
@@ -192,6 +195,8 @@ export function planApply(
       start: c.start === before.start ? before.start : (readStart(c.start) ?? before.start),
       status: c.status === "offered" ? "offered" : before.status,
     };
+    // The sync would move the invite's event, and Google would email the client.
+    if (invited.has(lesson.id) && (after.date !== before.date || after.start !== before.start)) return left(`Wanted to move ${lesson.id}, which has a calendar invite`);
     if (after.date === before.date && after.start === before.start && after.status === before.status) return;
     if (changed.has(lesson.id)) refuse(`${lesson.id} is changed twice.`);
     changed.add(lesson.id);

@@ -29,12 +29,13 @@ const record = (over: Partial<RunRecord> = {}): RunRecord => ({
   undone: null,
   ...over,
 });
+const NONE = new Set<string>();
 const l1 = { id: "l1", date: null, start: null, status: "requested", sport: "ski", guests: ["g1"] };
 const l2 = { id: "l2", date: "2027-01-14", start: "10:00", status: "offered", sport: "ski", guests: ["g1", "g2"] };
 
 describe("undoPlan", () => {
   test("untouched added lesson is removed", () => {
-    const plan = undoPlan(booking([l1, l2]), record());
+    const plan = undoPlan(booking([l1, l2]), record(), NONE);
     expect(plan).toEqual({ remove: ["l2"], revert: [], kept: [] });
     expect(undoNote(record(), plan)).toBe("Auto: took back Jan 14 10:00, draft not used");
     expect(undoNote(record(), plan, "answered-elsewhere")).toBe("Auto: took back Jan 14 10:00, you answered in the chat");
@@ -42,36 +43,42 @@ describe("undoPlan", () => {
 
   test("moved by you is kept", () => {
     for (const moved of [{ start: "12:00" }, { date: "2027-01-15" }, { guests: ["g1"] }, { sport: "snowboard" }, { meeting_point: "Lift 2" }]) {
-      const plan = undoPlan(booking([l1, { ...l2, ...moved }]), record());
+      const plan = undoPlan(booking([l1, { ...l2, ...moved }]), record(), NONE);
       expect(plan).toEqual({ remove: [], revert: [], kept: ["l2"] });
       expect(undoNote(record(), plan)).toBeNull();
     }
   });
 
   test("booked is kept", () => {
-    expect(undoPlan(booking([l1, { ...l2, status: "booked" }]), record()).kept).toEqual(["l2"]);
+    expect(undoPlan(booking([l1, { ...l2, status: "booked" }]), record(), NONE).kept).toEqual(["l2"]);
     // Taken back to Requested by hand: also no longer what auto left.
-    expect(undoPlan(booking([l1, { ...l2, status: "requested" }]), record()).kept).toEqual(["l2"]);
+    expect(undoPlan(booking([l1, { ...l2, status: "requested" }]), record(), NONE).kept).toEqual(["l2"]);
   });
 
   test("a price set by you keeps it", () => {
-    expect(undoPlan(booking([l1, { ...l2, price: 99 }]), record()).kept).toEqual(["l2"]);
-    expect(undoPlan(booking([l1, { ...l2, handoff: { way: "out", instructor: "ben", percent: 20 } }]), record()).kept).toEqual(["l2"]);
+    expect(undoPlan(booking([l1, { ...l2, price: 99 }]), record(), NONE).kept).toEqual(["l2"]);
+    expect(undoPlan(booking([l1, { ...l2, handoff: { way: "out", instructor: "ben", percent: 20 } }]), record(), NONE).kept).toEqual(["l2"]);
+  });
+
+  test("a lesson with a calendar invite is kept: taking it back would email the client", () => {
+    expect(undoPlan(booking([l1, l2]), record(), new Set(["l2"]))).toEqual({ remove: [], revert: [], kept: ["l2"] });
+    const set = [{ lessonId: "l1", before: { date: null, start: null, status: "requested" as const }, after: { date: "2027-01-15", start: "12:00", status: "offered" as const } }];
+    expect(undoPlan(booking([{ ...l1, date: "2027-01-15", start: "12:00", status: "offered" }]), record({ added: [], set }), new Set(["l1"]))).toEqual({ remove: [], revert: [], kept: ["l1"] });
   });
 
   test("a lesson already gone is neither removed nor kept", () => {
-    expect(undoPlan(booking([l1]), record())).toEqual({ remove: [], revert: [], kept: [] });
+    expect(undoPlan(booking([l1]), record(), NONE)).toEqual({ remove: [], revert: [], kept: [] });
   });
 
   test("a set is reverted only while it holds auto's values", () => {
     const set = [{ lessonId: "l1", before: { date: null, start: null, status: "requested" as const }, after: { date: "2027-01-15", start: "12:00", status: "offered" as const } }];
     const r = record({ added: [], set });
-    const holding = undoPlan(booking([{ ...l1, date: "2027-01-15", start: "12:00", status: "offered" }]), r);
+    const holding = undoPlan(booking([{ ...l1, date: "2027-01-15", start: "12:00", status: "offered" }]), r, NONE);
     expect(holding).toEqual({ remove: [], revert: [{ lessonId: "l1", to: { date: null, start: null, status: "requested" } }], kept: [] });
     expect(undoNote(r, holding)).toBe("Auto: took back l1 at Jan 15 12:00 (now no date, Requested), draft not used");
     // Moved again, or booked, by you: kept.
-    expect(undoPlan(booking([{ ...l1, date: "2027-01-15", start: "15:00", status: "offered" }]), r)).toEqual({ remove: [], revert: [], kept: ["l1"] });
-    expect(undoPlan(booking([{ ...l1, date: "2027-01-15", start: "12:00", status: "booked" }]), r)).toEqual({ remove: [], revert: [], kept: ["l1"] });
+    expect(undoPlan(booking([{ ...l1, date: "2027-01-15", start: "15:00", status: "offered" }]), r, NONE)).toEqual({ remove: [], revert: [], kept: ["l1"] });
+    expect(undoPlan(booking([{ ...l1, date: "2027-01-15", start: "12:00", status: "booked" }]), r, NONE)).toEqual({ remove: [], revert: [], kept: ["l1"] });
   });
 });
 

@@ -1,7 +1,8 @@
 // Taking back an auto run's lesson changes when its draft is not used. A lesson the run added is
 // kept once the instructor changed anything on it (moved, booked, priced, a meeting point, handed
 // to someone, sport, people). A lesson the run moved goes back unless its date, start or status
-// changed since; other edits stay on it. Pure.
+// changed since; other edits stay on it. A lesson with a calendar invite is always kept: taking it
+// back would change or remove the invite's event, and Google would email the client. Pure.
 import type { Booking, Lesson } from "../booking";
 import { shortDate } from "../format";
 import type { LessonPoint } from "./answer";
@@ -12,13 +13,17 @@ export type UndoPlan = { remove: string[]; revert: { lessonId: string; to: Lesso
 const samePeople = (a: string[], b: string[]) => a.length === b.length && [...a].sort().join(" ") === [...b].sort().join(" ");
 const holds = (l: Lesson, p: LessonPoint) => l.date === p.date && l.start === p.start && l.status === p.status;
 
-/** What of run `r` can be taken back on booking `b` as it is now; `kept` names the lessons left as they are. */
-export function undoPlan(b: Booking, r: RunRecord): UndoPlan {
+/**
+ * What of run `r` can be taken back on booking `b` as it is now; `kept` names the lessons left as they
+ * are. `invited`: the ids of `b`'s lessons that have (or may have) a calendar invite.
+ */
+export function undoPlan(b: Booking, r: RunRecord, invited: ReadonlySet<string>): UndoPlan {
   const plan: UndoPlan = { remove: [], revert: [], kept: [] };
   for (const a of r.added) {
     const l = b.slots.find((s) => s.id === a.lessonId);
     if (l === undefined) continue;
     const untouched =
+      !invited.has(l.id) &&
       (l.status === "requested" || l.status === "offered") &&
       holds(l, a) &&
       l.sport === a.sport &&
@@ -33,7 +38,7 @@ export function undoPlan(b: Booking, r: RunRecord): UndoPlan {
   for (const s of r.set) {
     const l = b.slots.find((x) => x.id === s.lessonId);
     if (l === undefined) continue;
-    if (holds(l, s.after)) plan.revert.push({ lessonId: l.id, to: s.before });
+    if (holds(l, s.after) && !invited.has(l.id)) plan.revert.push({ lessonId: l.id, to: s.before });
     else plan.kept.push(l.id);
   }
   return plan;

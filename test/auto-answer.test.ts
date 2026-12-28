@@ -33,9 +33,9 @@ const OFF: DayOff[] = [{ date: "2027-01-13", from: null, to: null, what: "dentis
 const slotsFor = (self: Booking, off = OFF) => privateSlots([self, OTHER], self, off, WINDOW.from, WINDOW.to, TEST_RULES, null);
 
 const answer = (changes: unknown[]): AutoAnswer => ({ reply: "Hi", noReplyReason: null, changes, note: null, leftForYou: null });
-const run = (changes: unknown[], o: { self?: Booking; off?: DayOff[]; checked?: boolean; now?: typeof NOW } = {}) => {
+const run = (changes: unknown[], o: { self?: Booking; off?: DayOff[]; checked?: boolean; now?: typeof NOW; invited?: string[] } = {}) => {
   const self = o.self ?? SELF;
-  return planApply(answer(changes), self, slotsFor(self, o.off), WINDOW, o.checked ?? true, TEST_RULES, o.now ?? NOW);
+  return planApply(answer(changes), self, slotsFor(self, o.off), WINDOW, o.checked ?? true, TEST_RULES, o.now ?? NOW, new Set(o.invited ?? []));
 };
 const plan = (...args: Parameters<typeof run>): ApplyPlan => {
   const r = run(...args);
@@ -127,6 +127,16 @@ describe("planApply: what is added and set", () => {
 });
 
 describe("planApply: left for you", () => {
+  test("a move of a lesson with a calendar invite goes to left for you; the rest applies", () => {
+    const moved = plan([set("l4", { date: "2027-01-15", start: "12:00", status: "offered" }), add()], { invited: ["l4"] });
+    expect(moved).toEqual({ adds: [expect.objectContaining({ date: "2027-01-14" })], sets: [], leftForYou: ["Wanted to move l4, which has a calendar invite"] });
+    // A new date alone, or a new start alone, is a move too.
+    expect(plan([set("l4", { date: "2027-01-15" })], { invited: ["l4"] })).toEqual({ adds: [], sets: [], leftForYou: ["Wanted to move l4, which has a calendar invite"] });
+    expect(plan([set("l4", { start: "12:00" })], { invited: ["l4"] }).sets).toEqual([]);
+    // Its own date and start written back is no move; another lesson's invite does not count.
+    expect(plan([set("l4", { date: "2027-01-07", start: "10:00", status: "offered" })], { invited: ["l4"] })).toEqual({ adds: [], sets: [], leftForYou: [] });
+    expect(plan([set("l4", { date: "2027-01-15" })], { invited: ["l3"] }).sets).toHaveLength(1);
+  });
   test("set on a booked lesson goes to left for you", () => {
     expect(plan([set("l1", { date: "2027-01-15" })])).toEqual({ adds: [], sets: [], leftForYou: ["Wanted to change l1, which is booked"] });
     expect(plan([set("l5", { status: "offered" })]).leftForYou).toEqual(["Wanted to change l5, which is cancelled"]);
