@@ -81,11 +81,15 @@ const sharedOut = z
   .strict();
 export type SharedGroups = z.infer<typeof sharedOut>;
 
-/** The newest visible message of each asked chat: keyed by phone digits (a person) or group id; `at: null` when there is none. */
+/**
+ * The newest visible message of each asked chat: keyed by phone digits (a person) or group id; `at: null` when there is none.
+ * `partial`: LID.sqlite could not be read, so a person's @lid chat may be missing; never news for the watcher.
+ */
 const newestOut = z
   .object({
     chats: z.array(z.object({ key: z.string().max(60), at: z.string().nullable(), fromMe: z.boolean().nullable() }).strict()).max(300),
     readAt: z.string(),
+    partial: z.boolean(),
   })
   .strict();
 export type NewestRead = z.infer<typeof newestOut>;

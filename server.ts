@@ -15,7 +15,7 @@ import { CHAT_KEY, GROUP_JID, LESSON_STATUSES, LEVELS, PERCENT_ERROR, SPORTS, ST
 import { MAX_LESSONS, MAX_PRICE, priceTable } from "./src/price";
 import { parseRules, type Rules } from "./src/rules";
 import { money, timeRange } from "./src/format";
-import { hostContract, macByName, MESSAGE_KINDS, newChatOf, noChat, parseMacs, pickRead, READ_LIMIT, WHATSAPP_OFF, type ChatMessage, type ChatRead, type GroupRead, type MacRead, type SharedGroups } from "./src/chat";
+import { hostContract, macByName, MESSAGE_KINDS, newChatOf, noChat, parseMacs, pickRead, READ_LIMIT, WHATSAPP_OFF, type ChatMessage, type ChatRead, type GroupRead, type MacRead, type NewestRead, type SharedGroups } from "./src/chat";
 import { bookingChats, CHAT_NOT_ON_BOOKING, chatName, currentChat, draftChatGone, GONE_CHAT_NAME, GROUP_HAS_DRAFT, leadPins, nextGroupId, type ChatTab } from "./src/chats";
 import { buildPrompt, extractDraft, messageLine, runClaude } from "./src/draft";
 import { todayIn } from "./src/format";
@@ -25,7 +25,7 @@ import { daySlots, pairBlocks } from "./src/free";
 import { calendarBlocks, type CalBlock } from "./src/busy";
 import { fillHeadsUp, headsUpText, type HeadsUpCalendar } from "./src/headsup";
 import { calendarLink } from "./src/callink";
-import { parseOneDayPerWeek, parseSettings, settingsNotes, syncState, type CalendarSettings, type OneDayRule, type PlaceSettings, type Settings } from "./src/settings";
+import { parseAutoDrafts, parseOneDayPerWeek, parseSettings, settingsNotes, syncState, type AutoSettings, type CalendarSettings, type OneDayRule, type PlaceSettings, type Settings } from "./src/settings";
 import { describeAction, keptFirst, planSync, runSync, sameEvent, tells, type Action, type CalendarView, type Confirmation } from "./src/calsync";
 import type { Answer, CalendarConnector, LessonEvent } from "./src/connector";
 import { BAD_MARKER, eventFor, frozen, inWindow, MARKER, markerOf, WINDOW_AHEAD_DAYS, WINDOW_BACK_DAYS } from "./src/lesson-event";
@@ -48,7 +48,9 @@ import * as creates from "./src/creates";
 import type { CreateRow } from "./src/creates";
 import type { CreateResultOut, JobReply, MacState } from "./src/send-contract";
 import { CREATE_BUSY, CREATE_LOCKED, defaultGroupName, joinNames, draftIsForWords, groupMissingWords, newChatUnreadWords, SEND_BUSY, SEND_DUPLICATE, SEND_LOCKED, SEND_DRAFT_CHAT_GONE, SEND_NEW_CHAT_REPLY, SEND_NO_SUCH_CHAT, SEND_NO_SUCH_GROUP, SEND_REPLY_TEXT_ONLY, timeIn, WHATSAPP_OFF_GROUP, WHATSAPP_OFF_SEND } from "./src/send-words";
-import { createRow, isDuplicate, listRows, lockedRow, newSendId, readRow, textHash, updateRow, type SendRow } from "./src/sends";
+import { createRow, isDuplicate, listRows, lockedRow, newSendId, readRow, textHash, updateRow, type SendRow, type SendState } from "./src/sends";
+import { dueChats, mergeNewest, TICK_MS, watchedChats, type DueChat, type Handled, type WatchedChat } from "./src/auto/watch";
+import { autoDir, readHandled, writeHandled } from "./src/auto/state";
 import { CHANGED_MEANWHILE } from "./src/booking";
 import { otherClientMention } from "./src/crosscheck";
 import { LEGACY_WRITE, addBookingNote, afterSendWrite, createBooking, isSafeId, listBookings, patchBooking, readBooking, validatePatch, writeAtomic, writeDraftIfUnchanged } from "./src/store";
@@ -1944,6 +1946,78 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     }
   })();
 
+  // ---- Auto drafts: the watcher (src/auto). For now it only looks, and logs the chat it would draft for ----
+  const autoFolder = autoDir(ownData);
+  /** A send in these states may still reach WhatsApp: its booking's draft is left alone. */
+  const SENDING: SendState[] = ["handing", "handed", "unknown"];
+  /** The most chats one newest read may ask for (the host contract's limits). */
+  const NEWEST_MAX = { phones: 200, groups: 100 };
+
+  /** settings.md's auto_drafts block; no lessons folder, or a file that can't be read, is the defaults (off). */
+  async function readAuto(): Promise<AutoSettings> {
+    const md = (await noFolder()) ? "" : await readFile(await settingsPath(), "utf8").catch(() => "");
+    return parseAutoDrafts(md).auto;
+  }
+
+  type AutoLook = { watched: WatchedChat[]; due: DueChat[]; old: DueChat[]; why: Record<string, string>; handled: Record<string, Handled>; failed: string | null };
+
+  /**
+   * One cheap read on every Mac of each watched chat's newest message, and what is due. `failed` names
+   * each Mac's reason when none gave a full answer: then nothing is due. Null when WhatsApp is off.
+   */
+  async function autoLook(quietMinutes: number): Promise<AutoLook | null> {
+    const rules = await needRules();
+    const bookings = await listBookings(await dir(), rules);
+    const watched = watchedChats(bookings, await localToday());
+    const handled = await readHandled(autoFolder);
+    let reads: (NewestRead | null)[] = [];
+    let failed: string | null = null;
+    if (watched.length > 0) {
+      const phones = watched.flatMap((w) => (w.phone === null ? [] : [w.phone])).slice(0, NEWEST_MAX.phones);
+      const groups = watched.flatMap((w) => (w.jid === null ? [] : [w.jid])).slice(0, NEWEST_MAX.groups);
+      const asked = await askEveryMac((hostId) => host.call("newest", { phones, groups }, { hostId, timeoutMs: 15_000 }));
+      if (asked === null) return null;
+      reads = asked.map((a) => a.out);
+      if (!asked.some((a) => a.out !== null && !a.out.partial)) failed = asked.map((a) => `the ${a.mac} (${a.out !== null ? "a partial answer" : a.error})`).join(", ");
+    }
+    const busy = new Set([...drafting].filter(([, job]) => job.running).map(([id]) => id));
+    for (const r of await listRows(sendsDir)) if (!r.dry && SENDING.includes(r.state)) busy.add(r.bookingId);
+    const found = dueChats({ watched, newest: mergeNewest(reads), handled, bookings: new Map(bookings.map((b) => [b.id, b])), now: new Date(), quietMinutes, busy });
+    return { watched, ...found, handled, failed };
+  }
+
+  /** One look a minute while auto drafts are on: marks chats seen first with only old messages, logs the one it would draft for. */
+  let ticking = false;
+  async function autoTick(): Promise<void> {
+    if (disposed || ticking) return;
+    ticking = true;
+    try {
+      if (await noFolder()) return;
+      const auto = await readAuto();
+      if (!auto.on || (await readRules()).rules === null || (await whatsappOff())) return;
+      const look = await autoLook(auto.quietMinutes);
+      // No full answer from any Mac: wait for the next minute.
+      if (look === null || look.failed !== null || disposed) return;
+      if (look.old.length > 0) {
+        const next = { ...look.handled };
+        for (const c of look.old) next[c.key] = { at: c.at, outcome: "old", bookingId: c.bookingId, runId: null, reason: null };
+        await writeHandled(autoFolder, next);
+        bb.log.info(`Auto drafts: ${look.old.length} chat${look.old.length === 1 ? "" : "s"} seen first with only older messages, left alone.`);
+      }
+      const first = look.due[0];
+      if (first !== undefined) bb.log.info(`Auto drafts: would draft ${first.bookingId} ${first.tab}`);
+    } catch (cause) {
+      // The reason may quote a file; the log gets its code only.
+      const code = (cause as NodeJS.ErrnoException | null)?.code;
+      if (!disposed) bb.log.warn(`Auto drafts: this minute's look failed${typeof code === "string" ? ` (${code})` : ""}; it tries again next minute.`);
+    } finally {
+      ticking = false;
+    }
+  }
+  const autoEvery = setInterval(() => void autoTick(), TICK_MS);
+  autoEvery.unref?.();
+  bb.onDispose(() => clearInterval(autoEvery));
+
   /** Opens one of the booking's chats (the page's chat_use; the CLI's use command too). */
   function useChat(i: string, chat: string): Promise<Booking> {
     return oneAtATime(i, async () => {
@@ -2138,6 +2212,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     "  bb lessons group make-test <id> <mac> [--name <name>] [--guests g1,g2]   a test run of making a WhatsApp group (never presses Create); --result <create id> reads it",
     "  bb lessons send-test <id> <mac> --probe reply       a test run that measures how WhatsApp offers Reply on the tagged text message",
     "  bb lessons migrate [--dry-run]",
+    "  bb lessons auto due [--json]                        auto drafts: each watched chat and whether it is due for a draft now (one read; drafts and marks nothing)",
     `Lesson statuses: ${LESSON_STATUSES.join(", ")}. An empty value clears draft, email, whatsapp, a price override, a level or a meeting point.`,
     "The booking's status, people, lessons and price come from its lessons. The first person is the lead (the client): make someone else lead before taking them off.",
   ].join("\n");
@@ -2164,6 +2239,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       { name: "calendar", summary: "The Google Calendar sync: its status, or a run now (--dry-run changes nothing)", usage: "bb lessons calendar status [--json] | bb lessons calendar sync [--dry-run]" },
       { name: "send-test", summary: "A test run of Lessons Sender on one Mac: every step up to Send, never the press", usage: "bb lessons send-test <id> <mac> [--probe reply], then bb lessons send-test <id> --result <send id>" },
       { name: "migrate", summary: "Turn old-format booking files into format 2 (dry run first)", usage: "bb lessons migrate [--dry-run]" },
+      { name: "auto", summary: "Auto drafts: each watched chat and whether it is due for a draft now; reads only, drafts nothing", usage: "bb lessons auto due [--json]" },
     ],
     async run(argv) {
       const json = argv.includes("--json");
@@ -2592,6 +2668,15 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
           });
           lines.push(...out.confirmed);
           return { exitCode: 0, stdout: lines.length === 0 ? "Synced with Google Calendar: nothing to change." : ["Synced with Google Calendar:", ...lines].join("\n") };
+        }
+        if (command === "auto" && args.length === 1 && args[0] === "due") {
+          if (await whatsappOff()) return { exitCode: 0, stdout: WHATSAPP_OFF };
+          const look = await autoLook((await readAuto()).quietMinutes);
+          if (look === null) return { exitCode: 0, stdout: WHATSAPP_OFF };
+          if (look.failed !== null) return { exitCode: 1, stderr: `No Mac could read WhatsApp in full: ${look.failed}. Nothing is due until one can.` };
+          const rows = look.watched.map((w) => ({ bookingId: w.bookingId, tab: w.tab, why: look.why[w.key] }));
+          if (json) return { exitCode: 0, stdout: JSON.stringify(rows) };
+          return { exitCode: 0, stdout: rows.length === 0 ? "No chats are watched." : rows.map((r) => `${r.bookingId} ${r.tab} ${r.why}`).join("\n") };
         }
         if (command === "link" && args.length === 2) {
           const rules = await needRules();

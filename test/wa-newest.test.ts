@@ -47,7 +47,7 @@ const read = (phones: string[], groups: string[] = []) => newestMessages(phones,
 
 describe("newestMessages", () => {
   test("phone and @lid chats merge to the newer", async () => {
-    expect(await read([ANNA])).toEqual({ chats: [{ key: ANNA, at: "2026-12-01T10:00:00.000Z", fromMe: false }], readAt: "2026-12-18T12:00:00.000Z" });
+    expect(await read([ANNA])).toEqual({ chats: [{ key: ANNA, at: "2026-12-01T10:00:00.000Z", fromMe: false }], readAt: "2026-12-18T12:00:00.000Z", partial: false });
   });
 
   test("fromMe true when the instructor wrote last; hidden types and empty text skipped", async () => {
@@ -94,6 +94,17 @@ describe("newestMessages", () => {
   test("a group id asked as a person, or anything else, never reaches SQL", async () => {
     await expect(read(["1555' OR 1=1 --"])).rejects.toThrow("Not a phone number");
     await expect(read([], ["x' OR 1=1 --@g.us"])).rejects.toThrow("Not a WhatsApp group id");
+  });
+
+  test("LID.sqlite that can't be read: the answer says partial (a person's @lid chat may be missing)", async () => {
+    const broken = makeWaDb(SPEC);
+    writeFileSync(join(broken, "LID.sqlite"), "not a database");
+    const r = await newestMessages([ANNA], [GROUP], { folder: broken, now: NOW });
+    expect(r.partial).toBe(true);
+    // Only the phone chat was read: the older message there.
+    expect(r.chats[0]).toEqual({ key: ANNA, at: "2026-01-01T10:00:00.000Z", fromMe: true });
+    // Groups alone never need LID.sqlite.
+    expect((await newestMessages([], [GROUP], { folder: broken, now: NOW })).partial).toBe(false);
   });
 
   test("no database on this Mac says so in plain words", async () => {

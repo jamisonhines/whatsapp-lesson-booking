@@ -411,6 +411,7 @@ export async function newestMessages(phones: string[], groups: string[], opts: R
   // Person chat id to the number it belongs to.
   const phoneOf = new Map<string, string>(phones.map((p) => [`${p}@s.whatsapp.net`, p]));
   const lidDb = join(folder, "LID.sqlite");
+  let partial = false;
   if (phones.length > 0 && existsSync(lidDb)) {
     try {
       const rows = await query<{ jid: unknown; phone: unknown }>(
@@ -421,7 +422,8 @@ export async function newestMessages(phones: string[], groups: string[], opts: R
       );
       for (const r of rows) if (typeof r.jid === "string" && JID_LID.test(r.jid) && typeof r.phone === "string") phoneOf.set(r.jid, r.phone);
     } catch {
-      // carry on with the phone ids
+      // Carry on with the phone ids, and say so: an answer sent from the @lid chat would be missed.
+      partial = true;
     }
   }
 
@@ -451,7 +453,7 @@ export async function newestMessages(phones: string[], groups: string[], opts: R
     const m = newest.get(key);
     return { key, at: m?.at ?? null, fromMe: m?.fromMe ?? null };
   });
-  return { chats, readAt };
+  return { chats, readAt, partial };
 }
 
 /** How many groups sharedGroups returns at most. */
