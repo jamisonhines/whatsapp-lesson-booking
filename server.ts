@@ -51,7 +51,7 @@ import { CREATE_BUSY, CREATE_LOCKED, defaultGroupName, joinNames, draftIsForWord
 import { createRow, isDuplicate, listRows, lockedRow, newSendId, readRow, textHash, updateRow, type SendRow, type SendState } from "./src/sends";
 import { dueChats, HOLD_MS, mergeNewest, TICK_MS, watchedChats, type DueChat, type Handled, type Newest, type WatchedChat } from "./src/auto/watch";
 import { allRuns, autoDir, isoWeek, latestRun, MAX_AUTO_RUNS_PER_DAY, readHandled, readLearn, readStudy, runsSince, writeHandled, writeLearn, writeRun, writeStudy, type LearnState, type RunRecord } from "./src/auto/state";
-import { AUTO_BUSY, AUTO_PAUSED, autoRun, type AutoDeps, type TakenBack } from "./src/auto/run";
+import { AUTO_BUSY, AUTO_PAUSED, autoRun, YOU_TYPING, type AutoDeps, type TakenBack } from "./src/auto/run";
 import { draftHash, draftSource } from "./src/draft-by";
 import { draftWasSent, undoNote, undoPlan } from "./src/auto/undo";
 import { addEntry, convId, listEntries, newEntryId, patchEntry, pruneEntries, resolveOpen, type ArchiveEntry } from "./src/auto/archive";
@@ -2463,6 +2463,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     writeDraft: async (bookingId, text, expected, run) => {
       let was: Booking | null = null;
       const saved = await write(bookingId, async (dd) => {
+        // Typing started while the model thought: the page's save would be refused and the box replaced.
+        if (held(bookingId)) throw new Error(YOU_TYPING);
         const rules = await needRules();
         was = await readBooking(dd, bookingId, rules).catch(() => null);
         return writeDraftIfUnchanged(dd, bookingId, text, expected, new Date(), rules, "auto");

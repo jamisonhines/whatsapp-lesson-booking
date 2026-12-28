@@ -45,7 +45,7 @@ export type AutoDeps = {
   /** One lessons write; throws CHANGED_MEANWHILE when the people or lessons no longer match `baseHash`. */
   applyLessons(bookingId: string, plan: ApplyPlan, baseHash: string): Promise<Booking>;
   addNote(bookingId: string, text: string): Promise<void>;
-  /** Saves the draft by "auto"; refuses when the draft or its chat changed since `expected`. */
+  /** Saves the draft by "auto"; refuses when the draft or its chat changed since `expected`, or (YOU_TYPING) while someone is typing on the booking. */
   writeDraft(bookingId: string, text: string, expected: { draft: string | null; draftFor: string; draftChat: DraftTarget }, run: Pick<RunRecord, "id" | "kind" | "files">): Promise<Booking>;
   /**
    * Takes back what run `record` changed that is still as it left it, and sets `record.undone`.
@@ -232,11 +232,13 @@ async function draftFrom(deps: AutoDeps, record: RunRecord, chat: WatchedChat & 
     record.draftHash = saved.draft === null ? null : draftHash(saved.draft);
   } catch (cause) {
     const why = errorText(cause);
-    return giveBack(why === DRAFT_CHANGED ? "you saved a draft meanwhile" : why === DRAFT_CHAT_WENT ? "the chat is no longer on this booking" : "the draft could not be saved");
+    return giveBack(why === DRAFT_CHANGED ? "you saved a draft meanwhile" : why === DRAFT_CHAT_WENT ? "the chat is no longer on this booking" : why === YOU_TYPING ? YOU_TYPING : "the draft could not be saved");
   }
   return ended(record, "drafted", null);
 }
 
+/** writeDraft's refusal while someone is typing in the booking's reply box: the run's draft would replace their words. */
+export const YOU_TYPING = "you started typing in the reply box";
 /** The card's line once today's runs reach MAX_AUTO_RUNS_PER_DAY. */
 export const AUTO_PAUSED = `Paused for today: ${MAX_AUTO_RUNS_PER_DAY} auto drafts written.`;
 /** `bb lessons auto run` while another run is going. */

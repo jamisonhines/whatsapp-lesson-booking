@@ -1025,6 +1025,24 @@ describe("typing holds a booking", () => {
     expect((await cli("auto", "due")).stdout).toBe("cara-2026-12 g1 due");
   });
 
+  test("typing that starts while a run thinks wins: no auto draft, its lesson taken back, your save goes through", async () => {
+    const week = addDays(todayIn("Asia/Dubai"), 7);
+    const claude = fakeClaude(bins, [offer(week)], [1.5]);
+    await start({ claude });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const running = cli("auto", "run", "cara-2026-12");
+    await until(() => existsSync(join(dirname(claude), "stdin-0")), 10_000);
+    await call("auto_hold", { id: "cara-2026-12", typing: true });
+    expect((await running).stdout).toBe("skipped: you started typing in the reply box");
+    const shown = JSON.parse((await cli("show", "cara-2026-12", "--json")).stdout!);
+    expect(shown.draft).toBeNull();
+    expect(shown.slots.map((l: { id: string }) => l.id)).toEqual(["l1"]);
+    expect(shown.notes).toContain(`Auto: took back ${shortDate(week)} 10:00, draft not used`);
+    // The box still holds what the page read (no draft): its save is not refused.
+    await call("booking_patch", { id: "cara-2026-12", patch: { draft: "My own words" }, baseDraft: null });
+    expect(JSON.parse((await cli("show", "cara-2026-12", "--json")).stdout!).draft).toBe("My own words");
+  }, 20_000);
+
   test("the tick leaves a held booking alone", async () => {
     await start({ on: true });
     macs[AIR] = { chats: { [CARA]: { at: ago(5), fromMe: false } } };
