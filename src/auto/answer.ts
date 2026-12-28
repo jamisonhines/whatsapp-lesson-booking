@@ -27,7 +27,7 @@ const UNREADABLE = "The AI's answer could not be read.";
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The JSON object in the output: the whole of it, a ```json fence, or from the first { to the last }. */
-function jsonObject(output: string): Record<string, unknown> {
+export function jsonObject(output: string): Record<string, unknown> {
   const fence = /```(?:json)?[ \t]*\n([\s\S]*?)\n[ \t]*```/i.exec(output);
   const braces = /\{[\s\S]*\}/.exec(output);
   for (const text of [output, fence?.[1], braces?.[0]]) {

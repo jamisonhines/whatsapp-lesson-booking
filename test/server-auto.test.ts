@@ -1,11 +1,13 @@
 // The auto drafts watcher wired into the server: `bb lessons auto due` and the minute tick, with a
 // fake host entry on each Mac that answers `newest` and `readChat`, and fake `claude` commands.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import plugin from "../server";
+import { LEARNED_TEMPLATE, SEEN_ONCE } from "../src/auto/learned";
 import { TICK_MS } from "../src/auto/watch";
 import { WHATSAPP_OFF, type ChatMessage, type ChatRead, type NewestRead } from "../src/chat";
 import { addDays } from "../src/tz";
@@ -951,5 +953,233 @@ describe("what the page is told", () => {
     expect((await list()).auto.problems).not.toContain(line);
     real("cara-more-2026-12", "+999555030000");
     expect((await list()).auto.problems).toContain(line);
+  });
+});
+
+describe("the nightly learning run", () => {
+  const archiveDir = () => join(data, "plugins", "lessons", "data", "auto", "archive");
+  const learnFile = () => join(data, "plugins", "lessons", "data", "auto", "learn.json");
+  const learnedFile = () => join(root, "ai", "learned.md");
+  const changesFile = () => join(root, "ai", "changes.md");
+  const DRAFT = "Hi Cara! How about 10:00 on Monday?";
+  const HOUR = 3_600_000;
+  const hoursAgo = (h: number) => new Date(Date.now() - h * HOUR).toISOString();
+  /** A time zone whose clock reads `hour` now. */
+  const zoneAt = (hour: number) => {
+    let off = (hour - new Date().getUTCHours() + 24) % 24;
+    if (off > 14) off -= 24;
+    return off === 0 ? "Etc/GMT" : `Etc/GMT${off > 0 ? "-" : "+"}${Math.abs(off)}`;
+  };
+  const learnSettings = (o: { on?: boolean; zone?: string; voice?: boolean } = {}) =>
+    writeFileSync(
+      join(root, "settings.md"),
+      testSettings(`name: Sam\nplace: Snowpeak\ntime_zone: ${o.zone ?? "Asia/Dubai"}\nauto_drafts:\n  on: ${o.on ?? true}\n${o.voice === true ? "  files:\n    voice: notes/voice.md\n" : ""}`),
+    );
+  const B32 = "abcdefghijklmnopqrstuvwxyz234567";
+  let seq = 0;
+  type Entry = { id: string; source: string; text: string; at: string; conv: string; outcome: null | { kind: string; text?: string; why?: string; via?: string }; learnedAt: string | null };
+  const put = (over: Partial<Entry> & { sent?: string | null }): string => {
+    const id = `e${"q".repeat(19)}${B32[seq++ % 32]}`;
+    const { sent, ...rest } = over;
+    const at = rest.at ?? hoursAgo(13);
+    const outcome = sent === undefined ? { kind: "sent", text: DRAFT, at, via: "page" } : sent === null ? null : { kind: "sent", text: sent, at, via: "page" };
+    mkdirSync(archiveDir(), { recursive: true });
+    const e = { id, bookingId: "cara-2026-12", chat: "g1", chatJid: null, conv: "c00000001", at, source: "auto", text: DRAFT, kind: "new client, ski, private chat", runId: null, files: null, outcome, learnedAt: null, ...rest };
+    writeFileSync(join(archiveDir(), `${id}.json`), JSON.stringify(e));
+    return id;
+  };
+  const entry = (id: string) => JSON.parse(readFileSync(join(archiveDir(), `${id}.json`), "utf8")) as Entry;
+  const edits = (rules: unknown[] = [], teaching: unknown[] = []) => JSON.stringify({ rules, teaching });
+  const addRule = (text: string) => ({ action: "add", section: "Clients: new", text, evidence: ["p1", "p2"] });
+  /** Two pairs in two conversations: one sent unchanged, one edited. */
+  const twoPairs = () => [put({ conv: "c00000001" }), put({ conv: "c00000002", sent: `${DRAFT} Bring gloves.` })];
+  const section = (md: string, name: string) => md.split(`## ${name}`)[1]?.split("\n## ")[0] ?? "";
+  const calls = (claude: string) => (existsSync(join(dirname(claude), "count")) ? Number(readFileSync(join(dirname(claude), "count"), "utf8")) : 0);
+  const hash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+  /** Every file under a folder with its bytes. */
+  const snapshot = (d: string) => Object.fromEntries(files(d).filter((f) => statSync(join(d, f)).isFile()).map((f) => [f, readFileSync(join(d, f), "utf8")]));
+  const night = () => vi.advanceTimersByTime(15 * 60_000);
+  const withLearned = (md: string = LEARNED_TEMPLATE) => {
+    mkdirSync(join(root, "ai"), { recursive: true });
+    writeFileSync(learnedFile(), md);
+  };
+
+  test("a rule seen in two conversations is written and logged", async () => {
+    const claude = fakeClaude(bins, [edits([addRule("Keep replies to two lines.")])]);
+    await start({ claude });
+    learnSettings();
+    withLearned();
+    const ids = twoPairs();
+    const out = await cli("auto", "learn");
+    expect(out).toMatchObject({ exitCode: 0, stdout: "Learned 1 rule from 2 drafts; 1 sent unchanged" });
+    const line = "- Keep replies to two lines. <!-- id: r1; seen: c00000001,c00000002 -->";
+    expect(section(readFileSync(learnedFile(), "utf8"), "Clients: new")).toContain(line);
+    const log = readFileSync(changesFile(), "utf8");
+    expect(log).toContain(`## ${todayIn("Asia/Dubai")} ai/learned.md`);
+    expect(log).toContain(`- after: ${line}`);
+    expect(log).toContain(`- evidence: ${ids.join(", ")}`);
+    // The prompt had both pairs, the edit as a diff.
+    const prompt = readFileSync(join(dirname(claude), "stdin-0"), "utf8");
+    expect(prompt).toContain("p1 (conversation 1, new client, ski, private chat): sent unchanged");
+    expect(prompt).toContain("p2 (conversation 2, new client, ski, private chat): edited");
+    expect(prompt).toContain("+Bring gloves.");
+    // Marked learned, the week counted, the line on the card.
+    for (const id of ids) expect(entry(id).learnedAt).not.toBeNull();
+    const state = JSON.parse(readFileSync(learnFile(), "utf8"));
+    expect(state.lastLine).toBe("Learned 1 rule from 2 drafts; 1 sent unchanged");
+    expect(Object.values(state.weeks)).toEqual([{ drafts: 2, unchanged: 1 }]);
+    expect((await list()).auto.lastLearn).toBe("Learned 1 rule from 2 drafts; 1 sent unchanged");
+    // The log has counts only.
+    expect(logs()).toContain("Auto drafts: learning run: 2 drafts, 1 change, 0 edits dropped.");
+    expect(logs()).not.toContain("two lines");
+    // Learned once: a second run has nothing.
+    expect((await cli("auto", "learn")).stdout).toBe("No drafts to learn from");
+  });
+
+  test("settings.md, the voice file and every booking file are byte-identical after the run", async () => {
+    const claude = fakeClaude(bins, [edits([addRule("Keep replies to two lines.")], [{ action: "add", heading: "Kids", q: "From what age?", a: "From five." }])]);
+    await start({ claude });
+    learnSettings({ voice: true });
+    mkdirSync(join(root, "notes"));
+    writeFileSync(join(root, "notes", "voice.md"), "# Voice\n\nShort and warm.\n");
+    real("ben-2026-12", "+9995550102");
+    withLearned();
+    twoPairs();
+    const watched = ["settings.md", join("notes", "voice.md"), ...readdirSync(join(root, "bookings")).map((f) => join("bookings", f))];
+    const before = watched.map((f) => hash(join(root, f)));
+    expect((await cli("auto", "learn")).stdout).toBe("Learned 2 rules from 2 drafts; 1 sent unchanged");
+    expect(watched.map((f) => hash(join(root, f)))).toEqual(before);
+    // Only the two files and the log were written in the lessons folder.
+    expect(readFileSync(join(root, "ai", "teaching.md"), "utf8")).toContain("- **Q:** From what age? **A:** From five. <!-- id: t1 -->");
+    expect(readdirSync(join(root, "ai")).sort()).toEqual(["changes.md", "learned.md", "teaching.md"]);
+  });
+
+  test("an edit naming a client is dropped", async () => {
+    const claude = fakeClaude(bins, [edits([addRule("Call Cara by her first name.")])]);
+    await start({ claude });
+    learnSettings();
+    withLearned();
+    twoPairs();
+    expect((await cli("auto", "learn")).stdout).toBe("Nothing new from 2 drafts; 1 sent unchanged");
+    expect(readFileSync(learnedFile(), "utf8")).toBe(LEARNED_TEMPLATE);
+    expect(existsSync(changesFile())).toBe(false);
+    expect(logs()).toContain("Auto drafts: learning run: 2 drafts, 0 changes, 1 edit dropped.");
+  });
+
+  const bigLearned = () => {
+    const rules = Array.from({ length: 70 }, (_, i) => `- Keep replies friendly, warm and short in every chat. <!-- id: r${i + 1}; seen: c00000001,c00000002 -->`);
+    return { rules, md: `# Learned\n\n## Clients: new\n\n${rules.join("\n")}\n\n## ${SEEN_ONCE}\n` };
+  };
+
+  test("compaction that loses a rule is refused and the file keeps its old text", async () => {
+    const { rules, md } = bigLearned();
+    const lost = `<file>\n# Learned\n\n## Clients: new\n\n${rules.slice(1).join("\n")}\n\n## ${SEEN_ONCE}\n</file>`;
+    const claude = fakeClaude(bins, [edits([addRule("Keep replies to two lines.")]), lost]);
+    await start({ claude });
+    learnSettings();
+    withLearned(md);
+    twoPairs();
+    expect((await cli("auto", "learn")).stdout).toBe("Nothing new from 2 drafts; 1 sent unchanged");
+    expect(calls(claude)).toBe(2);
+    expect(readFileSync(join(dirname(claude), "stdin-1"), "utf8")).toMatch(/copy every line without an id unchanged/i);
+    expect(readFileSync(learnedFile(), "utf8")).toBe(md);
+    expect(existsSync(changesFile())).toBe(false);
+  });
+
+  test("a compaction that keeps every rule is written", async () => {
+    const { rules, md } = bigLearned();
+    const added = "- Keep replies to two lines. <!-- id: r71; seen: c00000001,c00000002 -->";
+    const merged = `- Keep replies friendly. <!-- id: r1+r2; seen: c00000001,c00000002 -->`;
+    const kept = `# Learned\n\n## Clients: new\n\n${[merged, ...rules.slice(2), added].join("\n")}\n\n## ${SEEN_ONCE}\n`;
+    const claude = fakeClaude(bins, [edits([addRule("Keep replies to two lines.")]), `<file>\n${kept}</file>`]);
+    await start({ claude });
+    learnSettings();
+    withLearned(md);
+    twoPairs();
+    expect((await cli("auto", "learn")).stdout).toBe("Learned 1 rule from 2 drafts; 1 sent unchanged");
+    expect(readFileSync(learnedFile(), "utf8")).toBe(kept);
+    const log = readFileSync(changesFile(), "utf8");
+    expect(log).toContain(`- after: ${added}`);
+    expect(log).toContain(`- after: ${merged}`);
+  });
+
+  test("entries younger than 12 hours wait", async () => {
+    const claude = fakeClaude(bins, [edits()]);
+    await start({ claude });
+    learnSettings();
+    const reply = "Hi Cara, sure, Monday works.";
+    macs[AIR] = { messages: [{ id: 1, fromMe: false, at: hoursAgo(14), kind: "text", text: "Any time Monday?" }, { id: 2, fromMe: true, at: hoursAgo(12.5), kind: "text", text: reply }] };
+    const quiet = put({ at: hoursAgo(50), sent: null });
+    const answered = put({ at: hoursAgo(13), sent: null });
+    const youngSent = put({ at: hoursAgo(2), text: "Young draft, sent.", sent: "Young draft, sent." });
+    const youngOpen = put({ at: hoursAgo(5), text: "Young draft, open.", sent: null });
+    expect((await cli("auto", "learn")).stdout).toBe("Nothing new from 2 drafts; 0 sent unchanged");
+    expect(entry(quiet)).toMatchObject({ outcome: { kind: "not-used", why: "no-message" } });
+    expect(entry(answered)).toMatchObject({ outcome: { kind: "sent", text: reply, via: "chat" } });
+    expect(entry(quiet).learnedAt).not.toBeNull();
+    expect(entry(answered).learnedAt).not.toBeNull();
+    expect(entry(youngSent).learnedAt).toBeNull();
+    expect(entry(youngOpen)).toMatchObject({ outcome: null, learnedAt: null });
+    const prompt = readFileSync(join(dirname(claude), "stdin-0"), "utf8");
+    expect(prompt).toContain("p2 (conversation 1, new client, ski, private chat): replaced");
+    expect(prompt).not.toContain("Young draft");
+    expect(prompt).not.toContain("p3 (");
+    // The reply was a sent draft: no Q and A.
+    expect(prompt).not.toContain("Any time Monday?");
+  });
+
+  test("an auto draft edited then sent counts once", async () => {
+    const claude = fakeClaude(bins, [edits()]);
+    await start({ claude });
+    learnSettings();
+    const edited = `${DRAFT} Bring gloves.`;
+    put({ sent: edited });
+    put({ source: "you", text: edited, sent: edited });
+    expect((await cli("auto", "learn")).stdout).toBe("Nothing new from 1 draft; 0 sent unchanged");
+    expect(readFileSync(join(dirname(claude), "stdin-0"), "utf8")).not.toContain("p2 (");
+    expect(Object.values(JSON.parse(readFileSync(learnFile(), "utf8")).weeks)).toEqual([{ drafts: 1, unchanged: 0 }]);
+  });
+
+  test("a second run the same night does nothing", async () => {
+    const claude = fakeClaude(bins, [edits(), edits()]);
+    await start({ claude });
+    const zone = zoneAt(3);
+    learnSettings({ zone });
+    put({});
+    night();
+    await until(() => existsSync(learnFile()) && JSON.parse(readFileSync(learnFile(), "utf8")).lastLine !== null);
+    expect(JSON.parse(readFileSync(learnFile(), "utf8"))).toMatchObject({ lastDate: todayIn(zone), lastLine: "Nothing new from 1 draft; 1 sent unchanged" });
+    put({});
+    night();
+    await sleep(300);
+    expect(calls(claude)).toBe(1);
+  });
+
+  test("dry run writes nothing and calls no model", async () => {
+    const claude = fakeClaude(bins, [edits()]);
+    await start({ claude });
+    learnSettings();
+    withLearned();
+    macs[AIR] = { messages: [{ id: 1, fromMe: true, at: hoursAgo(12.5), kind: "text", text: "Hi Cara, sure, Monday works." }] };
+    twoPairs();
+    put({ at: hoursAgo(13), sent: null });
+    const before = [snapshot(root), snapshot(data)];
+    const out = await cli("auto", "learn", "--dry-run");
+    expect(out.exitCode).toBe(0);
+    expect(out.stdout).toMatch(/^Dry run, nothing written: 3 drafts \(1 unchanged, 1 edited, 1 replaced, 0 not used\); prompt \d+ characters\.$/);
+    expect([snapshot(root), snapshot(data)]).toEqual(before);
+    expect(calls(claude)).toBe(0);
+  });
+
+  test("with on: false the night run does nothing", async () => {
+    const claude = fakeClaude(bins, [edits()]);
+    await start({ claude });
+    learnSettings({ on: false, zone: zoneAt(3) });
+    const id = put({});
+    night();
+    await sleep(300);
+    expect(calls(claude)).toBe(0);
+    expect(existsSync(learnFile())).toBe(false);
+    expect(entry(id).learnedAt).toBeNull();
   });
 });

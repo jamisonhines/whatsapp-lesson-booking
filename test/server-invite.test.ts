@@ -1,6 +1,6 @@
 // Invite by email through the plugin: a fake calendar, a fake Mac for the chat read,
 // and a pinned date (as server-calendar.test.ts).
-import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
@@ -11,6 +11,8 @@ import { fakeConnector, type FakeConnector } from "./fake-connector";
 import { TEST_RULES_YAML } from "./helpers/rules";
 
 let root: string;
+/** The plugin's own data folder. */
+let data: string;
 let host: ReturnType<typeof createFakePluginHost> | null;
 let fake: FakeConnector;
 let chatText: { fromMe: boolean; text: string }[] | Error;
@@ -44,6 +46,7 @@ function booking(o: { id?: string; lessons?: L[]; email?: string | null; draft?:
 async function begin() {
   host = createFakePluginHost({
     pluginId: "lessons",
+    dataDir: data,
     settings: { lessonsPath: root, readMacs: "host_air1=MacBook Air" },
     experimental_callHostRpc: async (c: { method: string; input: unknown }) => {
       if (c.method !== "readChat") throw new Error(`no fake for ${c.method}`);
@@ -63,6 +66,7 @@ const press = (over: Record<string, unknown> = {}) => call("calendar_invite", { 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-12-24T10:00:00Z") });
   root = mkdtempSync(join(tmpdir(), "lessons-invite-"));
+  data = mkdtempSync(join(tmpdir(), "lessons-invite-data-"));
   cpSync(join(__dirname, "fixtures", "bookings"), join(root, "bookings"), { recursive: true });
   writeFileSync(join(root, "settings.md"), SETTINGS(join(root, "gws")));
   fake = fakeConnector();
@@ -94,6 +98,16 @@ test("invite on an offered lesson makes its event, adds the guest, saves the dra
   expect(ops("create")).toBe(1);
   expect(events()).toHaveLength(1);
 }, 10_000);
+
+test("the invite draft is archived as a template, so the learning run never learns from it", async () => {
+  booking();
+  await begin();
+  expect(await press()).toMatchObject({ draft: "saved" });
+  const archive = join(data, "plugins", "lessons", "data", "auto", "archive");
+  await until(() => existsSync(archive) && readdirSync(archive).length === 1);
+  const entry = JSON.parse(readFileSync(join(archive, readdirSync(archive)[0]), "utf8"));
+  expect(entry).toMatchObject({ source: "you", text: DRAFT, template: true });
+});
 
 test("source chat: saves the found address to email; refused when the booking already has an email", async () => {
   booking({ email: null });

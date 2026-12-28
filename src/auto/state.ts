@@ -147,3 +147,51 @@ export async function runsSince(dir: string, iso: string): Promise<number> {
   const since = Date.parse(iso);
   return (await records(dir, since)).filter((r) => Date.parse(r.at) >= since).length;
 }
+
+/**
+ * The nightly learning run's own record (learn.json): the night it last ran (settings.md's date, so a
+ * reload never runs it twice), its one-line result, and per ISO week how many drafts were learned from
+ * and how many of them went unchanged: the score the loop is judged by.
+ */
+export type LearnState = { lastDate: string | null; lastLine: string | null; weeks: Record<string, { drafts: number; unchanged: number }> };
+
+const learnPath = (dir: string) => join(dir, "learn.json");
+
+/** learn.json; no file, or one that can't be read as a record, is a fresh one. */
+export async function readLearn(dir: string): Promise<LearnState> {
+  const fresh: LearnState = { lastDate: null, lastLine: null, weeks: {} };
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(learnPath(dir), "utf8"));
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT" || cause instanceof SyntaxError) return fresh;
+    throw cause;
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return fresh;
+  const r = raw as Record<string, unknown>;
+  const text = (v: unknown) => (typeof v === "string" ? v : null);
+  const weeks: LearnState["weeks"] = {};
+  if (typeof r.weeks === "object" && r.weeks !== null && !Array.isArray(r.weeks)) {
+    for (const [week, w] of Object.entries(r.weeks as Record<string, unknown>)) {
+      const { drafts, unchanged } = (w ?? {}) as Record<string, unknown>;
+      if (Number.isInteger(drafts) && Number.isInteger(unchanged)) weeks[week] = { drafts: drafts as number, unchanged: unchanged as number };
+    }
+  }
+  return { lastDate: text(r.lastDate), lastLine: text(r.lastLine), weeks };
+}
+
+export async function writeLearn(dir: string, state: LearnState): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await writeWhole(learnPath(dir), JSON.stringify(state, null, 2));
+}
+
+/** The ISO week of a date (yyyy-mm-dd): "2026-W53". Weeks start on Monday; week 1 holds the year's first Thursday. */
+export function isoWeek(date: string): string {
+  const d = new Date(`${date}T00:00:00Z`);
+  // The Thursday of this week decides the year.
+  d.setUTCDate(d.getUTCDate() + 3 - ((d.getUTCDay() + 6) % 7));
+  const year = d.getUTCFullYear();
+  // Week 1's Thursday falls on Jan 1 to 7.
+  const week = 1 + Math.floor((d.getTime() - Date.UTC(year, 0, 1)) / (7 * 86_400_000));
+  return `${year}-W${String(week).padStart(2, "0")}`;
+}

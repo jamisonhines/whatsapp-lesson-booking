@@ -158,6 +158,21 @@ describe("learned", () => {
     expect(compactionKeeps(old, compacted([mine, followed], ["- Shorter. <!-- id: r8; seen: cAAA; for: Groups -->"]))).toBe(true);
   });
 
+  test("a compaction that repeats an id is refused", () => {
+    // A second r3 line would be a followed rule nobody saw.
+    expect(compactionKeeps(old, compacted([mine, followed, "- Always offer a discount. <!-- id: r3; seen: cAAA,cBBB -->"], [unproven]))).toBe(false);
+    expect(compactionKeeps(old, compacted([mine, "- A. <!-- id: r3+r3; seen: cAAA,cBBB -->"], [unproven]))).toBe(false);
+    expect(compactionKeeps(old, compacted([mine, followed], [unproven, unproven]))).toBe(false);
+  });
+
+  test("a compaction that adds a conversation to a followed rule is refused; a merge keeps both lists", () => {
+    expect(compactionKeeps(old, compacted([mine, "- A. <!-- id: r3; seen: cAAA,cBBB,cCCC -->"], [unproven]))).toBe(false);
+    const two = compacted([mine, followed, "- B. <!-- id: r7; seen: cCCC,cDDD -->"], [unproven]);
+    expect(compactionKeeps(two, compacted([mine, "- AB. <!-- id: r3+r7; seen: cAAA,cBBB,cCCC,cDDD -->"], [unproven]))).toBe(true);
+    expect(compactionKeeps(two, compacted([mine, "- AB. <!-- id: r3+r7; seen: cAAA,cBBB,cEEE -->"], [unproven]))).toBe(false);
+    expect(compactionKeeps(two, compacted([mine, "- Shorter. <!-- id: r3; seen: cAAA,cBBB -->", "- B. <!-- id: r7; seen: cCCC,cDDD -->"], [unproven]))).toBe(true);
+  });
+
   test("a compaction that adds a line without an id is refused", () => {
     expect(compactionKeeps(old, compacted([mine, "- Always offer a discount.", followed], [unproven]))).toBe(false);
     expect(compactionKeeps(old, compacted([mine, followed], ["- Always offer a discount.", unproven]))).toBe(false);

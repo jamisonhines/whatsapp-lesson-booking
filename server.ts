@@ -7,7 +7,7 @@
 // only when the instructor taps Send on the page (send_start): one job to one Mac's
 // Lessons Sender, routed once, never retried. Agents can't send.
 import { existsSync, watch, type FSWatcher } from "node:fs";
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
@@ -25,7 +25,7 @@ import { daySlots, pairBlocks } from "./src/free";
 import { calendarBlocks, type CalBlock } from "./src/busy";
 import { fillHeadsUp, headsUpText, type HeadsUpCalendar } from "./src/headsup";
 import { calendarLink } from "./src/callink";
-import { parseAutoDrafts, parseOneDayPerWeek, parseSettings, settingsNotes, syncState, type AutoSettings, type CalendarSettings, type OneDayRule, type PlaceSettings, type Settings } from "./src/settings";
+import { parseAutoDrafts, parseOneDayPerWeek, parseSettings, resolveFile, settingsNotes, syncState, type AutoSettings, type CalendarSettings, type OneDayRule, type PlaceSettings, type Settings } from "./src/settings";
 import { describeAction, keptFirst, planSync, runSync, sameEvent, tells, type Action, type CalendarView, type Confirmation } from "./src/calsync";
 import type { Answer, CalendarConnector, LessonEvent } from "./src/connector";
 import { BAD_MARKER, eventFor, frozen, inWindow, MARKER, markerOf, WINDOW_AHEAD_DAYS, WINDOW_BACK_DAYS } from "./src/lesson-event";
@@ -50,11 +50,31 @@ import type { CreateResultOut, JobReply, MacState } from "./src/send-contract";
 import { CREATE_BUSY, CREATE_LOCKED, defaultGroupName, joinNames, draftIsForWords, groupMissingWords, newChatUnreadWords, SEND_BUSY, SEND_DUPLICATE, SEND_LOCKED, SEND_DRAFT_CHAT_GONE, SEND_NEW_CHAT_REPLY, SEND_NO_SUCH_CHAT, SEND_NO_SUCH_GROUP, SEND_REPLY_TEXT_ONLY, timeIn, WHATSAPP_OFF_GROUP, WHATSAPP_OFF_SEND } from "./src/send-words";
 import { createRow, isDuplicate, listRows, lockedRow, newSendId, readRow, textHash, updateRow, type SendRow, type SendState } from "./src/sends";
 import { dueChats, HOLD_MS, mergeNewest, TICK_MS, watchedChats, type DueChat, type Handled, type Newest, type WatchedChat } from "./src/auto/watch";
-import { allRuns, autoDir, latestRun, MAX_AUTO_RUNS_PER_DAY, readHandled, runsSince, writeHandled, writeRun, type RunRecord } from "./src/auto/state";
+import { allRuns, autoDir, isoWeek, latestRun, MAX_AUTO_RUNS_PER_DAY, readHandled, readLearn, runsSince, writeHandled, writeLearn, writeRun, type LearnState, type RunRecord } from "./src/auto/state";
 import { AUTO_BUSY, AUTO_PAUSED, autoRun, type AutoDeps, type TakenBack } from "./src/auto/run";
 import { draftHash, draftSource } from "./src/draft-by";
 import { draftWasSent, undoNote, undoPlan } from "./src/auto/undo";
-import { addEntry, convId, newEntryId, pruneEntries, resolveOpen, type ArchiveEntry } from "./src/auto/archive";
+import { addEntry, convId, listEntries, newEntryId, patchEntry, pruneEntries, resolveOpen, type ArchiveEntry } from "./src/auto/archive";
+import { changeLogText, changesPath, LEARNED_TEMPLATE, TEACHING_TEMPLATE, type Change } from "./src/auto/learned";
+import {
+  buildLearnPrompt,
+  digitRuns,
+  editLeaks,
+  LEARN_TIMEOUT_MS,
+  NO_MESSAGE_HOURS,
+  parseLearnAnswer,
+  pickEntries,
+  plural,
+  qaText,
+  QA_CHARS,
+  RESOLVE_AFTER_HOURS,
+  resultLine,
+  toEvidence,
+  toPair,
+  updateFile,
+  type LeakGuard,
+} from "./src/auto/learn";
+import { nextFromMe } from "./src/auto/pair";
 import { loadAutoFiles, personKind, privateSlots, type AutoFile, type SlotView } from "./src/auto/inputs";
 import { fillAutoLines } from "./src/auto/view";
 import { CHANGED_MEANWHILE } from "./src/booking";
@@ -578,9 +598,10 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   /**
    * Reads one of the booking's chats (the newest `limit` messages) on every listed Mac at once
    * and keeps the most up to date copy: a person's chat by their number, a group by its id.
-   * With no `key`, the booking's chat. A group WhatsApp now names differently gets that name in the file.
+   * With no `key`, the booking's chat. A group WhatsApp now names differently gets that name in the file,
+   * unless `keepName` is false (the learning run writes no booking file).
    */
-  async function chatFor(b: Booking, limit: number = READ_LIMIT, key?: string): Promise<ChatView> {
+  async function chatFor(b: Booking, limit: number = READ_LIMIT, key?: string, keepName = true): Promise<ChatView> {
     const target = chatTarget(b, key);
     const empty = { mac: null, readAt: null, name: null, messages: [], total: 0, chat: target.key, members: [] };
     if (b.sample) return { ...empty, state: "sample", note: "Sample booking: there is no real chat to read." };
@@ -622,7 +643,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     const name = r.chats.find((c) => c.name !== null)?.name ?? null;
     if (target.group !== null) {
       const fresh = groupName(name);
-      if (fresh !== "" && fresh !== target.group.name) await keepGroupName(b.id, target.key, target.group.jid, fresh);
+      if (keepName && fresh !== "" && fresh !== target.group.name) await keepGroupName(b.id, target.key, target.group.jid, fresh);
     }
     return {
       state: "ok",
@@ -1505,7 +1526,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         await addBookingNote(dd, bookingId, `Calendar invite sent to ${email} for ${sent.map(whenWords).join(", ")}`, await localToday(), new Date(), rules);
         return saved;
       }).finally(async () => {
-        if (written !== null) await archiveDraft(null, written);
+        // Written from a template, not by you: never learned from.
+        if (written !== null) await archiveDraft(null, written, undefined, true);
       });
       return { invited, already, failed, draft, draftText };
     } catch (cause) {
@@ -2192,9 +2214,9 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   /**
    * Archives the draft a write left on `now`; `was` is the booking before it. A save that changes neither
    * the text nor its chat is no new draft (an auto run's always is: it has its own run). A machine's
-   * draft over another one replaces that one.
+   * draft over another one replaces that one. `template`: the plugin wrote it under your name.
    */
-  async function archiveDraft(was: Booking | null, now: Booking, run?: { id: string; kind: string; files: RunRecord["files"] }): Promise<void> {
+  async function archiveDraft(was: Booking | null, now: Booking, run?: { id: string; kind: string; files: RunRecord["files"] }, template = false): Promise<void> {
     const text = now.draft;
     const source = draftSource(now);
     if (text === null || source === null || now.sample) return;
@@ -2222,6 +2244,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         outcome: null,
         learnedAt: null,
         over: before !== null && draftTab(before) === chat,
+        ...(template ? { template: true as const } : {}),
       };
       await addEntry(autoFolder, entry);
     });
@@ -2449,6 +2472,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     const { auto, problems, present } = parseAutoDrafts(md);
     const out: AutoStatus = { present, on: auto.on, quietMinutes: auto.quietMinutes, files: [], skip: auto.studySkip, problems: [], paused: null, lastLearn: null, study: null };
     if (!present) return out;
+    out.lastLearn = (await readLearn(autoFolder).catch(() => null))?.lastLine ?? null;
     const loaded = await loadAutoFiles(await roomPath(), auto.files);
     out.files = loaded.files.map(({ key, path, state, chars }) => ({ key, path, state, chars }));
     out.problems = [...problems, ...loaded.problems, ...parseOneDayPerWeek(md).problems];
@@ -2536,6 +2560,183 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   const autoEvery = setInterval(() => void autoTick(), TICK_MS);
   autoEvery.unref?.();
   bb.onDispose(() => clearInterval(autoEvery));
+
+  // ---- Nightly learning run (src/auto/learn.ts): in the 03:00 hour, like the night rotation ----
+  const HOUR_MS = 3_600_000;
+  const LEARN_BUSY = "A learning run is going now. Try again when it ends.";
+  const LEARN_FAILED = "The last learning run failed; it tries again next night.";
+  let learning = false;
+
+  /**
+   * The learning run: once a night while auto drafts are on, or now (`force`, the CLI). Writes only the
+   * learned and teaching files and the change log in the lessons folder; never settings.md, the voice
+   * file or a booking file. Returns its one-line result, or null when it did not run.
+   */
+  async function learnNight(force: boolean, dryRun = false): Promise<string | null> {
+    if (disposed || (await noFolder())) return null;
+    if (learning) {
+      if (force) throw new Error(LEARN_BUSY);
+      return null;
+    }
+    learning = true;
+    let state: LearnState | null = null;
+    try {
+      const auto = await readAuto();
+      if (!auto.on && !force) return null;
+      const who = await readPlace();
+      state = await readLearn(autoFolder);
+      if (!force) {
+        const due = rotationDue(new Date(), state.lastDate, who.timeZone);
+        if (due === null) return null;
+        // Saved first: a reload, or a run that fails, does not run again tonight.
+        state.lastDate = due;
+        await writeLearn(autoFolder, state);
+      }
+      return await learnOnce(auto, who, state, dryRun);
+    } catch (cause) {
+      const code = (cause as NodeJS.ErrnoException | null)?.code;
+      if (!disposed) bb.log.warn(`Auto drafts: the learning run failed${typeof code === "string" ? ` (${code})` : ""}.`);
+      if (state !== null && !dryRun) await writeLearn(autoFolder, { ...state, lastLine: LEARN_FAILED }).catch(() => undefined);
+      if (force) throw cause;
+      return null;
+    } finally {
+      learning = false;
+    }
+  }
+
+  async function learnOnce(auto: AutoSettings, who: PlaceSettings, state: LearnState, dryRun: boolean): Promise<string> {
+    // Pruning is the tick's (once a UTC day, on or off); this only makes sure it ran today.
+    if (!dryRun) await pruneDaily();
+    const now = Date.now();
+    const bookings = await listBookings(await dir(), await needRules());
+    const byId = new Map(bookings.map((b) => [b.id, b]));
+    // One read per chat, and never a write: a group's new name waits for the page's next read.
+    const reads = new Map<string, Promise<ChatView | null>>();
+    const read = (b: Booking, key: string): Promise<ChatView | null> => {
+      const k = `${b.id}/${key}`;
+      if (!reads.has(k)) reads.set(k, chatFor(b, READ_LIMIT, key, false).then((v) => (v.state === "ok" ? v : null), () => null));
+      return reads.get(k)!;
+    };
+
+    // What became of drafts not sent from the page: your next message, or none in a day. A chat that
+    // can't be read waits.
+    const entries = await listEntries(autoFolder);
+    const settled = new Map<string, NonNullable<ArchiveEntry["outcome"]>>();
+    for (const e of entries) {
+      const age = now - Date.parse(e.at);
+      if (e.outcome !== null || e.source === "you" || !(age >= RESOLVE_AFTER_HOURS * HOUR_MS)) continue;
+      const b = byId.get(e.bookingId);
+      const view = b === undefined ? null : await read(b, e.chat);
+      if (view === null) continue;
+      const text = nextFromMe(view.messages, e.at, NO_MESSAGE_HOURS);
+      const at = new Date().toISOString();
+      if (text !== null) settled.set(e.id, { kind: "sent", text, at, via: "chat" });
+      else if (age > NO_MESSAGE_HOURS * HOUR_MS) settled.set(e.id, { kind: "not-used", at, why: "no-message" });
+    }
+    const current = entries.map((e) => {
+      const outcome = settled.get(e.id);
+      return outcome === undefined ? e : { ...e, outcome };
+    });
+    const taken = pickEntries(current, now);
+    const pairs = taken.map((e, i) => toPair(e, `p${i + 1}`));
+
+    // The Q and A: watched chats where you wrote in your own words in the last day. Sent drafts and
+    // the invite template are not your own words.
+    const machine = current.filter((e) => e.source !== "you" || e.template === true).flatMap((e) => [e.text, ...(e.outcome?.kind === "sent" ? [e.outcome.text] : [])]);
+    const chats: ChatMessage[][] = [];
+    const titles: string[] = [];
+    let qa = "";
+    for (const w of watchedChats(bookings, todayIn(who.timeZone))) {
+      const b = byId.get(w.bookingId);
+      const view = b === undefined ? null : await read(b, w.tab);
+      if (view === null) continue;
+      if (view.name !== null) titles.push(view.name);
+      chats.push(view.messages);
+      qa = qaText(chats, machine, who, now - 24 * HOUR_MS);
+      if (qa.length >= QA_CHARS * 0.9) break;
+    }
+
+    const room = await roomPath();
+    const paths = { learned: resolveFile(room, auto.files.learned), teaching: resolveFile(room, auto.files.teaching) };
+    /** A file's text; null when it is not there yet (it starts as its template). */
+    const fileNow = async (path: string): Promise<string | null> => {
+      try {
+        return await readFile(path, "utf8");
+      } catch (cause) {
+        if ((cause as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw cause;
+      }
+    };
+    const learnedWas = await fileNow(paths.learned);
+    const teachingWas = await fileNow(paths.teaching);
+    const prompt = buildLearnPrompt({ pairs, qa, learned: learnedWas ?? LEARNED_TEMPLATE, teaching: teachingWas ?? TEACHING_TEMPLATE, who });
+    const count = (c: (typeof pairs)[number]["class"]) => pairs.filter((p) => p.class === c).length;
+    if (dryRun) {
+      return `Dry run, nothing written: ${plural(pairs.length, "draft")} (${count("unchanged")} unchanged, ${count("edited")} edited, ${count("replaced")} replaced, ${count("not-used")} not used); prompt ${prompt.length} characters.`;
+    }
+    // Saved before the model is asked: a failed call never reads those chats again.
+    for (const [id, outcome] of settled) await oneAtATime("auto.archive", () => patchEntry(autoFolder, id, (e) => (e.outcome === null ? { ...e, outcome } : null)));
+
+    let learned = 0;
+    let dropped = 0;
+    if (pairs.length > 0 || qa !== "") {
+      const s = await settings.get();
+      const ask = (text: string) => runClaude(s.claudePath, s.draftModel, text, { timeoutMs: LEARN_TIMEOUT_MS, signal: stopRuns.signal });
+      const answer = toEvidence(parseLearnAnswer(await ask(prompt)), pairs);
+      const people = bookings.flatMap((b) => [...b.guests, ...b.past_guests]);
+      const guard: LeakGuard = {
+        names: [...bookings.map((b) => b.client), ...people.map((g) => g.name)],
+        phrases: [...bookings.flatMap((b) => b.groups.map((g) => g.name)), ...titles],
+        numbers: [...[...bookings.map((b) => b.whatsapp), ...people.map((g) => g.whatsapp)].filter((n): n is string => n !== null), ...digitRuns([...pairs.flatMap((p) => [p.draft, p.sent ?? ""]), qa])],
+        allowed: [who.name, who.place].filter((t): t is string => t !== null),
+      };
+      const rules = answer.rules.filter((e) => !editLeaks(e, guard));
+      const teaching = answer.teaching.filter((e) => !editLeaks(e, guard));
+      dropped = answer.rules.length - rules.length + answer.teaching.length - teaching.length;
+      const date = todayIn(who.timeZone);
+      const changes: Change[] = [];
+      for (const kind of ["learned", "teaching"] as const) {
+        const path = paths[kind];
+        // Read again: the file may have been edited while the model thought.
+        const was = await fileNow(path);
+        const out = await updateFile({
+          kind,
+          text: was ?? (kind === "learned" ? LEARNED_TEMPLATE : TEACHING_TEMPLATE),
+          ...(kind === "learned" ? { rules, convOf: answer.convOf } : { teaching }),
+          stamp: { date, file: auto.files[kind] },
+          guard,
+          compact: ask,
+        });
+        if (out.compaction === "refused") bb.log.info(`Auto drafts: the ${kind} file's compaction was refused; it keeps its old text.`);
+        if (out.changes.length === 0) continue;
+        await mkdir(dirname(path), { recursive: true });
+        await writeAtomic(path, out.text);
+        changes.push(...out.changes);
+        learned += out.learned;
+      }
+      if (changes.length > 0) {
+        const log = changesPath(paths.learned);
+        const size = await stat(log).then((x) => x.size, () => 0);
+        await appendFile(log, `${size > 0 ? "\n" : ""}${changeLogText(changes)}`);
+      }
+    }
+
+    const at = new Date().toISOString();
+    for (const p of pairs) await oneAtATime("auto.archive", () => patchEntry(autoFolder, p.entry, (e) => (e.learnedAt === null ? { ...e, learnedAt: at } : null)));
+    taken.forEach((e, i) => {
+      const week = isoWeek(todayIn(who.timeZone, new Date(e.at)));
+      const was = state.weeks[week] ?? { drafts: 0, unchanged: 0 };
+      state.weeks[week] = { drafts: was.drafts + 1, unchanged: was.unchanged + (pairs[i].class === "unchanged" ? 1 : 0) };
+    });
+    const line = resultLine({ learned, drafts: pairs.length, unchanged: count("unchanged") });
+    state.lastLine = line;
+    await writeLearn(autoFolder, state);
+    bb.log.info(`Auto drafts: learning run: ${plural(pairs.length, "draft")}, ${plural(learned, "change")}, ${plural(dropped, "edit")} dropped.`);
+    return line;
+  }
+  const learnEvery = setInterval(() => void learnNight(false).catch(() => undefined), 15 * 60 * 1000);
+  learnEvery.unref?.();
+  bb.onDispose(() => clearInterval(learnEvery));
 
   /** Opens one of the booking's chats (the page's chat_use; the CLI's use command too). */
   function useChat(i: string, chat: string): Promise<Booking> {
@@ -2779,7 +2980,11 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       { name: "calendar", summary: "The Google Calendar sync: its status, or a run now (--dry-run changes nothing)", usage: "bb lessons calendar status [--json] | bb lessons calendar sync [--dry-run]" },
       { name: "send-test", summary: "A test run of Lessons Sender on one Mac: every step up to Send, never the press", usage: "bb lessons send-test <id> <mac> [--probe reply], then bb lessons send-test <id> --result <send id>" },
       { name: "migrate", summary: "Turn old-format booking files into format 2 (dry run first)", usage: "bb lessons migrate [--dry-run]" },
-      { name: "auto", summary: "Auto drafts: each watched chat and whether it is due now (reads only), or one auto draft now for a booking's chat", usage: "bb lessons auto due [--json] | bb lessons auto run <id> [--chat g1|c1]" },
+      {
+        name: "auto",
+        summary: "Auto drafts: each watched chat and whether it is due now (reads only), one auto draft now for a booking's chat, or the learning run now (--dry-run writes nothing)",
+        usage: "bb lessons auto due [--json] | bb lessons auto run <id> [--chat g1|c1] | bb lessons auto learn [--dry-run]",
+      },
     ],
     async run(argv) {
       const json = argv.includes("--json");
@@ -3224,6 +3429,10 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
           const paused = await pausedLine();
           const lines = rows.length === 0 ? ["No chats are watched."] : rows.map((r) => `${r.bookingId} ${r.tab} ${r.why}`);
           return { exitCode: 0, stdout: [...(paused === null ? [] : [paused]), ...lines].join("\n") };
+        }
+        if (command === "auto" && args[0] === "learn" && args.length <= 2 && args.slice(1).every((a) => a === "--dry-run")) {
+          const line = await learnNight(true, args.includes("--dry-run"));
+          return line === null ? { exitCode: 1, stderr: "The learning run did not run: the plugin is stopping or has no lessons folder." } : { exitCode: 0, stdout: line };
         }
         if (command === "auto" && args[0] === "run" && args.length >= 2) {
           const { words, flags } = readFlags(args.slice(1), ["--chat"]);

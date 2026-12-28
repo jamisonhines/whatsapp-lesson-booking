@@ -26,6 +26,8 @@ export type ArchiveEntry = {
   learnedAt: string | null;
   /** False when it was saved where this chat had no draft; else it was written over the one before. */
   over?: boolean;
+  /** A text the plugin wrote from a template under your name (the calendar invite): never learned from. */
+  template?: true;
 };
 
 export const ARCHIVE_DAYS = 120;
@@ -102,6 +104,19 @@ export async function resolveOpen(dir: string, bookingId: string, chat: string, 
     hit = first === -1 ? rest : rest.slice(0, first + 1);
   }
   for (const e of hit) await writeEntry(dir, { ...e, outcome });
+}
+
+/** Rewrites one entry with what `change` makes of it, read afresh; null from it, or an entry that is gone, writes nothing. */
+export async function patchEntry(dir: string, id: string, change: (e: ArchiveEntry) => ArchiveEntry | null): Promise<void> {
+  let e: ArchiveEntry;
+  try {
+    e = JSON.parse(await readFile(entryPath(dir, id), "utf8")) as ArchiveEntry;
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw cause;
+  }
+  const next = change(e);
+  if (next !== null) await writeEntry(dir, { ...next, id: e.id });
 }
 
 /** Deletes entries and run records older than ARCHIVE_DAYS. */
