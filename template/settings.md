@@ -56,9 +56,9 @@ prices:
 confirm_hours: 24
 
 # one_day_per_week: two days of which you work only one in any week (Monday to
-# Sunday). Once a lesson on one of them is Booked, the other is blocked that
-# week; Requested and Offered lessons do not block it. prefer is the day auto
-# drafts offer first when both are open. Take the # off the three lines to use it.
+# Sunday). Once a lesson on one of them is Booked, Done or Paid, the other is
+# blocked that week; Requested and Offered lessons do not block it. prefer is
+# the day auto drafts offer first when both are open. Take the # off the three lines to use it.
 # one_day_per_week:
 #   days: [mon, fri]
 #   prefer: mon

@@ -92,7 +92,7 @@ Calendar sync is off unless `settings.md` has a `calendar` section. With it on, 
 - **Invite by email.** Only the instructor sends it, from the lesson card; no `bb lessons` command can. After that Google emails the client every change and the cancellation.
 - **Yes books it.** A Yes on an Offered lesson makes it Booked, with a dated note. An Offered invite with no Yes after `confirm_hours` is flagged amber; nothing is cancelled or sent.
 - **Heads-up.** A notice, never a hold. When a lesson lands on a date or start that another booking's lesson or a day off also uses, the page shows a pop-up, and `bb lessons lesson add` and `lesson set` print `Heads-up <lessonId>: ...` lines after `Updated <id>`. Pass every one to the instructor, and say which booking is the longer trip (more lessons).
-- **Free check.** `bb lessons free <from> <to>` lists each start in `settings.md` per day: free, a lesson (whose), asked for (requested or offered, not booked yet), or off (a day off, or busy in the calendar). With `one_day_per_week` in `settings.md`, a Booked lesson on one of its two days makes the other day of that week off. Don't offer a time that is off unless the instructor says so.
+- **Free check.** `bb lessons free <from> <to>` lists each start in `settings.md` per day: free, a lesson (whose), asked for (requested or offered, not booked yet), or off (a day off, or busy in the calendar). With `one_day_per_week` in `settings.md`, a Booked, Done or Paid lesson on one of its two days makes the other day of that week off. Don't offer a time that is off unless the instructor says so.
 
 ## Days off
 

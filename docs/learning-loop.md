@@ -36,7 +36,7 @@ The person's own drafts are what was sent, not drafts to learn from. Text writte
 
 ## 4. One call a night, with evidence
 
-Once a night, one AI call with no tools gets the pairs, a few recent answers the person wrote unaided, and the two files. It answers with small edits: add, strengthen or retire a rule, or add or refine an answer. Each style rule names the pair ids that show it.
+Once a night, one AI call with no tools gets the pairs, the last day's messages from conversations where the person wrote something unaided, and the two files. It answers with small edits: add, strengthen or retire a rule, or add or refine an answer. Each style rule names the pair ids that show it.
 
 The two files are **style rules** (how to write, per kind of recipient) and **answers** (what to say about common questions).
 

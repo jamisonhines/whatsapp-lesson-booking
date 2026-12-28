@@ -198,9 +198,9 @@ It also gets the kind of person (new or returning client, sport, private or grou
 
 It may add Requested or Offered lessons, and move a lesson that is Requested or Offered (or mark a Requested one Offered).
 
-It never can book, cancel, mark done or paid, change a price, change people or levels, remove a lesson, or touch a Booked lesson. The code enforces this, not the prompt. What it wanted to do is listed under "Left for you". If it asks for a time that is taken or not allowed, nothing at all is applied and no draft is saved.
+It never can book, cancel, mark done or paid, change a price, change people or levels, remove a lesson, or touch a Booked lesson. The code enforces this, not the prompt. It can also add a dated `Auto:` line to the booking's notes, saying what it added or moved, or something it wants you to know. What it wanted to do is listed under "Left for you". If it asks for a time that is taken or not allowed, nothing at all is applied and no draft is saved.
 
-If an auto draft is not used (you clear it, a newer one replaces it, or you answer in your own words while auto drafts are on), the lessons it added or moved are taken back, with a dated note such as "you answered in the chat". A lesson you have touched since is kept. An auto draft you send from WhatsApp yourself (the WhatsApp link or a paste) counts as sent: its lessons stay.
+If an auto draft is not used (you clear it, a newer one replaces it, or you answer in your own words while auto drafts are on), the lessons it added or moved are taken back, with a dated note such as "you answered in the chat". A lesson it added is kept once you have changed anything on it. A lesson it moved goes back unless you have changed its date, time or status since; your other edits stay. An auto draft you send from WhatsApp yourself (the WhatsApp link or a paste) counts as sent: its lessons stay.
 
 ### The study
 
@@ -234,7 +234,7 @@ Lines you write are never changed by the plugin. Only its own lines, which end i
 
 ### How `learned.md` grows
 
-Once a night (in the 03:00 hour of your `time_zone`, only with `on: true`), the plugin compares its drafts with what you really sent and asks the AI what to learn. A new style rule waits under **Seen once** until a second conversation shows it too; only then does the drafter get it. Teaching answers are added right away. Past its size limit (4,000 characters for `learned.md`, 12,000 for `teaching.md`), a file is shortened, and only if every rule survives.
+Once a night (in the 03:00 hour of your `time_zone`, only with `on: true`), the plugin compares its drafts with what you really sent and asks the AI what to learn. It also sends the AI the last 24 hours of the chats on your bookings where you wrote something in your own words, with the client's messages too. A new style rule waits under **Seen once** until a second conversation shows it too; only then does the drafter get it. Teaching answers are added right away. Past its size limit (4,000 characters for `learned.md`, 12,000 for `teaching.md`), a file is shortened, and only if every rule survives.
 
 The run writes only `learned.md`, `teaching.md` and `changes.md`. The method is written out in [docs/learning-loop.md](docs/learning-loop.md).
 

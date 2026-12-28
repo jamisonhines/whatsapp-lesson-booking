@@ -1,6 +1,7 @@
-// Taking back an auto run's lesson changes when its draft is not used. Only what is still exactly
-// as the run left it goes: a lesson the instructor touched in any way (moved, booked, priced, a
-// meeting point, handed to someone, other people) is kept. Pure.
+// Taking back an auto run's lesson changes when its draft is not used. A lesson the run added is
+// kept once the instructor changed anything on it (moved, booked, priced, a meeting point, handed
+// to someone, sport, people). A lesson the run moved goes back unless its date, start or status
+// changed since; other edits stay on it. Pure.
 import type { Booking, Lesson } from "../booking";
 import { shortDate } from "../format";
 import type { LessonPoint } from "./answer";
