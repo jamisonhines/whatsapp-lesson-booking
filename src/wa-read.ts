@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { GROUP_JID, HIDDEN_TYPES, appleToIso, toMessage, type ChatRead, type GroupRead, type RawMessageRow, type SharedGroups } from "./chat";
+import { GROUP_JID, HIDDEN_TYPES, appleToIso, toMessage, type ChatMessage, type ChatRead, type GroupRead, type NewestRead, type RawMessageRow, type SharedGroups } from "./chat";
 
 export const WHATSAPP_FOLDER = join(homedir(), "Library", "Group Containers", "group.net.whatsapp.WhatsApp.shared");
 export const SQLITE3 = "/usr/bin/sqlite3";
@@ -234,7 +234,6 @@ export async function readChat(
   };
 }
 
-
 type ReadOpts = { folder?: string; sqlite3?: string; plutil?: string; signal?: AbortSignal; now?: () => Date };
 
 /** A group member still in the group (WhatsApp keeps people who left, with ZISACTIVE = 0). */
@@ -391,6 +390,62 @@ export async function readGroup(jid: string, limit: number, opts: ReadOpts = {})
       own,
     ).map((m) => ({ jid: m.jid as string, name: memberName(m, push) })),
   };
+}
+
+/**
+ * The newest message of each asked chat: a person by their number (their phone chat and @lid
+ * chat, the newer of the two), a group by its id. At most two queries, however many chats. One
+ * entry per asked key; `at: null` when that chat has no visible message here.
+ */
+export async function newestMessages(phones: string[], groups: string[], opts: ReadOpts = {}): Promise<NewestRead> {
+  if (!phones.every((p) => PHONE.test(p))) throw new Error("Not a phone number with country code");
+  if (!groups.every((g) => GROUP_JID.test(g))) throw new Error("Not a WhatsApp group id");
+  const folder = opts.folder ?? WHATSAPP_FOLDER;
+  const sqlite3 = opts.sqlite3 ?? SQLITE3;
+  const chatDb = join(folder, "ChatStorage.sqlite");
+  if (!existsSync(chatDb)) throw new Error("WhatsApp's chat database isn't on this Mac (is WhatsApp linked here?).");
+
+  // Person chat id to the number it belongs to.
+  const phoneOf = new Map<string, string>(phones.map((p) => [`${p}@s.whatsapp.net`, p]));
+  const lidDb = join(folder, "LID.sqlite");
+  if (phones.length > 0 && existsSync(lidDb)) {
+    try {
+      const rows = await query<{ jid: unknown; phone: unknown }>(
+        sqlite3,
+        lidDb,
+        `SELECT ZIDENTIFIER AS jid, ZPHONENUMBER AS phone FROM ZWAZACCOUNT WHERE ZPHONENUMBER IN (${phones.map((p) => `'${p}'`).join(",")})`,
+        opts.signal,
+      );
+      for (const r of rows) if (typeof r.jid === "string" && JID_LID.test(r.jid) && typeof r.phone === "string") phoneOf.set(r.jid, r.phone);
+    } catch {
+      // carry on with the phone ids
+    }
+  }
+
+  const readAt = (opts.now?.() ?? new Date()).toISOString();
+  // Each chat with its own newest visible row. Group ids matched GROUP_JID above, so they are safe to quote.
+  const rows = await query<RawMessageRow & { jid: string }>(
+    sqlite3,
+    chatDb,
+    `SELECT s.ZCONTACTJID AS jid, m.Z_PK AS id, m.ZISFROMME AS fromMe, m.ZMESSAGETYPE AS type, m.ZTEXT AS text, m.ZMESSAGEDATE AS at` +
+      ` FROM ZWACHATSESSION s JOIN ZWAMESSAGE m ON m.Z_PK =` +
+      ` (SELECT Z_PK FROM ZWAMESSAGE WHERE ZCHATSESSION = s.Z_PK AND ${VISIBLE} ORDER BY ZMESSAGEDATE DESC, Z_PK DESC LIMIT 1)` +
+      ` WHERE (s.ZSESSIONTYPE = 0 AND s.ZCONTACTJID IN (${sqlJids(phoneOf.keys())}))` +
+      ` OR (s.ZSESSIONTYPE = 1 AND s.ZCONTACTJID IN (${groups.map((g) => `'${g}'`).join(",")}))` +
+      // Oldest first, so the last row kept for a key is its newest.
+      ` ORDER BY m.ZMESSAGEDATE, m.Z_PK`,
+    opts.signal,
+  );
+  const newest = new Map<string, ChatMessage>();
+  for (const r of rows) {
+    const message = toMessage(r);
+    if (message !== null) newest.set(phoneOf.get(r.jid) ?? r.jid, message);
+  }
+  const chats = [...new Set([...phones, ...groups])].map((key) => {
+    const m = newest.get(key);
+    return { key, at: m?.at ?? null, fromMe: m?.fromMe ?? null };
+  });
+  return { chats, readAt };
 }
 
 /** How many groups sharedGroups returns at most. */

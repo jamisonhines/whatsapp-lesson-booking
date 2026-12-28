@@ -1,6 +1,7 @@
 // The settings file beside bookings/: whose lessons these are, where, in what
 // time zone, and the Google Calendar they go into. YAML frontmatter plus a short
 // body for people. Pure: no file access.
+import { isAbsolute, join } from "node:path";
 import { frontmatter } from "./booking";
 
 export type ConnectorName = "gws" | "claude" | "off";
@@ -110,6 +111,54 @@ export function parseOneDayPerWeek(md: string): { rule: OneDayRule | null; probl
   if (prefer !== null && !(isWeekday(prefer) && days.includes(prefer))) return none("one_day_per_week prefer must be one of its two days.");
   return { rule: { days: [days[0], days[1]], prefer }, problems: [] };
 }
+
+/** Auto drafts: on or off, how long a client must be quiet, the three files, and chats the study never reads. */
+export type AutoSettings = { on: boolean; quietMinutes: number; files: { voice: string | null; teaching: string; learned: string }; studySkip: string[] };
+export const AUTO_DEFAULTS: AutoSettings = { on: false, quietMinutes: 2, files: { voice: null, teaching: "ai/teaching.md", learned: "ai/learned.md" }, studySkip: [] };
+
+/**
+ * settings.md's auto_drafts block. Never throws; a bad value keeps its default with one problem
+ * line. Kept apart from parseSettings, like one_day_per_week: these problems must not turn calendar sync off.
+ */
+export function parseAutoDrafts(md: string): { auto: AutoSettings; problems: string[]; present: boolean } {
+  const auto: AutoSettings = { ...AUTO_DEFAULTS, files: { ...AUTO_DEFAULTS.files }, studySkip: [] };
+  const problems: string[] = [];
+  let block: unknown;
+  try {
+    block = md.trim() === "" ? undefined : frontmatter(md).auto_drafts;
+  } catch {
+    // parseSettings reports a file that can't be read
+  }
+  if (block === undefined || block === null) return { auto, problems, present: false };
+  const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+  /** A written value `read` accepts, else the default (with a problem line when it is written but bad). */
+  const field = <T>(value: unknown, read: (v: unknown) => T | null, fallback: T, problem: string): T => {
+    if (value === undefined || value === null) return fallback;
+    const out = read(value);
+    if (out === null) problems.push(`auto_drafts ${problem}`);
+    return out ?? fallback;
+  };
+  const map = (v: unknown) => (isMap(v) ? v : null);
+  const path = (v: unknown) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);
+  const skip = (v: unknown) => {
+    if (!Array.isArray(v) || v.length > 200) return null;
+    const texts = v.map((x) => (typeof x === "string" ? x.trim() : ""));
+    return texts.every((t) => t.length >= 1 && t.length <= 120) ? texts : null;
+  };
+
+  const section = field(block, map, {}, "must be a list of settings, one per line.");
+  auto.on = field(section.on, (v) => (typeof v === "boolean" ? v : null), auto.on, "on must be true or false.");
+  auto.quietMinutes = field(section.quiet_minutes, (v) => (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 60 ? v : null), auto.quietMinutes, "quiet_minutes must be a whole number from 1 to 60.");
+  const files = field(section.files, map, {}, "files must be a list of settings, one per line.");
+  auto.files.voice = field(files.voice, path, auto.files.voice, "files voice must be a file path, as words.");
+  auto.files.teaching = field(files.teaching, path, auto.files.teaching, "files teaching must be a file path, as words.");
+  auto.files.learned = field(files.learned, path, auto.files.learned, "files learned must be a file path, as words.");
+  auto.studySkip = field(section.study_skip, skip, auto.studySkip, "study_skip must be a list of names or numbers in quotes, like [Ben Jones].");
+  return { auto, problems, present: true };
+}
+
+/** A file named in settings.md: an absolute path as written, else under the lessons folder. */
+export const resolveFile = (room: string, path: string): string => (isAbsolute(path) ? path : join(room, path));
 
 /** The pair as people read it, in the order written: "Mon/Fri". */
 export const pairLabel = (rule: OneDayRule): string => rule.days.map((d) => d[0].toUpperCase() + d.slice(1)).join("/");

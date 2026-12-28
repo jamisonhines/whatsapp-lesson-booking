@@ -81,6 +81,15 @@ const sharedOut = z
   .strict();
 export type SharedGroups = z.infer<typeof sharedOut>;
 
+/** The newest visible message of each asked chat: keyed by phone digits (a person) or group id; `at: null` when there is none. */
+const newestOut = z
+  .object({
+    chats: z.array(z.object({ key: z.string().max(60), at: z.string().nullable(), fromMe: z.boolean().nullable() }).strict()).max(300),
+    readAt: z.string(),
+  })
+  .strict();
+export type NewestRead = z.infer<typeof newestOut>;
+
 export const hostContract = defineRpcContract({
   readChat: {
     input: z.object({ phone: phoneDigits, limit: z.number().int().min(1).max(200) }).strict(),
@@ -107,6 +116,12 @@ export const hostContract = defineRpcContract({
   readPhoto: {
     input: z.object({ phone: phoneDigits }).strict(),
     output: z.object({ photo: z.string().max(300_000).nullable() }).strict(),
+    experimental_retryable: true,
+  },
+  /** The newest message of every watched chat, in one go. Read-only. */
+  newest: {
+    input: z.object({ phones: z.array(phoneDigits).max(200), groups: z.array(z.string().regex(GROUP_JID, "Not a WhatsApp group id")).max(100) }).strict(),
+    output: newestOut,
     experimental_retryable: true,
   },
   /** What this Mac says about itself before a send. Read-only. */

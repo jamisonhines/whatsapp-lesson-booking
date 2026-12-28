@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { pairLabel, parseOneDayPerWeek, parseSettings, syncState } from "../src/settings";
+import { AUTO_DEFAULTS, pairLabel, parseAutoDrafts, parseOneDayPerWeek, parseSettings, resolveFile, syncState } from "../src/settings";
 
 const SAMPLE = `---\nname: Alex\nplace: Zermatt\ntime_zone: Asia/Dubai\ncalendar:\n  connector: gws\n  account: /home/x/.config/gws\n  calendar_id: abc@group.calendar.google.com\n  busy_calendars: [primary, life@group.calendar.google.com]\n  all_day_blocks: [primary]\n  color_id: null\nconfirm_hours: 24\n---\n\n# Settings\n`;
 
@@ -118,5 +118,68 @@ describe("parseOneDayPerWeek", () => {
   });
   test("a bad block leaves calendar sync alone", () => {
     expect(parseSettings(md("  days: [mon]\n"), "UTC").problems).toEqual([]);
+  });
+});
+
+describe("parseAutoDrafts", () => {
+  const md = (body: string) => `---\nauto_drafts:\n${body}---\n`;
+
+  test("reads the block", () => {
+    const r = parseAutoDrafts(
+      md("  on: true\n  quiet_minutes: 2\n  files:\n    voice: ../notes/voice.md\n    teaching: ai/teaching.md\n    learned: ai/learned.md\n  study_skip: []\n"),
+    );
+    expect(r).toEqual({
+      auto: { on: true, quietMinutes: 2, files: { voice: "../notes/voice.md", teaching: "ai/teaching.md", learned: "ai/learned.md" }, studySkip: [] },
+      problems: [],
+      present: true,
+    });
+  });
+  test("the defaults", () => {
+    expect(AUTO_DEFAULTS).toEqual({ on: false, quietMinutes: 2, files: { voice: null, teaching: "ai/teaching.md", learned: "ai/learned.md" }, studySkip: [] });
+  });
+  test.each(["", "---\nname: Alex\n---\n", "---\n: [\n---\n"])("no readable block in %j: the defaults, no problem", (text) => {
+    expect(parseAutoDrafts(text)).toEqual({ auto: AUTO_DEFAULTS, problems: [], present: false });
+  });
+  test("a block that is not a list of settings is a problem and stays off", () => {
+    const r = parseAutoDrafts("---\nauto_drafts: yes please\n---\n");
+    expect(r).toMatchObject({ auto: AUTO_DEFAULTS, present: true });
+    expect(r.problems).toHaveLength(1);
+  });
+  test("a bad on is off with a problem", () => {
+    const r = parseAutoDrafts(md("  on: yes-please\n"));
+    expect(r.auto.on).toBe(false);
+    expect(r.problems).toEqual(["auto_drafts on must be true or false."]);
+  });
+  test.each(["0", "61", "1.5", "two"])("quiet_minutes %s is a problem and stays 2", (value) => {
+    const r = parseAutoDrafts(md(`  on: true\n  quiet_minutes: ${value}\n`));
+    expect([r.auto.on, r.auto.quietMinutes, r.problems]).toEqual([true, 2, ["auto_drafts quiet_minutes must be a whole number from 1 to 60."]]);
+  });
+  test.each([1, 60])("quiet_minutes %i is kept", (value) => {
+    expect(parseAutoDrafts(md(`  quiet_minutes: ${value}\n`)).auto.quietMinutes).toBe(value);
+  });
+  test.each(['"Ben"', "[Ben, 3]", '[""]', `[${"a".repeat(121)}]`, `[${Array(201).fill("Ben").join(", ")}]`])("a bad study_skip (%#) is a problem and stays empty", (value) => {
+    const r = parseAutoDrafts(md(`  study_skip: ${value}\n`));
+    expect([r.auto.studySkip, r.problems.length]).toEqual([[], 1]);
+  });
+  test("study_skip at its limits is kept", () => {
+    const names = [...Array(199).fill("Ben Jones"), "a".repeat(120)];
+    expect(parseAutoDrafts(md(`  study_skip: [${names.join(", ")}]\n`)).auto.studySkip).toEqual(names);
+  });
+  test("a bad file path keeps its default; files that is not a list of settings keeps all three", () => {
+    const one = parseAutoDrafts(md('  files:\n    voice: 3\n    teaching: ""\n    learned: notes/l.md\n'));
+    expect(one.auto.files).toEqual({ voice: null, teaching: "ai/teaching.md", learned: "notes/l.md" });
+    expect(one.problems).toHaveLength(2);
+    const all = parseAutoDrafts(md("  files: nope\n"));
+    expect([all.auto.files, all.problems.length]).toEqual([AUTO_DEFAULTS.files, 1]);
+  });
+  test("a bad block leaves calendar sync alone", () => {
+    expect(parseSettings(md("  on: yes-please\n  quiet_minutes: 0\n"), "UTC").problems).toEqual([]);
+  });
+});
+
+describe("resolveFile", () => {
+  test("a relative path is under the room; an absolute one stays", () => {
+    expect(resolveFile("/r", "ai/x.md")).toBe("/r/ai/x.md");
+    expect(resolveFile("/r", "/abs/x.md")).toBe("/abs/x.md");
   });
 });
