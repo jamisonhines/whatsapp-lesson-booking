@@ -261,17 +261,16 @@ export function applyTeachingEdits(doc: TeachingDoc, edits: TeachingEdit[], stam
 }
 
 /**
- * Whether a compacted file may replace the old one: every followed id is still followed (a merged
- * line writes `id: r3+r7`), and every line of the user's is still there, in the same order.
+ * Whether a compacted file may replace the old one. The followed ids are the same before and after
+ * (a merged line writes `id: r3+r7`), so none is lost, promoted from Seen once or made up. The lines
+ * without an id (the user's, headings, comments) are the same lines in the same order.
  */
 export function compactionKeeps<T extends { id: string }>(before: Doc<T>, after: Doc<T>): boolean {
-  const active = (doc: Doc<T>) => doc.lines.flatMap((l, i) => (l.item === undefined || inSeenOnce(doc, i) ? [] : l.item.id.split("+")));
+  const active = (doc: Doc<T>) => new Set(doc.lines.flatMap((l, i) => (l.item === undefined || inSeenOnce(doc, i) ? [] : l.item.id.split("+"))));
   const own = (doc: Doc<T>) => doc.lines.filter((l) => l.item === undefined).map((l) => bare(l.raw).trimEnd()).filter((l) => l !== "");
-  const kept = new Set(active(after));
-  const theirs = own(after);
-  let from = 0;
-  const ownKept = own(before).every((line) => (from = theirs.indexOf(line, from) + 1) > 0);
-  return ownKept && active(before).every((id) => kept.has(id));
+  const [was, is] = [active(before), active(after)];
+  const [mine, theirs] = [own(before), own(after)];
+  return was.size === is.size && [...was].every((id) => is.has(id)) && mine.length === theirs.length && mine.every((line, i) => line === theirs[i]);
 }
 
 const words = (s: string) => s.normalize("NFC").toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? [];

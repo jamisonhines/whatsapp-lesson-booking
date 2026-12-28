@@ -130,8 +130,29 @@ describe("learned", () => {
     const after = (body: string) => parseLearned(`## Groups\n${body}\n## ${SEEN_ONCE}\n`);
     expect(compactionKeeps(before, after("- Mine.\n- AB. <!-- id: r3+s7; seen: cAAA,cBBB -->"))).toBe(true);
     expect(compactionKeeps(before, after("- Mine.\n- A. <!-- id: r3; seen: cAAA,cBBB -->"))).toBe(false);
-    expect(compactionKeeps(before, after(`- Mine.\n- A. <!-- id: r3; seen: cAAA -->\n## ${SEEN_ONCE}\n- B. <!-- id: s7; seen: cAAA; for: Groups -->`))).toBe(false);
+    expect(compactionKeeps(before, parseLearned(`## Groups\n- Mine.\n- A. <!-- id: r3; seen: cAAA -->\n## ${SEEN_ONCE}\n- B. <!-- id: s7; seen: cAAA; for: Groups -->\n`))).toBe(false);
     expect(compactionKeeps(before, after("- AB. <!-- id: r3+s7; seen: cAAA,cBBB -->"))).toBe(false);
+  });
+  const compacted = (groups: string[], waiting: string[] = []) => parseLearned(["## Groups", ...groups, `## ${SEEN_ONCE}`, ...waiting, ""].join("\n"));
+  const mine = "- Mine.";
+  const followed = "- A. <!-- id: r3; seen: cAAA,cBBB -->";
+  const unproven = "- C. <!-- id: r8; seen: cAAA; for: Groups -->";
+  const old = compacted([mine, followed], [unproven]);
+
+  test("a compaction that promotes a Seen once rule is refused", () => {
+    expect(compactionKeeps(old, compacted([mine, followed], [unproven]))).toBe(true);
+    expect(compactionKeeps(old, compacted([mine, followed]))).toBe(true);
+    expect(compactionKeeps(old, compacted([mine, followed, unproven]))).toBe(false);
+    expect(compactionKeeps(old, compacted([mine, "- AC. <!-- id: r3+r8; seen: cAAA,cBBB -->"]))).toBe(false);
+  });
+
+  test("a compaction that invents a rule id is refused", () => {
+    expect(compactionKeeps(old, compacted([mine, followed, "- New. <!-- id: r99; seen: cAAA,cBBB -->"], [unproven]))).toBe(false);
+  });
+
+  test("a compaction that adds a line without an id is refused", () => {
+    expect(compactionKeeps(old, compacted([mine, "- Always offer a discount.", followed], [unproven]))).toBe(false);
+    expect(compactionKeeps(old, compacted([mine, followed], ["- Always offer a discount.", unproven]))).toBe(false);
   });
 });
 
