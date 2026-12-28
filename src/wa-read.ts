@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { GROUP_JID, HIDDEN_TYPES, appleToIso, toMessage, type ChatMessage, type ChatRead, type GroupRead, type NewestRead, type RawMessageRow, type SharedGroups } from "./chat";
+import { GROUP_JID, HIDDEN_TYPES, MAX_CHATS, MIN_MINE, SAMPLE_CHARS, appleToIso, toMessage, type ChatMessage, type ChatRead, type GroupRead, type NewestRead, type RawMessageRow, type SharedGroups, type StudyRead } from "./chat";
 
 export const WHATSAPP_FOLDER = join(homedir(), "Library", "Group Containers", "group.net.whatsapp.WhatsApp.shared");
 export const SQLITE3 = "/usr/bin/sqlite3";
@@ -525,5 +525,189 @@ export async function sharedGroups(phones: string[], opts: Omit<ReadOpts, "now">
         lastAt: g.last === null || g.last === undefined ? null : appleToIso(Number(g.last)),
       };
     }),
+  };
+}
+
+/** A text message with text: the only rows the study reads. */
+const TEXT_ROW = "COALESCE(ZMESSAGETYPE, 0) IN (0, 7) AND ZTEXT IS NOT NULL AND ZTEXT <> ''";
+
+/** At most SAMPLE_CHARS characters (not UTF-16 units, so an emoji is never cut in half). */
+const cutSample = (text: string) => Array.from(text).slice(0, SAMPLE_CHARS).join("");
+
+/** One chat as the study sees it: a person's phone and @lid chats are one. */
+type StudyUnit = {
+  kind: "person" | "group";
+  phone: string | null;
+  jid: string;
+  /** Every chat id of this chat, for its push names. */
+  jids: string[];
+  pks: number[];
+  title: string | null;
+  names: string[];
+  mine: number;
+  theirs: number;
+  first: number | null;
+  last: number | null;
+};
+
+/**
+ * The one-time study's read of this Mac's whole WhatsApp history, read-only: every private chat and
+ * group where the instructor wrote at least MIN_MINE text messages, without their own chat and the
+ * chats on the skip list (a name that holds a skip entry, any case; or a number that ends with a skip
+ * entry's digits, when it has 7 or more). At most MAX_CHATS, most of the instructor's messages first;
+ * per chat its people's names and the instructor's `perChat` newest text messages, each with the
+ * text message before it, every text cut to SAMPLE_CHARS characters.
+ */
+export async function studyRead(skip: string[], perChat: number, opts: ReadOpts = {}): Promise<StudyRead> {
+  const folder = opts.folder ?? WHATSAPP_FOLDER;
+  const sqlite3 = opts.sqlite3 ?? SQLITE3;
+  const chatDb = join(folder, "ChatStorage.sqlite");
+  if (!existsSync(chatDb)) throw new Error("WhatsApp's chat database isn't on this Mac (is WhatsApp linked here?).");
+  const per = Math.max(1, Math.min(20, Math.trunc(perChat)));
+
+  const sessions = await query<{ pk: number; jid: unknown; name: unknown; type: number }>(
+    sqlite3,
+    chatDb,
+    "SELECT Z_PK AS pk, ZCONTACTJID AS jid, ZPARTNERNAME AS name, ZSESSIONTYPE AS type FROM ZWACHATSESSION WHERE ZSESSIONTYPE IN (0, 1) ORDER BY Z_PK",
+    opts.signal,
+  );
+  const counts = await query<{ chat: number; mine: number; theirs: number; first: number | null; last: number | null }>(
+    sqlite3,
+    chatDb,
+    `SELECT ZCHATSESSION AS chat, sum(ZISFROMME = 1) AS mine, sum(COALESCE(ZISFROMME, 0) <> 1) AS theirs, min(ZMESSAGEDATE) AS first, max(ZMESSAGEDATE) AS last FROM ZWAMESSAGE WHERE ${TEXT_ROW} GROUP BY ZCHATSESSION`,
+    opts.signal,
+  );
+  const countOf = new Map(counts.map((c) => [Number(c.chat), c]));
+  const own = await ownJids(folder, opts.plutil ?? PLUTIL, opts.signal);
+
+  // Each @lid chat's number, so a person's two chats are one.
+  const lids = sessions.flatMap((s) => (Number(s.type) === 0 && typeof s.jid === "string" && JID_LID.test(s.jid) ? [s.jid] : []));
+  const phoneOf = new Map<string, string>();
+  const lidDb = join(folder, "LID.sqlite");
+  if (lids.length > 0 && existsSync(lidDb)) {
+    try {
+      const rows = await query<{ jid: unknown; phone: unknown }>(sqlite3, lidDb, `SELECT ZIDENTIFIER AS jid, ZPHONENUMBER AS phone FROM ZWAZACCOUNT WHERE ZIDENTIFIER IN (${sqlJids(lids)})`, opts.signal);
+      for (const r of rows) if (typeof r.jid === "string" && typeof r.phone === "string" && PHONE.test(r.phone)) phoneOf.set(r.jid, r.phone);
+    } catch {
+      // each @lid chat stands alone
+    }
+  }
+
+  const units = new Map<string, StudyUnit>();
+  for (const s of sessions) {
+    const jid = s.jid;
+    const group = Number(s.type) === 1;
+    if (typeof jid !== "string" || (group ? !GROUP_JID.test(jid) : !isPersonJid(jid))) continue;
+    const phone = group ? null : JID_PHONE.test(jid) ? jid.slice(0, jid.indexOf("@")) : (phoneOf.get(jid) ?? null);
+    const phoneJid = phone === null ? null : `${phone}@s.whatsapp.net`;
+    if (own.has(jid) || (phoneJid !== null && own.has(phoneJid))) continue;
+    const key = group ? jid : (phoneJid ?? jid);
+    const unit = units.get(key) ?? { kind: group ? "group" : "person", phone, jid: key, jids: [], pks: [], title: null, names: [], mine: 0, theirs: 0, first: null, last: null };
+    units.set(key, unit);
+    unit.jids.push(jid);
+    if (phoneJid !== null && !unit.jids.includes(phoneJid)) unit.jids.push(phoneJid);
+    unit.pks.push(Number(s.pk));
+    const name = cleanName(s.name);
+    if (name !== null) {
+      if (group) unit.title ??= name;
+      else if (!unit.names.includes(name)) unit.names.push(name);
+    }
+    const c = countOf.get(Number(s.pk));
+    if (c === undefined) continue;
+    unit.mine += Number(c.mine) || 0;
+    unit.theirs += Number(c.theirs) || 0;
+    if (c.first !== null) unit.first = unit.first === null ? Number(c.first) : Math.min(unit.first, Number(c.first));
+    if (c.last !== null) unit.last = unit.last === null ? Number(c.last) : Math.max(unit.last, Number(c.last));
+  }
+  const enough = [...units.values()].filter((u) => u.mine >= MIN_MINE);
+
+  // The names people set for themselves count as their names (for the skip list too).
+  const people = enough.filter((u) => u.kind === "person");
+  if (people.length > 0) {
+    try {
+      const rows = await query<{ jid: unknown; name: unknown }>(sqlite3, chatDb, `SELECT ZJID AS jid, ZPUSHNAME AS name FROM ZWAPROFILEPUSHNAME WHERE ZJID IN (${sqlJids(people.flatMap((u) => u.jids))})`, opts.signal);
+      const byJid = new Map(people.flatMap((u) => u.jids.map((j) => [j, u] as const)));
+      for (const r of rows) {
+        const name = cleanName(r.name);
+        const unit = typeof r.jid === "string" ? byJid.get(r.jid) : undefined;
+        if (unit !== undefined && name !== null && !unit.names.includes(name)) unit.names.push(name);
+      }
+    } catch {
+      // no push-name table in this WhatsApp version
+    }
+  }
+
+  const words = skip.map((w) => w.trim().toLowerCase()).filter((w) => w !== "");
+  const numbers = skip.map((w) => w.replace(/\D/g, "")).filter((d) => d.length >= 7);
+  const skipped = (u: StudyUnit) =>
+    [...u.names, ...(u.title === null ? [] : [u.title])].some((n) => words.some((w) => n.toLowerCase().includes(w))) || (u.phone !== null && numbers.some((d) => u.phone!.endsWith(d)));
+  const kept = enough.filter((u) => !skipped(u));
+  const chosen = [...kept].sort((a, b) => b.mine - a.mine || (b.last ?? 0) - (a.last ?? 0) || a.jid.localeCompare(b.jid)).slice(0, MAX_CHATS);
+
+  // A group's members' names: their contact name and the names personNames finds (not the +digits stand-in).
+  const groups = chosen.filter((u) => u.kind === "group");
+  if (groups.length > 0) {
+    const unitOf = new Map(groups.flatMap((u) => u.pks.map((pk) => [pk, u] as const)));
+    const rows = await query<MemberRow>(sqlite3, chatDb, `SELECT ${memberColumns} FROM ZWAGROUPMEMBER WHERE ZCHATSESSION IN (${[...unitOf.keys()].join(",")}) ORDER BY Z_PK`, opts.signal);
+    const members = rows.filter((m) => m.jid !== null && !own.has(m.jid));
+    const found = await personNames(sqlite3, folder, chatDb, members.map((m) => m.jid).filter(isPersonJid), opts.signal);
+    for (const m of members) {
+      const unit = unitOf.get(Number(m.chat));
+      if (unit === undefined) continue;
+      for (const name of [cleanName(m.contact), m.jid === null ? undefined : found.get(m.jid)]) {
+        if (name && !name.startsWith("+") && !unit.names.includes(name)) unit.names.push(name);
+      }
+    }
+  }
+
+  // Each chat's newest text messages of yours, with the text message just before each.
+  const samples = new Map<StudyUnit, { at: number; pk: number; before: string | null; mine: string }[]>();
+  const pks = chosen.flatMap((u) => u.pks);
+  if (pks.length > 0) {
+    const unitOf = new Map(chosen.flatMap((u) => u.pks.map((pk) => [pk, u] as const)));
+    const rows = await query<{ chat: number; pk: number; text: unknown; before: unknown; at: number }>(
+      sqlite3,
+      chatDb,
+      `SELECT chat, pk, text, before, at FROM (` +
+        `SELECT ZCHATSESSION AS chat, Z_PK AS pk, ZISFROMME AS fromMe, substr(ZTEXT, 1, ${SAMPLE_CHARS}) AS text, ZMESSAGEDATE AS at,` +
+        ` LAG(substr(ZTEXT, 1, ${SAMPLE_CHARS})) OVER (PARTITION BY ZCHATSESSION ORDER BY ZMESSAGEDATE, Z_PK) AS before,` +
+        ` ROW_NUMBER() OVER (PARTITION BY ZCHATSESSION, ZISFROMME = 1 ORDER BY ZMESSAGEDATE DESC, Z_PK DESC) AS n` +
+        ` FROM ZWAMESSAGE WHERE ZCHATSESSION IN (${pks.join(",")}) AND ${TEXT_ROW}` +
+        `) WHERE fromMe = 1 AND n <= ${per}`,
+      opts.signal,
+    );
+    for (const r of rows) {
+      const unit = unitOf.get(Number(r.chat));
+      if (unit === undefined || typeof r.text !== "string") continue;
+      const list = samples.get(unit) ?? [];
+      samples.set(unit, list);
+      list.push({ at: Number(r.at), pk: Number(r.pk), before: typeof r.before === "string" ? cutSample(r.before) : null, mine: cutSample(r.text) });
+    }
+  }
+
+  const iso = (t: number | null) => (t === null ? null : appleToIso(t));
+  const chats = chosen.map((u) => ({
+    kind: u.kind,
+    phone: u.phone,
+    jid: u.jid,
+    title: u.title,
+    names: u.names,
+    mine: u.mine,
+    theirs: u.theirs,
+    firstAt: iso(u.first),
+    lastAt: iso(u.last),
+    samples: (samples.get(u) ?? [])
+      .sort((a, b) => b.at - a.at || b.pk - a.pk)
+      .slice(0, per)
+      .map(({ before, mine }) => ({ before, mine })),
+  }));
+  const firsts = chosen.flatMap((u) => (u.first === null ? [] : [u.first]));
+  const lasts = chosen.flatMap((u) => (u.last === null ? [] : [u.last]));
+  return {
+    chats,
+    from: firsts.length === 0 ? null : iso(Math.min(...firsts)),
+    to: lasts.length === 0 ? null : iso(Math.max(...lasts)),
+    skipped: enough.length - kept.length,
+    total: kept.length,
   };
 }

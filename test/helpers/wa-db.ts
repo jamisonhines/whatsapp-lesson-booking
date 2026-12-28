@@ -12,6 +12,10 @@ export type WaSpec = {
   lids?: [string, string][];
   /** The instructor's own ids: [phone jid, @lid jid]. */
   ownIds?: [string, string];
+  /** Rows of ZWAGROUPMEMBER. */
+  members?: { pk: number; chat: number; jid: string; contact: string | null; active?: 0 | 1 }[];
+  /** [jid, name] rows of ZWAPROFILEPUSHNAME; the table is made only when given. */
+  pushNames?: [string, string][];
 };
 
 // WhatsApp keeps its database open while it runs, so the -wal and -shm files exist: these stay open too.
@@ -29,6 +33,13 @@ export function makeWaDb(spec: WaSpec): string {
   for (const s of spec.sessions) session.run(s.pk, s.jid, s.name, s.type);
   const message = chat.prepare("INSERT INTO ZWAMESSAGE (Z_PK, ZCHATSESSION, ZISFROMME, ZMESSAGETYPE, ZTEXT, ZMESSAGEDATE, ZGROUPMEMBER) VALUES (?, ?, ?, ?, ?, ?, ?)");
   for (const m of spec.messages) message.run(m.pk, m.chat, m.fromMe ? 1 : 0, m.type ?? 0, m.text, Date.parse(m.at) / 1000 - APPLE_EPOCH, m.member ?? null);
+  const member = chat.prepare("INSERT INTO ZWAGROUPMEMBER (Z_PK, ZCHATSESSION, ZMEMBERJID, ZCONTACTNAME, ZISACTIVE) VALUES (?, ?, ?, ?, ?)");
+  for (const m of spec.members ?? []) member.run(m.pk, m.chat, m.jid, m.contact, m.active ?? 1);
+  if (spec.pushNames !== undefined) {
+    chat.exec("CREATE TABLE ZWAPROFILEPUSHNAME (Z_PK INTEGER PRIMARY KEY, ZJID TEXT, ZPUSHNAME TEXT)");
+    const push = chat.prepare("INSERT INTO ZWAPROFILEPUSHNAME (ZJID, ZPUSHNAME) VALUES (?, ?)");
+    for (const [jid, name] of spec.pushNames) push.run(jid, name);
+  }
   open.push(chat);
 
   const lid = new Database(join(folder, "LID.sqlite"));

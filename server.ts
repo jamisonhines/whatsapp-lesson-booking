@@ -15,7 +15,7 @@ import { CHAT_KEY, GROUP_JID, LESSON_STATUSES, LEVELS, PERCENT_ERROR, SPORTS, ST
 import { MAX_LESSONS, MAX_PRICE, priceTable } from "./src/price";
 import { parseRules, type Rules } from "./src/rules";
 import { money, timeRange } from "./src/format";
-import { hostContract, macByName, MESSAGE_KINDS, newChatOf, noChat, parseMacs, pickRead, READ_LIMIT, WHATSAPP_OFF, type ChatMessage, type ChatRead, type GroupRead, type MacRead, type NewestRead, type SharedGroups } from "./src/chat";
+import { hostContract, macByName, MESSAGE_KINDS, newChatOf, noChat, parseMacs, pickRead, READ_LIMIT, WHATSAPP_OFF, type ChatMessage, type ChatRead, type GroupRead, type MacRead, type NewestRead, type SharedGroups, type StudyRead } from "./src/chat";
 import { bookingChats, CHAT_NOT_ON_BOOKING, chatName, currentChat, draftChatGone, GONE_CHAT_NAME, GROUP_HAS_DRAFT, leadPins, nextGroupId, type ChatTab } from "./src/chats";
 import { buildPrompt, extractDraft, messageLine, runClaude, type DraftInput } from "./src/draft";
 import { todayIn } from "./src/format";
@@ -50,12 +50,31 @@ import type { CreateResultOut, JobReply, MacState } from "./src/send-contract";
 import { CREATE_BUSY, CREATE_LOCKED, defaultGroupName, joinNames, draftIsForWords, groupMissingWords, newChatUnreadWords, SEND_BUSY, SEND_DUPLICATE, SEND_LOCKED, SEND_DRAFT_CHAT_GONE, SEND_NEW_CHAT_REPLY, SEND_NO_SUCH_CHAT, SEND_NO_SUCH_GROUP, SEND_REPLY_TEXT_ONLY, timeIn, WHATSAPP_OFF_GROUP, WHATSAPP_OFF_SEND } from "./src/send-words";
 import { createRow, isDuplicate, listRows, lockedRow, newSendId, readRow, textHash, updateRow, type SendRow, type SendState } from "./src/sends";
 import { dueChats, HOLD_MS, mergeNewest, TICK_MS, watchedChats, type DueChat, type Handled, type Newest, type WatchedChat } from "./src/auto/watch";
-import { allRuns, autoDir, isoWeek, latestRun, MAX_AUTO_RUNS_PER_DAY, readHandled, readLearn, runsSince, writeHandled, writeLearn, writeRun, type LearnState, type RunRecord } from "./src/auto/state";
+import { allRuns, autoDir, isoWeek, latestRun, MAX_AUTO_RUNS_PER_DAY, readHandled, readLearn, readStudy, runsSince, writeHandled, writeLearn, writeRun, writeStudy, type LearnState, type RunRecord } from "./src/auto/state";
 import { AUTO_BUSY, AUTO_PAUSED, autoRun, type AutoDeps, type TakenBack } from "./src/auto/run";
 import { draftHash, draftSource } from "./src/draft-by";
 import { draftWasSent, undoNote, undoPlan } from "./src/auto/undo";
 import { addEntry, convId, listEntries, newEntryId, patchEntry, pruneEntries, resolveOpen, type ArchiveEntry } from "./src/auto/archive";
-import { changeLogText, changesPath, LEARNED_TEMPLATE, TEACHING_TEMPLATE, type Change } from "./src/auto/learned";
+import { applyTeachingEdits, changeLogText, changesPath, formatLearned, formatTeaching, LEARNED_TEMPLATE, MAX_TEACHING_EDITS, parseLearned, parseTeaching, replaceStudyRules, TEACHING_TEMPLATE, type Change } from "./src/auto/learned";
+import {
+  buildStudyPrompt,
+  buildTeachingStudyPrompt,
+  KIND_LABEL,
+  KIND_SECTION,
+  kindOf,
+  parseQaAnswer,
+  parseStyleAnswer,
+  REJECTED,
+  STUDY_KINDS,
+  STUDY_PER_CHAT,
+  studyBatches,
+  studyLeak,
+  studySummary,
+  studyTeachingEdits,
+  type StudyBatch,
+  type StudyKind,
+  type StudyQa,
+} from "./src/auto/study";
 import {
   buildLearnPrompt,
   digitRuns,
@@ -274,6 +293,8 @@ export const rpcContract = defineRpcContract({
     input: z.object({ id, chat: z.string().regex(CHAT_KEY).optional() }),
     output: z.object({ running: z.boolean() }),
   },
+  /** The card's Run study: starts the one-time study in the background (one at a time); the card shows its line. */
+  study_start: { input: z.object({}).strict(), output: z.object({ running: z.boolean() }) },
   /** Typing in the chat box holds the booking back from auto drafts for HOLD_MS; `typing: false` lets go. */
   auto_hold: { input: z.object({ id, typing: z.boolean() }), output: z.object({ ok: z.literal(true) }) },
   booking_patch: {
@@ -2473,6 +2494,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     const out: AutoStatus = { present, on: auto.on, quietMinutes: auto.quietMinutes, files: [], skip: auto.studySkip, problems: [], paused: null, lastLearn: null, study: null };
     if (!present) return out;
     out.lastLearn = (await readLearn(autoFolder).catch(() => null))?.lastLine ?? null;
+    const study = await readStudy(autoFolder).catch(() => null);
+    out.study = study === null && !studying ? null : { running: studying, line: study?.line ?? null, error: study?.error ?? null };
     const loaded = await loadAutoFiles(await roomPath(), auto.files);
     out.files = loaded.files.map(({ key, path, state, chars }) => ({ key, path, state, chars }));
     out.problems = [...problems, ...loaded.problems, ...parseOneDayPerWeek(md).problems];
@@ -2561,11 +2584,32 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   autoEvery.unref?.();
   bb.onDispose(() => clearInterval(autoEvery));
 
+  /** A learned or teaching file's text; null when it is not there yet (it starts as its template). */
+  async function fileNow(path: string): Promise<string | null> {
+    try {
+      return await readFile(path, "utf8");
+    } catch (cause) {
+      if ((cause as NodeJS.ErrnoException).code === "ENOENT") return null;
+      throw cause;
+    }
+  }
+
+  /** Adds changes to the change log beside the learned file. */
+  async function logChanges(learnedPath: string, changes: Change[]): Promise<void> {
+    if (changes.length === 0) return;
+    const log = changesPath(learnedPath);
+    const size = await stat(log).then((x) => x.size, () => 0);
+    await appendFile(log, `${size > 0 ? "\n" : ""}${changeLogText(changes)}`);
+  }
+
   // ---- Nightly learning run (src/auto/learn.ts): in the 03:00 hour, like the night rotation ----
   const HOUR_MS = 3_600_000;
   const LEARN_BUSY = "A learning run is going now. Try again when it ends.";
   const LEARN_FAILED = "The last learning run failed; it tries again next night.";
   let learning = false;
+  const STUDY_BUSY = "A study is running now. Try again when it ends.";
+  /** True while the one-time study runs (below): it and a learning run never write the files at once. */
+  let studying = false;
 
   /**
    * The learning run: once a night while auto drafts are on, or now (`force`, the CLI). Writes only the
@@ -2574,8 +2618,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
    */
   async function learnNight(force: boolean, dryRun = false): Promise<string | null> {
     if (disposed || (await noFolder())) return null;
-    if (learning) {
-      if (force) throw new Error(LEARN_BUSY);
+    if (learning || studying) {
+      if (force) throw new Error(learning ? LEARN_BUSY : STUDY_BUSY);
       return null;
     }
     learning = true;
@@ -2658,15 +2702,6 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
 
     const room = await roomPath();
     const paths = { learned: resolveFile(room, auto.files.learned), teaching: resolveFile(room, auto.files.teaching) };
-    /** A file's text; null when it is not there yet (it starts as its template). */
-    const fileNow = async (path: string): Promise<string | null> => {
-      try {
-        return await readFile(path, "utf8");
-      } catch (cause) {
-        if ((cause as NodeJS.ErrnoException).code === "ENOENT") return null;
-        throw cause;
-      }
-    };
     const learnedWas = await fileNow(paths.learned);
     const teachingWas = await fileNow(paths.teaching);
     const prompt = buildLearnPrompt({ pairs, qa, learned: learnedWas ?? LEARNED_TEMPLATE, teaching: teachingWas ?? TEACHING_TEMPLATE, who });
@@ -2714,11 +2749,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         changes.push(...out.changes);
         learned += out.learned;
       }
-      if (changes.length > 0) {
-        const log = changesPath(paths.learned);
-        const size = await stat(log).then((x) => x.size, () => 0);
-        await appendFile(log, `${size > 0 ? "\n" : ""}${changeLogText(changes)}`);
-      }
+      await logChanges(paths.learned, changes);
     }
 
     const at = new Date().toISOString();
@@ -2737,6 +2768,164 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   const learnEvery = setInterval(() => void learnNight(false).catch(() => undefined), 15 * 60 * 1000);
   learnEvery.unref?.();
   bb.onDispose(() => clearInterval(learnEvery));
+
+  // ---- One-time study (src/auto/study.ts): `bb lessons study` and the card's Run study ----
+  const STUDY_NO_BLOCK = "The study did not run: settings.md has no auto_drafts block. Add one first (see the README).";
+  /** How long one Mac may take to read its whole history. */
+  const STUDY_READ_MS = 120_000;
+
+  /**
+   * The study, one at a time and never beside a learning run. Its lines, or why it did not run, are
+   * kept in study.json for the card (a dry run keeps nothing). Throws why it did not run.
+   */
+  async function studyNow(dryRun: boolean): Promise<string> {
+    if (studying) throw new Error(STUDY_BUSY);
+    if (learning) throw new Error(LEARN_BUSY);
+    studying = true;
+    changed();
+    try {
+      const out = await studyOnce(dryRun);
+      if (!dryRun) await writeStudy(autoFolder, { line: out, error: null, at: new Date().toISOString() });
+      return out;
+    } catch (cause) {
+      if (!dryRun && !disposed) {
+        const was = await readStudy(autoFolder).catch(() => null);
+        await writeStudy(autoFolder, { line: was?.line ?? null, error: errorText(cause), at: new Date().toISOString() }).catch(() => undefined);
+      }
+      // The reason may quote a file; the log gets its code only.
+      const code = (cause as NodeJS.ErrnoException | null)?.code;
+      if (!disposed) bb.log.warn(`Auto drafts: the study did not finish${typeof code === "string" ? ` (${code})` : ""}.`);
+      throw cause;
+    } finally {
+      studying = false;
+      changed();
+    }
+  }
+
+  /**
+   * Reads the WhatsApp history on every Mac and keeps the read with the largest total (a tie: the
+   * first Mac listed). A dry run stops at the summary and the chats per kind. Else, per kind with a
+   * batch, one ask for style and, for client kinds, one for Q and A; an answer holding a name or
+   * number of its chats is rejected whole. Writes only the learned and teaching files (made from
+   * their templates when missing) and the change log; never settings.md, the voice file or a booking.
+   */
+  async function studyOnce(dryRun: boolean): Promise<string> {
+    const md = (await noFolder()) ? "" : await readFile(await settingsPath(), "utf8").catch(() => "");
+    const { auto, problems, present } = parseAutoDrafts(md);
+    if (!present) throw new Error(STUDY_NO_BLOCK);
+    // A skip list that can't be read is no list at all: every chat would be read.
+    const skipProblem = problems.find((p) => p.startsWith("auto_drafts study_skip "));
+    if (skipProblem !== undefined) throw new Error(`The study did not run: settings.md's ${skipProblem} Until it can be read, the study would read every chat.`);
+    if (await whatsappOff()) throw new Error(WHATSAPP_OFF);
+    const asked = await askEveryMac((hostId) => host.call("studyRead", { skip: auto.studySkip, perChat: STUDY_PER_CHAT }, { hostId, timeoutMs: STUDY_READ_MS }));
+    if (asked === null) throw new Error(WHATSAPP_OFF);
+    let read: StudyRead | null = null;
+    for (const a of asked) if (a.out !== null && (read === null || a.out.total > read.total)) read = a.out;
+    if (read === null) throw new Error(`No Mac could read WhatsApp: ${asked.map((a) => `the ${a.mac} (${a.error})`).join(", ")}.`);
+
+    const bookings = await listBookings(await dir(), await needRules());
+    const summary = studySummary(read);
+    const batches = studyBatches(read, bookings);
+    const batchOf = (kind: StudyKind) => batches.find((b) => b.kind === kind);
+    const label = (kind: StudyKind) => KIND_LABEL[kind];
+    if (dryRun) {
+      const count = (kind: StudyKind) => read.chats.filter((c) => kindOf(c, bookings).kind === kind).length;
+      return [
+        summary,
+        ...STUDY_KINDS.map((k) => {
+          const n = count(k);
+          const words = label(k);
+          return `${words[0].toUpperCase()}${words.slice(1)}: ${plural(n, "chat")}${n > 0 && batchOf(k) === undefined ? ", too few to study" : ""}`;
+        }),
+      ].join("\n");
+    }
+
+    const who = await readPlace();
+    const allowed = [who.name, who.place].filter((t): t is string => t !== null);
+    const s = await settings.get();
+    const ask = (prompt: string) => runClaude(s.claudePath, s.draftModel, prompt, { timeoutMs: LEARN_TIMEOUT_MS, signal: stopRuns.signal });
+    /** The model's items, or why there are none to keep (`rejected`: they named a person or number). */
+    const asking = async <T>(prompt: string, parse: (out: string) => T[], texts: (items: T[]) => string[], batch: StudyBatch): Promise<{ items: T[] } | { why: string; rejected: boolean }> => {
+      let items: T[];
+      try {
+        items = parse(await ask(prompt));
+      } catch (cause) {
+        if (disposed) throw cause;
+        return { why: "failed (no answer from the AI that could be read)", rejected: false };
+      }
+      const leak = studyLeak(texts(items), batch, allowed);
+      return leak === null ? { items } : { why: REJECTED[leak], rejected: true };
+    };
+    const lines = [summary];
+    const styles: { batch: StudyBatch; rules: string[] }[] = [];
+    const teaching: { at: number; kind: StudyKind; items: StudyQa[] }[] = [];
+    let rejected = 0;
+    for (const kind of STUDY_KINDS) {
+      const batch = batchOf(kind);
+      if (batch === undefined) {
+        lines.push(`Style for ${label(kind)}: too few chats`);
+        continue;
+      }
+      const style = await asking(buildStudyPrompt(kind, batch, who), parseStyleAnswer, (r) => r, batch);
+      if ("why" in style) {
+        if (style.rejected) rejected++;
+        lines.push(`Style for ${label(kind)}: ${style.why}`);
+      } else {
+        // No rule is no reason to drop the ones an earlier study wrote.
+        if (style.items.length > 0) styles.push({ batch, rules: style.items });
+        lines.push(`Style for ${label(kind)}: ${plural(style.items.length, "rule")}`);
+      }
+      if (kind !== "client-new" && kind !== "client-returning") continue;
+      const qa = await asking(buildTeachingStudyPrompt(batch, who), parseQaAnswer, (items) => items.flatMap((i) => [i.heading, i.q, i.a]), batch);
+      if ("why" in qa) {
+        if (qa.rejected) rejected++;
+        lines.push(`Teaching from ${label(kind)}: ${qa.why}`);
+      } else {
+        // Its count is known once the teaching file is read.
+        teaching.push({ at: lines.length, kind, items: qa.items });
+        lines.push("");
+      }
+    }
+
+    // Read now: the files may have been edited while the model thought.
+    const room = await roomPath();
+    const paths = { learned: resolveFile(room, auto.files.learned), teaching: resolveFile(room, auto.files.teaching) };
+    const date = todayIn(who.timeZone);
+    const learnedWas = await fileNow(paths.learned);
+    let learned = parseLearned(learnedWas ?? LEARNED_TEMPLATE);
+    const learnedChanges: Change[] = [];
+    for (const { batch, rules } of styles) {
+      const out = replaceStudyRules(learned, KIND_SECTION[batch.kind], rules, batch.chats.map((jid) => convId("study", jid)), { date, file: auto.files.learned });
+      learned = out.doc;
+      learnedChanges.push(...out.changes);
+    }
+    const teachingWas = await fileNow(paths.teaching);
+    let taught = parseTeaching(teachingWas ?? TEACHING_TEMPLATE);
+    const teachingChanges: Change[] = [];
+    for (const t of teaching) {
+      const edits = studyTeachingEdits(taught, t.items);
+      let added = 0;
+      for (let i = 0; i < edits.length; i += MAX_TEACHING_EDITS) {
+        const out = applyTeachingEdits(taught, edits.slice(i, i + MAX_TEACHING_EDITS), { date, file: auto.files.teaching });
+        taught = out.doc;
+        teachingChanges.push(...out.changes);
+        added += out.changes.length;
+      }
+      lines[t.at] = `Teaching from ${label(t.kind)}: ${plural(added, "answer")}`;
+    }
+    for (const [path, was, text, changes] of [
+      [paths.learned, learnedWas, formatLearned(learned), learnedChanges],
+      [paths.teaching, teachingWas, formatTeaching(taught), teachingChanges],
+    ] as const) {
+      if (was !== null && changes.length === 0) continue;
+      await mkdir(dirname(path), { recursive: true });
+      await writeAtomic(path, text);
+    }
+    await logChanges(paths.learned, [...learnedChanges, ...teachingChanges]);
+    const ruleCount = learnedChanges.filter((c) => c.after !== "").length;
+    bb.log.info(`Auto drafts: study: ${plural(read.chats.length, "chat")}, ${plural(ruleCount, "rule")}, ${plural(teachingChanges.length, "answer")}, ${plural(rejected, "kind")} rejected.`);
+    return lines.join("\n");
+  }
 
   /** Opens one of the booking's chats (the page's chat_use; the CLI's use command too). */
   function useChat(i: string, chat: string): Promise<Booking> {
@@ -2847,6 +3036,10 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     group_link: ({ id: i, jid, name }) => linkGroup(i, jid, name),
     group_unlink: ({ id: i, chat, force }) => unlinkGroup(i, chat, force === true),
     lead_set: ({ id: i, guest }) => setLead(i, guest),
+    study_start: async () => {
+      if (!studying) void studyNow(false).catch(() => undefined);
+      return { running: true };
+    },
     draft_start: async ({ id: i, chat }) => {
       const b = await readBooking(await dir(), i, await needRules()); // refuses an unknown id before anything starts
       if (chat !== undefined && !bookingChats(b).some((t) => t.key === chat)) throw new Error(`No chat ${chat} on this booking`);
@@ -2954,6 +3147,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     "  bb lessons migrate [--dry-run]",
     "  bb lessons auto due [--json]                        auto drafts: each watched chat and whether it is due for a draft now (one read; drafts and marks nothing)",
     "  bb lessons auto run <id> [--chat g1|c1] [--json]    one auto draft now for that chat (the open one without --chat), on or off, never over a draft that isn't auto's",
+    "  bb lessons study [--dry-run]                        the one-time study: reads your WhatsApp history (read-only) and seeds the learned and teaching files; --dry-run says what it would read and sends nothing to the AI",
     `Lesson statuses: ${LESSON_STATUSES.join(", ")}. An empty value clears draft, email, whatsapp, a price override, a level or a meeting point.`,
     "The booking's status, people, lessons and price come from its lessons. The first person is the lead (the client): make someone else lead before taking them off.",
   ].join("\n");
@@ -2984,6 +3178,11 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         name: "auto",
         summary: "Auto drafts: each watched chat and whether it is due now (reads only), one auto draft now for a booking's chat, or the learning run now (--dry-run writes nothing)",
         usage: "bb lessons auto due [--json] | bb lessons auto run <id> [--chat g1|c1] | bb lessons auto learn [--dry-run]",
+      },
+      {
+        name: "study",
+        summary: "The one-time study: reads your WhatsApp history (read-only), learns your style per kind of chat and your teaching answers, and seeds the learned and teaching files (--dry-run sends and writes nothing)",
+        usage: "bb lessons study [--dry-run]",
       },
     ],
     async run(argv) {
@@ -3429,6 +3628,9 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
           const paused = await pausedLine();
           const lines = rows.length === 0 ? ["No chats are watched."] : rows.map((r) => `${r.bookingId} ${r.tab} ${r.why}`);
           return { exitCode: 0, stdout: [...(paused === null ? [] : [paused]), ...lines].join("\n") };
+        }
+        if (command === "study" && args.length <= 1 && args.every((a) => a === "--dry-run")) {
+          return { exitCode: 0, stdout: await studyNow(args.includes("--dry-run")) };
         }
         if (command === "auto" && args[0] === "learn" && args.length <= 2 && args.slice(1).every((a) => a === "--dry-run")) {
           const line = await learnNight(true, args.includes("--dry-run"));

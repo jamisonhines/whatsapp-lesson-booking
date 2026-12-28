@@ -297,10 +297,13 @@ describe("the Auto drafts card", () => {
   });
   const card = () => screen.getByRole("region", { name: "Auto drafts" });
 
-  test("the card is read-only", () => {
+  const NOTE = "Samples of your messages go to the AI through your Claude Code sign-in; only your style comes back and is kept.";
+
+  test("the card is read-only but for Run study", () => {
     const { container } = show([tomas], { auto: status() });
     const c = card();
-    expect(c.querySelectorAll("input, textarea, select, button, [role=switch], [role=checkbox]")).toHaveLength(0);
+    expect(c.querySelectorAll("input, textarea, select, [role=switch], [role=checkbox]")).toHaveLength(0);
+    expect(Array.from(c.querySelectorAll("button"), (b) => b.textContent)).toEqual(["Run study"]);
     const lines = Array.from(c.querySelectorAll("p"), (p) => p.textContent);
     expect(lines).toEqual([
       "Auto drafts: on",
@@ -312,6 +315,7 @@ describe("the Auto drafts card", () => {
       "one_day_per_week prefer must be one of its two days.",
       "Skip list: none",
       "Last learning run: not yet",
+      NOTE,
     ]);
     // Under the counts, above the tabs.
     const after = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
@@ -321,7 +325,37 @@ describe("the Auto drafts card", () => {
 
   test("off, with the skip list, the last learning run and the paused line", () => {
     show([tomas], { auto: status({ on: false, files: [], problems: [], skip: ["Ben Jones", "Cara"], lastLearn: "Learned two things.", paused: "Paused for today: 60 auto drafts written." }) });
-    expect(Array.from(card().querySelectorAll("p"), (p) => p.textContent)).toEqual(["Auto drafts: off", "Skip list: Ben Jones, Cara", "Last learning run: Learned two things.", "Paused for today: 60 auto drafts written."]);
+    expect(Array.from(card().querySelectorAll("p"), (p) => p.textContent)).toEqual(["Auto drafts: off", "Skip list: Ben Jones, Cara", "Last learning run: Learned two things.", "Paused for today: 60 auto drafts written.", NOTE]);
+  });
+
+  test("Run study calls study_start and shows the note", async () => {
+    const call = vi.fn(async () => ({ running: true }));
+    const { props } = show([tomas], { auto: status({ files: [], problems: [] }), rpc: { call } as never });
+    const button = within(card()).getByRole("button", { name: "Run study" });
+    expect(button.className).toBe("b");
+    expect(within(card()).getByText(NOTE)).toBeTruthy();
+    fireEvent.click(button);
+    await waitFor(() => expect(props.refetch).toHaveBeenCalled());
+    expect(call).toHaveBeenCalledWith("study_start", {});
+  });
+
+  test("Run study is off while a study runs; the last study's lines show under the note", () => {
+    show([tomas], { auto: status({ files: [], problems: [], study: { running: true, line: "Read 3 chats from 2025-03-02 to 2026-12-28; skipped 1.\nStyle for groups: 2 rules", error: null } }) });
+    expect((within(card()).getByRole("button", { name: "Run study" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(Array.from(card().querySelectorAll("p"), (p) => p.textContent).slice(-3)).toEqual([NOTE, "Read 3 chats from 2025-03-02 to 2026-12-28; skipped 1.", "Style for groups: 2 rules"]);
+    cleanup();
+    show([tomas], { auto: status({ files: [], problems: [], study: { running: false, line: "Read 3 chats; skipped 0.", error: "The study did not run: fix study_skip first." } }) });
+    expect((within(card()).getByRole("button", { name: "Run study" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(Array.from(card().querySelectorAll("p"), (p) => p.textContent).slice(-2)).toEqual([NOTE, "The study did not run: fix study_skip first."]);
+  });
+
+  test("a study_start that fails is reported", async () => {
+    const call = vi.fn(async () => {
+      throw new Error("nope");
+    });
+    const { props } = show([tomas], { auto: status({ files: [], problems: [] }), rpc: { call } as never });
+    fireEvent.click(within(card()).getByRole("button", { name: "Run study" }));
+    await waitFor(() => expect(props.report).toHaveBeenCalled());
   });
 
   test("no auto_drafts block: one line pointing at the README", () => {

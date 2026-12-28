@@ -178,7 +178,7 @@ export function Overview({
         <p className="sub">{today === null ? null : <span>{dayLine(today)}</span>}</p>
       </div>
       {ready ? <Counts rows={rows} book={book} today={today} currency={rules.currency} onOpen={onOpen} /> : null}
-      {ready && auto !== null ? <AutoCard auto={auto} /> : null}
+      {ready && auto !== null ? <AutoCard auto={auto} rpc={rpc} report={report} refetch={refetch} /> : null}
       <div role="tablist" aria-label="View" className="tabs">
         {TABS.map((t) => (
           <button key={t.key} type="button" role="tab" aria-selected={t.key === tab} onClick={() => onBoard(t.key)}>

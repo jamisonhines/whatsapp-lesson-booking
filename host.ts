@@ -3,7 +3,8 @@
 // Reads: readChat (one client's WhatsApp chat from this Mac's WhatsApp
 // database), readGroup (one group chat), newest (the newest message of each
 // watched chat), sharedGroups (the groups shared with some numbers),
-// lookupName, readPhoto, and status (what this Mac says about itself before
+// studyRead (the instructor's own messages across every chat, for the
+// one-time study), lookupName, readPhoto, and status (what this Mac says about itself before
 // a send). Writes: send hands one job file to Lessons Sender,
 // the separate app that presses Send; sendResult reads its result. create hands
 // a make-a-group job the same way; createResult reads its result. This entry
@@ -13,7 +14,7 @@ import { experimental_defineHostEntry } from "@get-bb/plugin-sdk";
 import { hostContract } from "./src/chat";
 import { issuedTooLongAgo, readCreateResult, readResult, writeCreateJob, writeJob } from "./src/job-files";
 import { readMacState } from "./src/mac-status";
-import { lookupName, newestMessages, readChat, readGroup, readPhoto, sharedGroups } from "./src/wa-read";
+import { lookupName, newestMessages, readChat, readGroup, readPhoto, sharedGroups, studyRead } from "./src/wa-read";
 
 export default experimental_defineHostEntry({
   contract: hostContract,
@@ -22,6 +23,7 @@ export default experimental_defineHostEntry({
     readGroup: ({ jid, limit }, context) => readGroup(jid, limit, { signal: context.signal }),
     newest: ({ phones, groups }, context) => newestMessages(phones, groups, { signal: context.signal }),
     sharedGroups: ({ phones }, context) => sharedGroups(phones, { signal: context.signal }),
+    studyRead: ({ skip, perChat }, context) => studyRead(skip, perChat, { signal: context.signal }),
     lookupName: ({ phone }, context) => lookupName(phone, { signal: context.signal }),
     readPhoto: ({ phone }, context) => readPhoto(phone, { signal: context.signal }),
     status: () => readMacState(),

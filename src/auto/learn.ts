@@ -269,8 +269,8 @@ export function parseCompacted(output: string): string | null {
   return m === null ? null : m[1];
 }
 
-/** The text a line with an id would write, for the leak check. */
-const itemText = (item: { text?: string; q?: string; a?: string }) => [item.text, item.q, item.a].filter((t): t is string => t !== undefined).join(" ");
+/** The text a line with an id would write, for the leak check: a rule's `for` too. */
+const itemText = (item: { text?: string; q?: string; a?: string; for?: string | null }) => [item.text, item.q, item.a, item.for].filter((t): t is string => typeof t === "string").join(" ");
 
 /**
  * One file's update: the edits applied to `text` (the file now), and past the file's cap one ask

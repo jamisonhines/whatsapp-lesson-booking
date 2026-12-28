@@ -94,6 +94,51 @@ const newestOut = z
   .strict();
 export type NewestRead = z.infer<typeof newestOut>;
 
+/** The study reads only chats where the instructor wrote at least this many text messages. */
+export const MIN_MINE = 5;
+/** The most chats one study reads: those with the most of the instructor's messages. */
+export const MAX_CHATS = 200;
+/** Each text a study sample holds is cut to this many characters. */
+export const SAMPLE_CHARS = 300;
+
+const sampleText = z.string().max(SAMPLE_CHARS * 2);
+const studyOut = z
+  .object({
+    /** Most of the instructor's messages first. */
+    chats: z
+      .array(
+        z
+          .object({
+            kind: z.enum(["person", "group"]),
+            /** A person's number, digits only; null for a group, or a person known only by an @lid id. */
+            phone: z.string().max(20).nullable(),
+            jid: z.string().max(60),
+            /** A group's title; null for a person. */
+            title: z.string().max(120).nullable(),
+            /** People's names: a person's contact and push names, a group's members' names. */
+            names: z.array(z.string().max(120)).max(2000),
+            /** Text messages by the instructor, and by everyone else. */
+            mine: z.number().int(),
+            theirs: z.number().int(),
+            firstAt: z.string().nullable(),
+            lastAt: z.string().nullable(),
+            /** The instructor's newest text messages, each with the text message just before it. */
+            samples: z.array(z.object({ before: sampleText.nullable(), mine: sampleText }).strict()).max(20),
+          })
+          .strict(),
+      )
+      .max(MAX_CHATS),
+    /** The oldest and newest text message of the chats read; null with none. */
+    from: z.string().nullable(),
+    to: z.string().nullable(),
+    /** Chats left out by the skip list. */
+    skipped: z.number().int(),
+    /** Chats found (before the MAX_CHATS cap): how much history this Mac holds. */
+    total: z.number().int(),
+  })
+  .strict();
+export type StudyRead = z.infer<typeof studyOut>;
+
 export const hostContract = defineRpcContract({
   readChat: {
     input: z.object({ phone: phoneDigits, limit: z.number().int().min(1).max(200) }).strict(),
@@ -126,6 +171,12 @@ export const hostContract = defineRpcContract({
   newest: {
     input: z.object({ phones: z.array(phoneDigits).max(200), groups: z.array(z.string().regex(GROUP_JID, "Not a WhatsApp group id")).max(100) }).strict(),
     output: newestOut,
+    experimental_retryable: true,
+  },
+  /** The one-time study: the instructor's own messages across every chat, read-only. */
+  studyRead: {
+    input: z.object({ skip: z.array(z.string().max(120)).max(200), perChat: z.number().int().min(1).max(20) }).strict(),
+    output: studyOut,
     experimental_retryable: true,
   },
   /** What this Mac says about itself before a send. Read-only. */

@@ -262,6 +262,8 @@ export const CSS = `
 .lessons .autoc{flex:none;margin:0 24px 16px;font-size:13px;color:var(--quiet);overflow-wrap:anywhere}
 .lessons .autoc p+p{margin-top:4px}
 .lessons .autoc .head{font-weight:700;color:var(--ink)}
+.lessons .autoc .study{margin-top:10px}
+.lessons .autoc .study .b{margin-bottom:6px}
 /* money: lime is owed to you, orange is what you owe */
 .lessons .owed{color:var(--go-ink)}
 .lessons .owe{color:var(--warm-ink)}

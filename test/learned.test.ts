@@ -74,6 +74,14 @@ describe("learned", () => {
     expect(section(out.md, SEEN_ONCE)).not.toMatch(/^- /m);
   });
 
+  test("an add with no evidence that counts is dropped", () => {
+    for (const evidence of [[], ["p9"], ["p9", "unknown"]]) {
+      const out = apply(LEARNED_TEMPLATE, add("Use first names.", evidence));
+      expect(out.md, evidence.join()).toBe(LEARNED_TEMPLATE);
+      expect(out.changes).toEqual([]);
+    }
+  });
+
   test("the same conversation twice stays Seen once", () => {
     const first = apply(LEARNED_TEMPLATE, add("Use first names.", ["p1", "p3"]));
     const again = apply(first.md, { action: "strengthen", id: "r1", evidence: ["p3", "unknown"] });
@@ -171,6 +179,16 @@ describe("learned", () => {
     expect(compactionKeeps(two, compacted([mine, "- AB. <!-- id: r3+r7; seen: cAAA,cBBB,cCCC,cDDD -->"], [unproven]))).toBe(true);
     expect(compactionKeeps(two, compacted([mine, "- AB. <!-- id: r3+r7; seen: cAAA,cBBB,cEEE -->"], [unproven]))).toBe(false);
     expect(compactionKeeps(two, compacted([mine, "- Shorter. <!-- id: r3; seen: cAAA,cBBB -->", "- B. <!-- id: r7; seen: cCCC,cDDD -->"], [unproven]))).toBe(true);
+  });
+
+  test("a compaction that changes a rule's for is refused: no name written in, no move to another section", () => {
+    expect(compactionKeeps(old, compacted([mine, followed], ["- C. <!-- id: r8; seen: cAAA; for: Anna Smith -->"]))).toBe(false);
+    expect(compactionKeeps(old, compacted([mine, followed], ["- C. <!-- id: r8; seen: cAAA; for: People I know -->"]))).toBe(false);
+    expect(compactionKeeps(old, compacted([mine, followed], ["- C. <!-- id: r8; seen: cAAA -->"]))).toBe(false);
+    expect(compactionKeeps(old, compacted([mine, "- A. <!-- id: r3; seen: cAAA,cBBB; for: Groups -->"], [unproven]))).toBe(false);
+    // A merge keeps the for its ids had.
+    const two = compacted([mine, followed], [unproven, "- D. <!-- id: r9; seen: cBBB; for: Groups -->"]);
+    expect(compactionKeeps(two, compacted([mine, followed], ["- CD. <!-- id: r8+r9; seen: cAAA,cBBB; for: Groups -->"]))).toBe(true);
   });
 
   test("a compaction that adds a line without an id is refused", () => {

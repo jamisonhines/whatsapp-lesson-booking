@@ -185,6 +185,34 @@ export async function writeLearn(dir: string, state: LearnState): Promise<void> 
   await writeWhole(learnPath(dir), JSON.stringify(state, null, 2));
 }
 
+/**
+ * The one-time study's record (study.json): its last result (the summary and one line per kind, for
+ * the card) or why it did not run, and when. Counts and fixed words only, never chat text.
+ */
+export type StudyState = { line: string | null; error: string | null; at: string | null };
+
+const studyPath = (dir: string) => join(dir, "study.json");
+
+/** study.json; null when there is none or it can't be read as a record. */
+export async function readStudy(dir: string): Promise<StudyState | null> {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(await readFile(studyPath(dir), "utf8"));
+  } catch (cause) {
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT" || cause instanceof SyntaxError) return null;
+    throw cause;
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+  const r = raw as Record<string, unknown>;
+  const text = (v: unknown) => (typeof v === "string" ? v : null);
+  return { line: text(r.line), error: text(r.error), at: text(r.at) };
+}
+
+export async function writeStudy(dir: string, state: StudyState): Promise<void> {
+  await mkdir(dir, { recursive: true, mode: 0o700 });
+  await writeWhole(studyPath(dir), JSON.stringify(state, null, 2));
+}
+
 /** The ISO week of a date (yyyy-mm-dd): "2026-W53". Weeks start on Monday; week 1 holds the year's first Thursday. */
 export function isoWeek(date: string): string {
   const d = new Date(`${date}T00:00:00Z`);

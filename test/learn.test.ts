@@ -14,8 +14,10 @@ import {
   resultLine,
   toEvidence,
   toPair,
+  updateFile,
   type LearnPair,
 } from "../src/auto/learn";
+import { SEEN_ONCE } from "../src/auto/learned";
 import { isoWeek } from "../src/auto/state";
 import type { ChatMessage } from "../src/chat";
 
@@ -207,5 +209,22 @@ describe("learn: pure parts", () => {
     expect(prompt).toContain("## Groups\n- Mine.");
     expect(parseCompacted("Here it is:\n<file>\n## Groups\n- Mine.\n</file>")).toBe("## Groups\n- Mine.\n");
     expect(parseCompacted("## Groups")).toBeNull();
+  });
+
+  test("updateFile: a compacted line whose for names a person is refused", async () => {
+    const rules = Array.from({ length: 70 }, (_, i) => `- Keep replies friendly, warm and short in every chat. <!-- id: r${i + 1}; seen: c1,c2 -->`);
+    // A for written by hand: a compaction may keep it only on a line it leaves as it was.
+    const file = (joke: string) => `# Learned\n\n## Groups\n\n${rules.join("\n")}\n- Be brief. <!-- id: r100; seen: c1,c2 -->\n\n## ${SEEN_ONCE}\n\n${joke}\n`;
+    const was = "- Tells a joke. <!-- id: r99; seen: c1; for: Cara -->";
+    const out = await updateFile({
+      kind: "learned",
+      text: file(was).replace("- Be brief. <!-- id: r100; seen: c1,c2 -->\n", ""),
+      rules: [{ action: "add", section: "Groups", text: "Be brief.", evidence: ["e1", "e2"] }],
+      convOf: new Map([["e1", "c1"], ["e2", "c2"]]),
+      stamp: { date: "2027-01-10", file: "ai/learned.md" },
+      guard: { names: ["Cara"], phrases: [], numbers: [], allowed: ["Sam", "Snowpeak"] },
+      compact: async () => `<file>\n${file("- Jokes. <!-- id: r99; seen: c1; for: Cara -->")}</file>`,
+    });
+    expect(out.compaction).toBe("refused");
   });
 });

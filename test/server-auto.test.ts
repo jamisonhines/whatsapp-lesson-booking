@@ -7,9 +7,10 @@ import { dirname, join, relative } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import plugin from "../server";
-import { LEARNED_TEMPLATE, SEEN_ONCE } from "../src/auto/learned";
+import { LEARNED_TEMPLATE, SEEN_ONCE, TEACHING_TEMPLATE } from "../src/auto/learned";
 import { TICK_MS } from "../src/auto/watch";
-import { WHATSAPP_OFF, type ChatMessage, type ChatRead, type NewestRead } from "../src/chat";
+import { WHATSAPP_OFF, type ChatMessage, type ChatRead, type GroupRead, type NewestRead, type StudyRead } from "../src/chat";
+import { convId } from "../src/auto/archive";
 import { addDays } from "../src/tz";
 import { shortDate, todayIn } from "../src/format";
 import { fakeClaude } from "./helpers/fake-claude";
@@ -24,7 +25,7 @@ let bins: string;
 let data: string;
 let fake: ReturnType<typeof createFakePluginHost>;
 /** Per Mac: the newest message per asked key (phone digits or group id), an error, or a partial answer. Missing: not connected. */
-let macs: Record<string, { chats?: Record<string, { at: string; fromMe: boolean }>; error?: Error; partial?: boolean; messages?: ChatMessage[]; readError?: Error }>;
+let macs: Record<string, { chats?: Record<string, { at: string; fromMe: boolean }>; error?: Error; partial?: boolean; messages?: ChatMessage[]; readError?: Error; groupName?: string; study?: StudyRead; delay?: number }>;
 /** What a Mac says about a send it was handed (sendResult); unset: it doesn't answer. */
 let sendResult: { state: string; code: string | null; pressed: boolean | null } | undefined;
 
@@ -55,6 +56,16 @@ async function start(o: { on?: boolean; readMacs?: string; claude?: string } = {
         const jid = `${call.input.phone}@s.whatsapp.net`;
         const messages = m.messages ?? [{ id: 1, fromMe: false, at, kind: "text", text: "Hi! Any time next week?" }];
         return { chats: [{ jid, name: "Cara" }], messages, total: messages.length, newestAt: messages.at(-1)?.at ?? null, newestJid: jid, readAt: new Date().toISOString() } satisfies ChatRead;
+      }
+      if (call.method === "readGroup") {
+        const jid = (call.input as unknown as { jid: string }).jid;
+        const messages = m.messages ?? [{ id: 1, fromMe: false, at: ago(5), kind: "text", text: "Who is in on Sunday?" }];
+        return { chats: [{ jid, name: m.groupName ?? "Snowpeak crew" }], messages, total: messages.length, newestAt: messages.at(-1)?.at ?? null, newestJid: jid, readAt: new Date().toISOString(), members: [] } satisfies GroupRead;
+      }
+      if (call.method === "studyRead") {
+        if (m.study === undefined) throw new Error("no study here");
+        if (m.delay !== undefined) await sleep(m.delay);
+        return m.study;
       }
       if (call.method !== "newest") throw new Error(`no fake for ${call.method}`);
       const keys = [...call.input.phones, ...call.input.groups];
@@ -809,7 +820,7 @@ describe("taking back what an unused auto draft changed", () => {
 
 type Listed = {
   rows: { id: string; auto?: unknown }[];
-  auto: { present: boolean; on: boolean; quietMinutes: number; files: { key: string; path: string | null; state: string }[]; skip: string[]; problems: string[]; paused: string | null; lastLearn: string | null; study: unknown };
+  auto: { present: boolean; on: boolean; quietMinutes: number; files: { key: string; path: string | null; state: string }[]; skip: string[]; problems: string[]; paused: string | null; lastLearn: string | null; study: { running: boolean; line: string | null; error: string | null } | null };
 };
 const call = (method: string, input: unknown) => fake.harness.behavior.callRpc(method, input);
 const list = async () => (await call("bookings_list", null)) as Listed;
@@ -1043,12 +1054,17 @@ describe("the nightly learning run", () => {
     mkdirSync(join(root, "notes"));
     writeFileSync(join(root, "notes", "voice.md"), "# Voice\n\nShort and warm.\n");
     real("ben-2026-12", "+9995550102");
+    // A linked group whose WhatsApp name is not the one in its booking file: the run reads it, never renames it.
+    const grouped = join(root, "bookings", "ben-2026-12.md");
+    writeFileSync(grouped, readFileSync(grouped, "utf8").replace("draft: null\n", 'draft: null\ngroups: [{"id":"c1","jid":"120363000001@g.us","name":"Old name"}]\n'));
+    macs[AIR] = { groupName: "New name" };
     withLearned();
     twoPairs();
     const watched = ["settings.md", join("notes", "voice.md"), ...readdirSync(join(root, "bookings")).map((f) => join("bookings", f))];
     const before = watched.map((f) => hash(join(root, f)));
     expect((await cli("auto", "learn")).stdout).toBe("Learned 2 rules from 2 drafts; 1 sent unchanged");
     expect(watched.map((f) => hash(join(root, f)))).toEqual(before);
+    expect(hostCalls().filter((c) => c.method === "readGroup").map((c) => c.input)).toContainEqual({ jid: "120363000001@g.us", limit: 60 });
     // Only the two files and the log were written in the lessons folder.
     expect(readFileSync(join(root, "ai", "teaching.md"), "utf8")).toContain("- **Q:** From what age? **A:** From five. <!-- id: t1 -->");
     expect(readdirSync(join(root, "ai")).sort()).toEqual(["changes.md", "learned.md", "teaching.md"]);
@@ -1181,5 +1197,199 @@ describe("the nightly learning run", () => {
     expect(calls(claude)).toBe(0);
     expect(existsSync(learnFile())).toBe(false);
     expect(entry(id).learnedAt).toBeNull();
+  });
+});
+
+describe("the one-time study", () => {
+  const G1 = "120363000001@g.us";
+  const G2 = "120363000002@g.us";
+  const learnedFile = () => join(root, "ai", "learned.md");
+  const teachingFile = () => join(root, "ai", "teaching.md");
+  const changesFile = () => join(root, "ai", "changes.md");
+  const studyFile = () => join(data, "plugins", "lessons", "data", "auto", "study.json");
+  const hash = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
+  const snapshot = (d: string) => Object.fromEntries(files(d).filter((f) => statSync(join(d, f)).isFile()).map((f) => [f, readFileSync(join(d, f), "utf8")]));
+  const calls = (claude: string) => (existsSync(join(dirname(claude), "count")) ? Number(readFileSync(join(dirname(claude), "count"), "utf8")) : 0);
+  const section = (md: string, name: string) => md.split(`## ${name}`)[1]?.split("\n## ")[0] ?? "";
+  const studySettings = (block = '  on: false\n  study_skip: ["Ben Jones"]\n') => writeFileSync(join(root, "settings.md"), testSettings(`name: Sam\nplace: Snowpeak\ntime_zone: Asia/Dubai\nauto_drafts:\n${block}`));
+  const read = (over: Partial<StudyRead> = {}): StudyRead => ({
+    chats: [
+      { kind: "group", phone: null, jid: G1, title: "Anna Ski Lesson", names: ["Anna Smith"], mine: 9, theirs: 4, firstAt: "2025-03-02T09:00:00.000Z", lastAt: "2026-12-20T10:00:00.000Z", samples: [{ before: "Who is in on Sunday?", mine: "Count me in! Lift at 9." }] },
+      { kind: "group", phone: null, jid: G2, title: "Snowpeak crew", names: ["Eve Stone"], mine: 7, theirs: 3, firstAt: "2026-01-02T09:00:00.000Z", lastAt: "2026-12-01T10:00:00.000Z", samples: [{ before: "Snow tomorrow?", mine: "Lots! Bring goggles." }] },
+      { kind: "person", phone: "9995550300", jid: "9995550300@s.whatsapp.net", title: null, names: ["Dan Brown"], mine: 5, theirs: 1, firstAt: "2026-11-02T09:00:00.000Z", lastAt: "2026-11-03T10:00:00.000Z", samples: [{ before: null, mine: "Hi Dan" }] },
+    ],
+    from: "2025-03-02T09:00:00.000Z",
+    to: "2026-12-20T10:00:00.000Z",
+    skipped: 1,
+    total: 3,
+    ...over,
+  });
+  const style = (rules: string[]) => JSON.stringify({ style: rules });
+  const SUMMARY = "Read 3 chats from 2025-03-02 to 2026-12-20; skipped 1.";
+
+  test("study dry run prints the date range and writes nothing", async () => {
+    const claude = fakeClaude(bins, [style(["Short."])]);
+    await start({ claude });
+    studySettings();
+    // The Mac with the larger read is used.
+    macs[AIR] = { study: read({ total: 2, skipped: 9 }) };
+    macs[PRO] = { study: read() };
+    const before = [snapshot(root), snapshot(data)];
+    const out = await cli("study", "--dry-run");
+    expect(out).toMatchObject({ exitCode: 0 });
+    expect(out.stdout).toBe([SUMMARY, "New clients: 0 chats", "Returning clients: 0 chats", "People you know: 0 chats", "New contacts and strangers: 1 chat, too few to study", "Groups: 2 chats"].join("\n"));
+    expect([snapshot(root), snapshot(data)]).toEqual(before);
+    expect(calls(claude)).toBe(0);
+    expect(hostCalls().map((c) => [c.hostId, c.method, c.input])).toEqual([
+      [AIR, "studyRead", { skip: ["Ben Jones"], perChat: 20 }],
+      [PRO, "studyRead", { skip: ["Ben Jones"], perChat: 20 }],
+    ]);
+  });
+
+  test("study writes learned.md from the template headings with style rules under Groups, logs changes.md and never writes settings.md", async () => {
+    // "ski" is a word of a group's title, not of a person's name: it passes.
+    const claude = fakeClaude(bins, [style(["Short and warm.", "Keeps ski talk light.", ""])]);
+    await start({ claude });
+    studySettings();
+    macs[AIR] = { study: read() };
+    const watched = ["settings.md", ...readdirSync(join(root, "bookings")).map((f) => join("bookings", f))];
+    const before = watched.map((f) => hash(join(root, f)));
+    const out = await cli("study");
+    const lines = [
+      SUMMARY,
+      "Style for new clients: too few chats",
+      "Style for returning clients: too few chats",
+      "Style for people you know: too few chats",
+      "Style for new contacts and strangers: too few chats",
+      "Style for groups: 2 rules",
+    ].join("\n");
+    expect(out).toMatchObject({ exitCode: 0, stdout: lines });
+    const md = readFileSync(learnedFile(), "utf8");
+    expect([...md.matchAll(/^## (.*)$/gm)].map((m) => m[1])).toEqual([...LEARNED_TEMPLATE.matchAll(/^## (.*)$/gm)].map((m) => m[1]));
+    const seen = [convId("study", G1), convId("study", G2)].join(",");
+    expect(section(md, "Groups")).toContain(`- Short and warm. <!-- id: s1; seen: ${seen} -->\n- Keeps ski talk light. <!-- id: s2; seen: ${seen} -->`);
+    expect(readFileSync(teachingFile(), "utf8")).toBe(TEACHING_TEMPLATE);
+    const log = readFileSync(changesFile(), "utf8");
+    expect(log).toContain(`## ${todayIn("Asia/Dubai")} ai/learned.md`);
+    expect(log).toContain(`- after: - Short and warm. <!-- id: s1; seen: ${seen} -->`);
+    expect(watched.map((f) => hash(join(root, f)))).toEqual(before);
+    expect(readdirSync(join(root, "ai")).sort()).toEqual(["changes.md", "learned.md", "teaching.md"]);
+    // One model call, for the groups; the prompt has the samples.
+    expect(calls(claude)).toBe(1);
+    expect(readFileSync(join(dirname(claude), "stdin-0"), "utf8")).toContain("Them: Who is in on Sunday?\n  You: Count me in! Lift at 9.");
+    // The card's line, kept in the plugin's data.
+    expect(JSON.parse(readFileSync(studyFile(), "utf8"))).toMatchObject({ line: lines, error: null });
+    expect((await list()).auto.study).toEqual({ running: false, line: lines, error: null });
+    // The log has counts only.
+    expect(logs()).toContain("Auto drafts: study: 3 chats, 2 rules, 0 answers, 0 kinds rejected.");
+    expect(logs()).not.toContain("Short and warm");
+  });
+
+  test("a rejected kind leaves its section as it was", async () => {
+    const claude = fakeClaude(bins, [style(["Greets Anna first.", "Short."])]);
+    await start({ claude });
+    studySettings();
+    macs[AIR] = { study: read() };
+    mkdirSync(join(root, "ai"), { recursive: true });
+    const was = LEARNED_TEMPLATE.replace("## Groups\n\n<!-- How you write in group chats. -->\n", "## Groups\n\n<!-- How you write in group chats. -->\n\n- Old. <!-- id: s1; seen: c1,c2 -->\n");
+    writeFileSync(learnedFile(), was);
+    const out = await cli("study");
+    expect(out.stdout).toContain("Style for groups: rejected (it named a person from the chats)");
+    expect(readFileSync(learnedFile(), "utf8")).toBe(was);
+    expect(existsSync(changesFile())).toBe(false);
+  });
+
+  test("an AI that gives no answer leaves the files as templates and says so", async () => {
+    const claude = fakeClaude(bins, []);
+    await start({ claude });
+    studySettings();
+    macs[AIR] = { study: read() };
+    const out = await cli("study");
+    expect(out).toMatchObject({ exitCode: 0 });
+    expect(out.stdout).toContain("Style for groups: failed (no answer from the AI that could be read)");
+    expect(readFileSync(learnedFile(), "utf8")).toBe(LEARNED_TEMPLATE);
+    expect(existsSync(changesFile())).toBe(false);
+  });
+
+  test("a number from the samples rejects the answer too", async () => {
+    const claude = fakeClaude(bins, [style(["Says a pass is 450."])]);
+    await start({ claude });
+    studySettings();
+    macs[AIR] = { study: read({ chats: read().chats.map((c) => ({ ...c, samples: [{ before: null, mine: "Lift pass is 450 a day" }] })) }) };
+    expect((await cli("study")).stdout).toContain("Style for groups: rejected (it held a number from the chats)");
+    expect(existsSync(changesFile())).toBe(false);
+  });
+
+  test("a second study replaces the rules the first wrote", async () => {
+    const claude = fakeClaude(bins, [style(["Short."]), style(["Warm."])]);
+    await start({ claude });
+    studySettings();
+    macs[AIR] = { study: read() };
+    await cli("study");
+    await cli("study");
+    const groups = section(readFileSync(learnedFile(), "utf8"), "Groups");
+    expect(groups).toContain("- Warm. <!-- id: s2;");
+    expect(groups).not.toContain("Short.");
+  });
+
+  test("client chats teach Q and A, not twice", async () => {
+    const qa = JSON.stringify({ qa: [{ heading: "What to bring", q: "What should I bring?", a: "Warm gloves and goggles." }] });
+    const claude = fakeClaude(bins, [style(["Friendly."]), qa, style(["Friendly."]), qa]);
+    await start({ claude });
+    studySettings();
+    real("dan-2026-12", "+9995550300");
+    const clients = [
+      { kind: "person" as const, phone: CARA, jid: `${CARA}@s.whatsapp.net`, title: null, names: ["Cara"], mine: 6, theirs: 3, firstAt: "2026-11-02T09:00:00.000Z", lastAt: "2026-12-03T10:00:00.000Z", samples: [{ before: "What should I bring?", mine: "Warm gloves and goggles." }] },
+      { ...read().chats[2], mine: 6 },
+    ];
+    macs[AIR] = { study: read({ chats: clients }) };
+    const out = await cli("study");
+    expect(out.stdout).toContain("Style for new clients: 1 rule");
+    expect(out.stdout).toContain("Teaching from new clients: 1 answer");
+    expect(readFileSync(join(dirname(claude), "stdin-1"), "utf8")).toContain('{"qa": [');
+    await cli("study");
+    const teaching = readFileSync(teachingFile(), "utf8");
+    expect(teaching.match(/What should I bring\?/g)).toHaveLength(1);
+    expect(section(teaching, "What to bring")).toContain("- **Q:** What should I bring? **A:** Warm gloves and goggles. <!-- id: t1 -->");
+  });
+
+  test("refuses while study_skip has a problem, and says why on the card", async () => {
+    const claude = fakeClaude(bins, [style(["Short."])]);
+    await start({ claude });
+    studySettings("  on: false\n  study_skip: Ben\n");
+    macs[AIR] = { study: read() };
+    const out = await cli("study");
+    expect(out.exitCode).toBe(1);
+    expect(out.stderr).toMatch(/^The study did not run: settings\.md's auto_drafts study_skip must be a list/);
+    expect(hostCalls()).toEqual([]);
+    expect(calls(claude)).toBe(0);
+    expect((await list()).auto.study).toMatchObject({ running: false, error: out.stderr });
+  });
+
+  test("needs the auto_drafts block, and a Mac to read", async () => {
+    await start();
+    expect(await cli("study")).toMatchObject({ exitCode: 1, stderr: expect.stringContaining("auto_drafts") });
+    studySettings();
+    expect(await cli("study")).toMatchObject({ exitCode: 1, stderr: expect.stringContaining("No Mac could read WhatsApp") });
+    await fake.harness.lifecycle.dispose();
+    await start({ readMacs: "" });
+    studySettings();
+    expect(await cli("study")).toMatchObject({ exitCode: 1, stderr: WHATSAPP_OFF });
+  });
+
+  test("study_start runs it once in the background and the card shows its line", async () => {
+    const claude = fakeClaude(bins, [style(["Short."])]);
+    await start({ claude });
+    studySettings();
+    macs[AIR] = { study: read(), delay: 300 };
+    expect(await call("study_start", {})).toEqual({ running: true });
+    expect(await call("study_start", {})).toEqual({ running: true });
+    expect((await list()).auto.study).toMatchObject({ running: true });
+    expect(await cli("study")).toMatchObject({ exitCode: 1, stderr: "A study is running now. Try again when it ends." });
+    const end = Date.now() + 3000;
+    while ((await list()).auto.study?.running !== false && Date.now() < end) await sleep(20);
+    expect((await list()).auto.study).toMatchObject({ running: false, line: expect.stringContaining("Style for groups: 1 rule"), error: null });
+    expect(calls(claude)).toBe(1);
+    expect(hostCalls().filter((c) => c.method === "studyRead")).toHaveLength(2);
   });
 });

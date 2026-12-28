@@ -202,6 +202,8 @@ export function applyRuleEdits(doc: LearnedDoc, edits: RuleEdit[], convOf: Map<s
       const text = clean(edit.text);
       if (text === "") continue;
       const seen = [...new Set(convs)];
+      // A rule no conversation shows would wait in Seen once with nothing seen.
+      if (seen.length === 0) continue;
       const target = known(edit.section, LEARNED_SECTIONS) ?? FALLBACK_SECTION;
       const followed = seen.length >= EVIDENCE_MIN;
       const rule: Rule = { id: nextId(out, "r"), text, seen, for: followed ? null : target };
@@ -235,6 +237,37 @@ export function applyRuleEdits(doc: LearnedDoc, edits: RuleEdit[], convOf: Map<s
   return { doc: out, changes };
 }
 
+/** Whether every part of a rule's id is the study's (`s3`, `s1+s4`). */
+const studyOnly = (id: string) => id.split("+").every((part) => part.startsWith("s"));
+
+/**
+ * The one-time study's rules for one section: the rules an earlier study wrote there (every id part
+ * an `s` id) are taken out, and `texts` go in as followed rules seen in `seen` (the conversations of
+ * the chats the model read), with new `s` ids, never one used before in the file. Nothing changes
+ * when no text is left. Every line taken out or put in is a change.
+ */
+export function replaceStudyRules(doc: LearnedDoc, section: string, texts: string[], seen: string[], stamp: Stamp): { doc: LearnedDoc; changes: Change[] } {
+  const target = known(section, LEARNED_SECTIONS) ?? FALLBACK_SECTION;
+  const rules = [...new Set(texts.map(clean).filter((t) => t !== ""))];
+  if (rules.length === 0) return { doc, changes: [] };
+  const out: LearnedDoc = { lines: [...doc.lines] };
+  const changes: Change[] = [];
+  const evidence = [...new Set(seen)];
+  let n = Number(nextId(doc, "s").slice(1));
+  for (let i = out.lines.length - 1; i >= 0; i--) {
+    const item = out.lines[i].item;
+    if (item === undefined || !studyOnly(item.id) || sectionAt(out, i)?.toLowerCase() !== target.toLowerCase()) continue;
+    changes.unshift({ ...stamp, before: bare(out.lines[i].raw), after: "", evidence: [] });
+    remove(out, i);
+  }
+  for (const text of rules) {
+    const rule: Rule = { id: `s${n++}`, text, seen: evidence, for: null };
+    insert(out, target, ruleLine(rule), rule);
+    changes.push({ ...stamp, before: "", after: ruleLine(rule), evidence });
+  }
+  return { doc: out, changes };
+}
+
 export function applyTeachingEdits(doc: TeachingDoc, edits: TeachingEdit[], stamp: Stamp = { date: today(), file: "teaching.md" }): { doc: TeachingDoc; changes: Change[] } {
   const out: TeachingDoc = { lines: [...doc.lines] };
   const changes: Change[] = [];
@@ -264,14 +297,15 @@ export function applyTeachingEdits(doc: TeachingDoc, edits: TeachingEdit[], stam
  * Whether a compacted file may replace the old one. The followed ids are the same before and after
  * (a merged line writes `id: r3+r7`), so none is lost, promoted from Seen once or made up. The lines
  * without an id (the user's, headings, comments) are the same lines in the same order. No id is new
- * or written twice, and no rule has a conversation its ids did not have before.
+ * or written twice, no rule has a conversation its ids did not have before, and each rule's `for`
+ * is one its ids had (nothing new written there, no move to another section).
  */
-export function compactionKeeps<T extends { id: string; seen?: string[] }>(before: Doc<T>, after: Doc<T>): boolean {
+export function compactionKeeps<T extends { id: string; seen?: string[]; for?: string | null }>(before: Doc<T>, after: Doc<T>): boolean {
   const active = (doc: Doc<T>) => new Set(doc.lines.flatMap((l, i) => (l.item === undefined || inSeenOnce(doc, i) ? [] : l.item.id.split("+"))));
   const own = (doc: Doc<T>) => doc.lines.filter((l) => l.item === undefined).map((l) => bare(l.raw).trimEnd()).filter((l) => l !== "");
   const [was, is] = [active(before), active(after)];
   const [mine, theirs] = [own(before), own(after)];
-  const had = new Map(before.lines.flatMap((l) => l.item?.id.split("+").map((id): [string, string[]] => [id, l.item?.seen ?? []]) ?? []));
+  const had = new Map(before.lines.flatMap((l) => l.item?.id.split("+").map((id): [string, { seen: string[]; for: string | null }] => [id, { seen: l.item?.seen ?? [], for: l.item?.for ?? null }]) ?? []));
   // A second line with an id already used would be a rule nobody saw.
   const parts = after.lines.flatMap((l) => l.item?.id.split("+") ?? []);
   if (new Set(parts).size !== parts.length) return false;
@@ -279,8 +313,9 @@ export function compactionKeeps<T extends { id: string; seen?: string[] }>(befor
     if (l.item === undefined) return true;
     const ids = l.item.id.split("+");
     if (!ids.every((id) => had.has(id))) return false;
-    const convs = new Set(ids.flatMap((id) => had.get(id) ?? []));
-    return (l.item.seen ?? []).every((c) => convs.has(c));
+    const convs = new Set(ids.flatMap((id) => had.get(id)?.seen ?? []));
+    const target = l.item.for ?? null;
+    return (l.item.seen ?? []).every((c) => convs.has(c)) && ids.some((id) => had.get(id)?.for === target);
   });
   return honest && was.size === is.size && [...was].every((id) => is.has(id)) && mine.length === theirs.length && mine.every((line, i) => line === theirs[i]);
 }

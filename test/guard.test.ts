@@ -93,6 +93,12 @@ describe.skipIf(PYTHON === null)("guard.py", () => {
   test("refuses bb lessons group, make-test included: the Agent can never make a group", () => {
     for (const c of ["bb lessons group list x", "bb lessons group make-test x air", "bb lessons --json group make-test x pro"]) expect(bash(c)).toBe("deny");
   });
+  test("the Agent can't run bb lessons study", () => {
+    for (const c of ["bb lessons study", "bb lessons study --dry-run", "bb lessons 'study'", "bb lessons --json study"]) expect(bash(c), c).toBe("deny");
+  });
+  test("the Agent can't run bb lessons auto run x", () => {
+    for (const c of ["bb lessons auto run x", "bb lessons auto run x --chat c1", "bb lessons 'auto' run x", "bb lessons --json auto run x", "bb lessons auto learn", "bb lessons auto due"]) expect(bash(c), c).toBe("deny");
+  });
   test("allows calendar status and calendar sync --dry-run only", () => {
     for (const c of ["bb lessons calendar status", "bb lessons calendar status --json", "bb lessons calendar sync --dry-run"]) expect(bash(c), c).toBe("allow");
     for (const c of ["bb lessons calendar sync", "bb lessons calendar", "bb lessons calendar invite x l1", "bb lessons calendar sync --dry-run --now"]) expect(bash(c), c).toBe("deny");
