@@ -19,6 +19,9 @@ import { fakeClaude } from "./helpers/fake-claude";
 import { fakeConnector, type FakeConnector } from "./fake-connector";
 import { testSettings } from "./helpers/rules";
 
+// Each test may wait up to until's 10 s: past vitest's 5 s default while the whole suite runs.
+vi.setConfig({ testTimeout: 30_000 });
+
 const AIR = "host_air1";
 const PRO = "host_pro1";
 const CARA = "9995550101";
@@ -113,7 +116,8 @@ const hostCalls = () => fake.harness.inspection.experimental_hostRpcCalls;
 const logs = () => JSON.stringify(fake.harness.inspection.logEntries);
 const handledFile = () => join(data, "plugins", "lessons", "data", "auto", "handled.json");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const until = async (check: () => boolean, ms = 3000) => {
+/** Waits until `check` holds. 10 s: a fake claude is a real process, slow while the whole suite runs. */
+const until = async (check: () => boolean, ms = 10_000) => {
   const end = Date.now() + ms;
   while (!check()) {
     if (Date.now() > end) throw new Error("timed out");
@@ -207,7 +211,8 @@ describe("the tick", () => {
     const before = readFileSync(join(root, "bookings", "cara-2026-12.md"), "utf8");
     macs[AIR] = { chats: { [CARA]: { at: ago(5), fromMe: false } } };
     tick();
-    await until(() => existsSync(handledFile()));
+    // The log line is the tick's last effect: written once the run's record and mark are saved.
+    await until(() => logs().includes("Auto drafts: cara-2026-12 g1 skipped"));
     expect(JSON.parse(readFileSync(handledFile(), "utf8"))[`p:${CARA}`]).toMatchObject({ outcome: "skipped", reason: "The AI's answer could not be read." });
     expect(existsSync(join(root, "args"))).toBe(true);
     expect(readFileSync(join(root, "bookings", "cara-2026-12.md"), "utf8")).toBe(before);
@@ -769,9 +774,11 @@ describe("taking back what an unused auto draft changed", () => {
   describe("the draft archive", () => {
     const archiveDir = () => join(data, "plugins", "lessons", "data", "auto", "archive");
     type Entry = { source: string; text: string; chat: string; kind: string; runId: string | null; files: unknown; at: string; outcome: null | { kind: string; why?: string; text?: string; via?: string } };
+    // Whole entries only: a write leaves "<id>.json.tmp" until it is renamed into place.
     const entries = (): Entry[] =>
       existsSync(archiveDir())
         ? readdirSync(archiveDir())
+            .filter((f) => /^e[a-z2-7]{20}\.json$/.test(f))
             .map((f) => JSON.parse(readFileSync(join(archiveDir(), f), "utf8")) as Entry)
             .sort((a, b) => a.at.localeCompare(b.at))
         : [];
