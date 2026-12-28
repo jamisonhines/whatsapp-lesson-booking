@@ -54,7 +54,8 @@ export type AutoDeps = {
   takeBack(record: RunRecord, why: NonNullable<RunRecord["undone"]>): Promise<TakenBack>;
   /**
    * True when the instructor's messages in `record`'s chat since the run hold `draft` (sent through the
-   * WhatsApp link, or pasted); false when they don't or the chat's text can't be read. Read only.
+   * WhatsApp link, or pasted); false when they don't. Throws when the chat's text can't be read, so the
+   * run is tried again rather than taking back an offer the client may have. Read only.
    */
   draftSent(b: Booking, record: RunRecord, draft: string): Promise<boolean>;
   /** The booking's newest run whose draft had this draftHash; null when none is on record. */

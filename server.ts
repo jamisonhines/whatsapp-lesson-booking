@@ -2475,7 +2475,13 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     takeBack,
     runFor,
     clearDraft: clearAutoDraft,
-    draftSent: sentFromWhatsApp,
+    // Unlike sentFromWhatsApp, a chat that can't be read is no answer: the run throws and is tried again,
+    // so an offer the client may have from the WhatsApp link is never taken back on a guess.
+    draftSent: async (b, r, draft) => {
+      const view = await chatFor(b, READ_LIMIT, r.tab);
+      if (view.state !== "ok") throw new Error("Couldn't read the chat.");
+      return draftWasSent(draft, view.messages, r.at);
+    },
   };
 
   /** True while an auto run (the tick's or the CLI's) is going: one at a time, across every booking. */

@@ -579,6 +579,17 @@ describe("taking back what an unused auto draft changed", () => {
     expect(existsSync(join(dirname(claude), "stdin-0"))).toBe(false);
   });
 
+  test("a replacing run that can't read the chat tries again later: the old draft and its lessons stay", async () => {
+    await start({ claude: fakeClaude(bins, [offer(week()), offer(addDays(today(), 8))]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const first = await drafted();
+    const before = bookingFile();
+    macs[AIR].readError = new Error("database is locked");
+    expect((await cli("auto", "run", ID)).exitCode).toBe(1);
+    expect(bookingFile()).toBe(before);
+    expect(run(first).undone).toBeNull();
+  });
+
   test("a Send tap during a replacing run's model call is refused: the old auto draft is already gone", async () => {
     const claude = fakeClaude(bins, [offer(week()), offer(addDays(today(), 8))], [0, 2]);
     await start({ claude });

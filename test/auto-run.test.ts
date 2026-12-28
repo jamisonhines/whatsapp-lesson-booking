@@ -381,6 +381,21 @@ describe("autoRun over an untouched auto draft", () => {
     expect(draftSource(b)).toBe("auto");
   });
 
+  test("the chat can't be read to tell whether the old draft was sent: throws, nothing cleared or taken back", async () => {
+    const r1 = await first();
+    const d = deps();
+    d.draftSent = async () => {
+      calls.push("chat");
+      throw new Error("Couldn't read the chat.");
+    };
+    await expect(autoRun(d, CHAT)).rejects.toThrow("Couldn't read the chat.");
+    expect(calls).toEqual(["chat"]);
+    expect(r1.undone).toBeNull();
+    const b = await read();
+    expect(b.slots.map((l) => l.id)).toEqual(["l1", "l2"]);
+    expect(draftSource(b)).toBe("auto");
+  });
+
   test("the old auto draft was sent from WhatsApp: nothing taken back, it is cleared and the run drafts as over none", async () => {
     const r1 = await first();
     sentAlready = true;
