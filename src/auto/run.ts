@@ -1,7 +1,8 @@
 // One auto run for one due chat: read the booking and its chats, ask the model once, and apply what
 // passes planApply through the store (one lessons write against the first read), then the note, then
 // the draft last. Nothing half done stays: a draft that can't be saved takes the run's lessons back.
-// Over an untouched auto draft, the run that wrote it is taken back first, so offers never stack.
+// Over an untouched auto draft, that draft is cleared and the run that wrote it taken back first, so
+// offers never stack and the old offer is never sendable while the model thinks.
 // Every file read and write goes through `deps`, so the server holds the queues and a test the fakes.
 import { CHANGED_MEANWHILE, lessonsFingerprint, type Booking } from "../booking";
 import { bookingChats, DRAFT_CHAT_WENT, type ChatTab } from "../chats";
@@ -58,7 +59,10 @@ export type AutoDeps = {
   draftSent(b: Booking, record: RunRecord, draft: string): Promise<boolean>;
   /** The booking's newest run whose draft had this draftHash; null when none is on record. */
   runFor(bookingId: string, hash: string): Promise<RunRecord | null>;
-  /** Clears the draft only while it is still this very text by auto; false when it is not. `why` "replaced": this run replaces it. */
+  /**
+   * Clears the draft only while it is still this very text by auto and no page send or typing is on the
+   * booking; false when it is not cleared. `why` "replaced": this run replaces it.
+   */
   clearDraft(bookingId: string, text: string, why?: "replaced"): Promise<boolean>;
 };
 
@@ -119,47 +123,33 @@ export async function autoRun(deps: AutoDeps, chat: WatchedChat & { at: string }
 }
 
 /**
- * Over an untouched auto draft: the run that wrote it is taken back first ("replaced"), then the
- * booking is read again and the run drafts from that read. A run that then ends without a draft of its
- * own (no reply, skipped, or an error) clears the old draft too, only while it is still that very text,
- * so Send can never send an offer the booking no longer holds. A draft the chat shows was already sent
- * from WhatsApp is not replaced: the client has its offer, so it is only cleared (while still that
- * text), nothing is taken back, and the run goes on as over no draft.
+ * Over an untouched auto draft: the draft is cleared first (only while it is still that very text and
+ * no send or typing is on the booking), so Send can never send an offer the booking no longer holds;
+ * then the run that wrote it is taken back ("replaced"), the booking is read again, and the run drafts
+ * from that read. A draft that can't be cleared ends the run skipped, with nothing taken back. A draft
+ * the chat shows was already sent from WhatsApp is not replaced: the client has its offer, so it is
+ * only cleared, nothing is taken back, and the run goes on as over no draft.
  */
 async function replace(deps: AutoDeps, record: RunRecord, chat: WatchedChat & { at: string }, b: Booking): Promise<RunRecord> {
   const old = b.draft as string;
   const prior = await deps.runFor(b.id, draftHash(old));
   if (prior === null) return ended(record, "skipped", "the auto draft's run is not on record");
-  if (prior.undone === null && (await deps.draftSent(b, prior, old))) {
-    await deps.clearDraft(b.id, old);
-    const fresh = await deps.readBooking(b.id);
-    const refused = unwritable(fresh);
-    if (refused !== null) return ended(record, "skipped", refused);
-    // Only a draft written meanwhile is here now: it is never replaced.
-    if (fresh.draft !== null) return ended(record, "skipped", draftSource(fresh) === "auto" ? "the sent auto draft could not be cleared" : DRAFT_WHY[draftSource(fresh) as keyof typeof DRAFT_WHY]);
-    return draftFrom(deps, record, chat, fresh);
-  }
   // A run already taken back (its draft could not be cleared then) has nothing left to take.
-  if (prior.undone === null) {
+  const sent = prior.undone === null && (await deps.draftSent(b, prior, old));
+  if (!(await deps.clearDraft(b.id, old, sent ? undefined : "replaced"))) return ended(record, "skipped", "the old auto draft could not be cleared");
+  if (!sent && prior.undone === null) {
     try {
       await deps.takeBack(prior, "replaced");
     } catch {
       return ended(record, "skipped", "the auto draft's lessons could not be taken back");
     }
   }
-  let out: RunRecord;
-  try {
-    const fresh = await deps.readBooking(b.id);
-    const refused = unwritable(fresh);
-    if (refused !== null) out = ended(record, "skipped", refused);
-    else if (!mayAutoReplace(fresh)) out = ended(record, "skipped", DRAFT_WHY[draftSource(fresh) as keyof typeof DRAFT_WHY]);
-    else out = await draftFrom(deps, record, chat, fresh);
-  } catch (cause) {
-    await deps.clearDraft(b.id, old, "replaced").catch(() => false);
-    throw cause;
-  }
-  if (out.outcome !== "drafted") await deps.clearDraft(b.id, old, "replaced").catch(() => false);
-  return out;
+  const fresh = await deps.readBooking(b.id);
+  const refused = unwritable(fresh);
+  if (refused !== null) return ended(record, "skipped", refused);
+  // Only a draft written meanwhile is here now: it is never replaced.
+  if (fresh.draft !== null) return ended(record, "skipped", draftSource(fresh) === "auto" ? "an auto draft was written meanwhile" : DRAFT_WHY[draftSource(fresh) as keyof typeof DRAFT_WHY]);
+  return draftFrom(deps, record, chat, fresh);
 }
 
 function ended(record: RunRecord, outcome: RunRecord["outcome"], reason: string | null): RunRecord {

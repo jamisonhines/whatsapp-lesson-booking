@@ -94,8 +94,8 @@ const deps = (): AutoDeps => ({
     return sentAlready;
   },
   runFor: async (id, hash) => saved.filter((r) => r.bookingId === id && r.draftHash === hash).at(-1) ?? null,
-  clearDraft: async (id, text) => {
-    calls.push("clear");
+  clearDraft: async (id, text, why) => {
+    calls.push(why === undefined ? "clear" : `clear ${why}`);
     const b = await read(id);
     if (b.draft !== text || draftSource(b) !== "auto") return false;
     await patchBooking(dir, id, { draft: null }, { baseDraft: text, now: NOW }, TEST_RULES);
@@ -304,12 +304,21 @@ describe("autoRun over an untouched auto draft", () => {
     return r;
   };
 
-  test("the earlier run is taken back first, then the run drafts from a fresh read", async () => {
+  test("the old draft is cleared and the earlier run taken back first, then the run drafts from a fresh read", async () => {
     const r1 = await first();
     outputs = [answer({ reply: "Hi Cara! Jan 12 at 10:00 then?", lessons: [{ ...OFFER, date: "2027-01-12" }] })];
-    const r2 = await autoRun(deps(), CHAT);
+    const d = deps();
+    const model = d.runModel;
+    let draftWhileThinking: string | null | undefined;
+    d.runModel = async (prompt) => {
+      draftWhileThinking = (await read()).draft;
+      return model(prompt);
+    };
+    const r2 = await autoRun(d, CHAT);
     expect(r2).toMatchObject({ outcome: "drafted", added: [{ lessonId: "l2", date: "2027-01-12" }] });
-    expect(calls).toEqual(["chat", "takeBack replaced", "model", "lessons", "note", "draft"]);
+    expect(calls).toEqual(["chat", "clear replaced", "takeBack replaced", "model", "lessons", "note", "draft"]);
+    // Nothing sendable holds the taken back offer while the model thinks.
+    expect(draftWhileThinking).toBeNull();
     expect(r1.undone).toBe("replaced");
     // The prompt came from the read after the take back: Jan 11 is open again.
     expect(prompts.at(-1)).toContain("Mon 11 Jan: 10:00 open");
@@ -323,7 +332,7 @@ describe("autoRun over an untouched auto draft", () => {
     outputs = [answer({ reply: null, no_reply_reason: "They only said thanks." })];
     const r2 = await autoRun(deps(), CHAT);
     expect(r2).toMatchObject({ outcome: "no-reply" });
-    expect(calls).toEqual(["chat", "takeBack replaced", "model", "clear"]);
+    expect(calls).toEqual(["chat", "clear replaced", "takeBack replaced", "model"]);
     const b = await read();
     expect(b.draft).toBeNull();
     expect(b.slots.map((l) => l.id)).toEqual(["l1"]);
@@ -332,7 +341,7 @@ describe("autoRun over an untouched auto draft", () => {
   test("a model error after the take back clears the old auto draft, then throws", async () => {
     await first();
     await expect(autoRun(deps(), CHAT)).rejects.toThrow("The AI stopped with an error.");
-    expect(calls).toEqual(["chat", "takeBack replaced", "model", "clear"]);
+    expect(calls).toEqual(["chat", "clear replaced", "takeBack replaced", "model"]);
     expect((await read()).draft).toBeNull();
   });
 
@@ -344,7 +353,7 @@ describe("autoRun over an untouched auto draft", () => {
     expect(calls).toEqual([]);
   });
 
-  test("the take back fails: skipped, the old draft and its lessons stay", async () => {
+  test("the take back fails: skipped, the old draft is gone and its lessons stay", async () => {
     await first();
     const d = deps();
     d.takeBack = async () => {
@@ -353,6 +362,23 @@ describe("autoRun over an untouched auto draft", () => {
     const r2 = await autoRun(d, CHAT);
     expect(r2).toMatchObject({ outcome: "skipped", reason: "the auto draft's lessons could not be taken back" });
     expect((await read()).slots.map((l) => l.id)).toEqual(["l1", "l2"]);
+    expect((await read()).draft).toBeNull();
+  });
+
+  test("the old draft can't be cleared (a send on its way, typing, or it changed): skipped, nothing taken back, no model", async () => {
+    const r1 = await first();
+    const d = deps();
+    d.clearDraft = async () => {
+      calls.push("clear refused");
+      return false;
+    };
+    const r2 = await autoRun(d, CHAT);
+    expect(r2).toMatchObject({ outcome: "skipped", reason: "the old auto draft could not be cleared" });
+    expect(calls).toEqual(["chat", "clear refused"]);
+    expect(r1.undone).toBeNull();
+    const b = await read();
+    expect(b.slots.map((l) => l.id)).toEqual(["l1", "l2"]);
+    expect(draftSource(b)).toBe("auto");
   });
 
   test("the old auto draft was sent from WhatsApp: nothing taken back, it is cleared and the run drafts as over none", async () => {

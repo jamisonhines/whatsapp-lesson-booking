@@ -1703,7 +1703,9 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     sending.add(bookingId);
     try {
       const d = await dir();
-      const b = await readBooking(d, bookingId, await needRules());
+      // Read in the booking's queue, after `sending` is set: a clear of an auto draft (clearAutoDraft)
+      // either finished before this read, so the draft check below refuses, or sees this send and refuses.
+      const b = await oneAtATime(bookingId, async () => readBooking(d, bookingId, await needRules()));
       const { tab, phone, groupJid } = sendable(b, opts.chat ?? openChatKey(b));
       // The booking's tag goes with the send as a WhatsApp reply only when it is on this tab (no
       // chat named: the lead's), and only a text message can be replied to.
@@ -2174,8 +2176,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       reads = asked.map((a) => a.out);
       if (!asked.some((a) => a.out !== null && !a.out.partial)) failed = asked.map((a) => `the ${a.mac} (${a.out !== null ? "a partial answer" : a.error})`).join(", ");
     }
-    // A Redraft, a message to the Agent being handed over, or someone typing makes a booking busy.
-    const busy = new Set([...[...drafting].filter(([, job]) => job.running).map(([id]) => id), ...dispatching, ...[...holds.keys()].filter(held)]);
+    // A Redraft, a message to the Agent being handed over, someone typing, or a page send on its way (before its row is written) makes a booking busy.
+    const busy = new Set([...[...drafting].filter(([, job]) => job.running).map(([id]) => id), ...dispatching, ...[...holds.keys()].filter(held), ...sending]);
     const rows = await listRows(sendsDir);
     for (const r of rows) if (sendingOn([r], r.bookingId)) busy.add(r.bookingId);
     const newest = mergeNewest(reads);
@@ -2297,10 +2299,14 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     });
   }
 
-  /** Clears the booking's draft only while it is still `text` by auto, in the booking's queue; false when it is not. */
+  /**
+   * Clears the booking's draft only while it is still `text` by auto, in the booking's queue; false when
+   * it is not, or while a page send of the booking is on its way or someone is typing on it.
+   */
   async function clearAutoDraft(bookingId: string, text: string, why?: "replaced"): Promise<boolean> {
     let was: Booking | null = null;
     const cleared = await write(bookingId, async (dd) => {
+      if (sending.has(bookingId) || held(bookingId)) return false;
       const rules = await needRules();
       const b = await readBooking(dd, bookingId, rules);
       if (b.draft !== text || draftSource(b) !== "auto") return false;
@@ -2362,8 +2368,9 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
    * being taken back. Never throws; never logs the text.
    */
   async function answeredElsewhere(look: AutoLook): Promise<void> {
-    /** A page send on its way, or finished in the last SEND_SETTLE_MS. */
+    /** A page send on its way (also before its row is written), or finished in the last SEND_SETTLE_MS. */
     const sendNear = (rows: SendRow[], id: string) =>
+      sending.has(id) ||
       sendingOn(rows, id) || rows.some((r) => r.bookingId === id && !r.dry && r.finishedAt !== null && Date.now() - Date.parse(r.finishedAt) < SEND_SETTLE_MS);
     for (const b of look.bookings) {
       if (b.draft === null || draftSource(b) !== "auto" || look.busy.has(b.id) || sendNear(look.rows, b.id)) continue;
@@ -3675,7 +3682,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
           try {
             const id = words[0];
             // As the tick: never while a send on the booking may still go out (R2).
-            if (sendingOn(await listRows(sendsDir), id)) throw new Error(AUTO_BUSY);
+            if (sending.has(id) || sendingOn(await listRows(sendsDir), id)) throw new Error(AUTO_BUSY);
             const b = await readBooking(d, id, await needRules());
             const asked = flags["--chat"];
             const tab = asked === undefined ? currentChat(b) : bookingChats(b).find((t) => t.key === asked);

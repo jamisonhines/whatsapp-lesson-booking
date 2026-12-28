@@ -1,7 +1,7 @@
 // The auto drafts watcher wired into the server: `bb lessons auto due` and the minute tick, with a
 // fake host entry on each Mac that answers `newest` and `readChat`, and fake `claude` commands.
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import plugin from "../server";
 import { LEARNED_TEMPLATE, SEEN_ONCE, TEACHING_TEMPLATE } from "../src/auto/learned";
 import { TICK_MS } from "../src/auto/watch";
+import { CHANGED_MEANWHILE } from "../src/booking";
+import { AUTO_BUSY } from "../src/auto/run";
 import { WHATSAPP_OFF, type ChatMessage, type ChatRead, type GroupRead, type NewestRead, type StudyRead } from "../src/chat";
 import { convId } from "../src/auto/archive";
 import { addDays } from "../src/tz";
@@ -26,7 +28,8 @@ let bins: string;
 let data: string;
 let fake: ReturnType<typeof createFakePluginHost>;
 /** Per Mac: the newest message per asked key (phone digits or group id), an error, or a partial answer. Missing: not connected. */
-let macs: Record<string, { chats?: Record<string, { at: string; fromMe: boolean }>; error?: Error; partial?: boolean; messages?: ChatMessage[]; readError?: Error; groupName?: string; study?: StudyRead; delay?: number }>;
+/** `statusDelay`: ms before the Mac's status check fails (it keeps a page send on its way that long). */
+let macs: Record<string, { chats?: Record<string, { at: string; fromMe: boolean }>; error?: Error; partial?: boolean; messages?: ChatMessage[]; readError?: Error; groupName?: string; study?: StudyRead; delay?: number; statusDelay?: number }>;
 /** What a Mac says about a send it was handed (sendResult); unset: it doesn't answer. */
 let sendResult: { state: string; code: string | null; pressed: boolean | null } | undefined;
 
@@ -49,6 +52,10 @@ async function start(o: { on?: boolean; readMacs?: string; claude?: string; cale
       const m = macs[call.hostId];
       if (m === undefined) throw new Error("not connected");
       if (m.error !== undefined) throw m.error;
+      if (call.method === "status" && m.statusDelay !== undefined) {
+        await sleep(m.statusDelay);
+        throw new Error("no status");
+      }
       if (call.method === "sendResult") {
         if (sendResult === undefined) throw new Error("no answer");
         return sendResult;
@@ -565,6 +572,66 @@ describe("taking back what an unused auto draft changed", () => {
       expect(await cli("auto", "run", ID)).toMatchObject({ exitCode: 1, stderr: "An auto draft is being written. Try again in a minute." });
     }
     expect(existsSync(join(dirname(claude), "stdin-0"))).toBe(false);
+  });
+
+  test("a Send tap during a replacing run's model call is refused: the old auto draft is already gone", async () => {
+    const claude = fakeClaude(bins, [offer(week()), offer(addDays(today(), 8))], [0, 2]);
+    await start({ claude });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const first = await drafted();
+    const old = (await show()).draft!;
+    const second = cli("auto", "run", ID);
+    await until(() => existsSync(join(dirname(claude), "stdin-1")), 10_000);
+    await expect(call("send_start", { id: ID, chat: "g1", text: old, baseDraft: old })).rejects.toThrow(CHANGED_MEANWHILE);
+    expect((await second).stdout).toMatch(/^drafted/);
+    expect(run(first).undone).toBe("replaced");
+    expect(hostCalls().filter((c) => SENDS_OR_CREATES(c.method))).toEqual([]);
+  }, 20_000);
+
+  describe("a page send on its way (before its row is written) makes the booking busy", () => {
+    /** An auto draft, its chat due again, and a page Send of it that stays on its way for `ms`. */
+    const sendOnItsWay = async (ms: number) => {
+      await start({ on: true, claude: fakeClaude(bins, [offer(week()), offer(addDays(today(), 8))]) });
+      macs[AIR] = { chats: { [CARA]: { at: ago(5), fromMe: false } } };
+      const runId = await drafted();
+      rmSync(handledFile());
+      expect((await cli("auto", "due")).stdout).toBe(`${ID} g1 due`);
+      const draft = (await show()).draft!;
+      macs[AIR].statusDelay = ms;
+      const reads = hostCalls().filter((c) => c.method === "readChat").length;
+      const send = call("send_start", { id: ID, chat: "g1", text: draft, baseDraft: draft }).catch((cause: Error) => cause);
+      // On its way: past its draft check, waiting on the Macs.
+      await until(() => hostCalls().filter((c) => c.method === "readChat").length > reads);
+      return { runId, draft, send };
+    };
+
+    test("auto due says busy", async () => {
+      const { send } = await sendOnItsWay(1500);
+      expect((await cli("auto", "due")).stdout).toBe(`${ID} g1 busy`);
+      await send;
+    });
+
+    test("auto run refuses", async () => {
+      const { send, runId } = await sendOnItsWay(1500);
+      expect(await cli("auto", "run", ID)).toMatchObject({ exitCode: 1, stderr: AUTO_BUSY });
+      expect(run(runId).undone).toBeNull();
+      await send;
+    });
+
+    test("a phone answer seen meanwhile takes nothing back", async () => {
+      const { send, runId, draft } = await sendOnItsWay(3000);
+      const before = bookingFile();
+      macs[AIR].chats = { [CARA]: { at: new Date().toISOString(), fromMe: true } };
+      // The chat read of the answer is slow too: the send starts after the look, during that read.
+      const looks = hostCalls().filter((c) => c.method === "newest").length;
+      tick();
+      await until(() => hostCalls().filter((c) => c.method === "newest").length === looks + 2);
+      await sleep(1500);
+      expect(bookingFile()).toBe(before);
+      expect((await show()).draft).toBe(draft);
+      expect(run(runId).undone).toBeNull();
+      await send;
+    }, 15_000);
   });
 
   test("a run record that can't be saved is kept: the run isn't repeated and its lesson can still be taken back", async () => {
