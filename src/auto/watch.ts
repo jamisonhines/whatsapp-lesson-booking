@@ -83,7 +83,8 @@ export function mergeNewest(reads: (NewestRead | null)[]): Map<string, Newest> {
   return out;
 }
 
-const DRAFT_WHY = { you: "draft is yours", ai: "draft by AI draft", agent: "draft by the Agent" } as const;
+/** Why a draft may not be replaced, by who made it. */
+export const DRAFT_WHY = { you: "draft is yours", ai: "draft by AI draft", agent: "draft by the Agent" } as const;
 
 /**
  * Which chats are due for a draft now, which are seen for the first time with only old messages (to be

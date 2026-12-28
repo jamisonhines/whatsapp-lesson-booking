@@ -1,0 +1,186 @@
+// One auto run for one due chat: read the booking and its chats, ask the model once, and apply what
+// passes planApply through the store (one lessons write against the first read), then the note, then
+// the draft last. Nothing half done stays: a draft that can't be saved takes the run's lessons back.
+// Every file read and write goes through `deps`, so the server holds the queues and a test the fakes.
+import { CHANGED_MEANWHILE, lessonsFingerprint, type Booking } from "../booking";
+import { bookingChats, DRAFT_CHAT_WENT, type ChatTab } from "../chats";
+import { draftHash, draftSource, mayAutoReplace } from "../draft-by";
+import type { DraftInput } from "../draft";
+import { shortDate } from "../format";
+import { partHash } from "../lessons";
+import type { Rules } from "../rules";
+import type { OneDayRule, PlaceSettings } from "../settings";
+import { DRAFT_CHANGED, type DraftTarget } from "../store";
+import { utcToWall } from "../tz";
+import { noteText, parseAutoAnswer, planApply, type ApplyPlan, type Now } from "./answer";
+import { autoWindow, freeTimesBlock, personKind, type AutoFile, type SlotView } from "./inputs";
+import { buildAutoPrompt } from "./prompt";
+import { MAX_AUTO_RUNS_PER_DAY, newRunId, type RunRecord } from "./state";
+import { DRAFT_WHY, type WatchedChat } from "./watch";
+
+export type { RunRecord } from "./state";
+
+export type AutoDeps = {
+  now(): Date;
+  today(): Promise<string>;
+  rules(): Promise<Rules>;
+  who(): Promise<PlaceSettings>;
+  notes(): Promise<string>;
+  oneDay(): Promise<OneDayRule | null>;
+  files(): Promise<AutoFile[]>;
+  readBooking(id: string): Promise<Booking>;
+  listBookings(): Promise<Booking[]>;
+  /** Every chat of the booking; throws when `target` itself can't be read. */
+  readChats(b: Booking, target: ChatTab): Promise<DraftInput["chats"]>;
+  /** `checked` false when the calendar or days off could not be read. */
+  freeTimes(all: Booking[], b: Booking, from: string, to: string): Promise<{ slots: SlotView[]; checked: boolean }>;
+  runModel(prompt: string): Promise<string>;
+  /** One lessons write; throws CHANGED_MEANWHILE when the people or lessons no longer match `baseHash`. */
+  applyLessons(bookingId: string, plan: ApplyPlan, baseHash: string): Promise<Booking>;
+  addNote(bookingId: string, text: string): Promise<void>;
+  /** Saves the draft by "auto"; refuses when the draft or its chat changed since `expected`. */
+  writeDraft(bookingId: string, text: string, expected: { draft: string | null; draftFor: string; draftChat: DraftTarget }): Promise<Booking>;
+  takeBack(record: RunRecord, why: RunRecord["undone"]): Promise<void>;
+};
+
+const errorText = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
+
+/** Why no lesson, note or draft may be written to `b` at all; null when they may. */
+function unwritable(b: Booking): string | null {
+  if (b.unreadable) return "the booking file can't be read";
+  if (b.legacy) return "the booking is in the old format";
+  if (b.partProblems.length > 0) return "the booking's people or lessons have a problem in the file";
+  return null;
+}
+
+/** A start today that has already begun is never open: `now` is the clock in settings.md's time zone. */
+function notPast(slots: SlotView[], now: Now): SlotView[] {
+  return slots.map((s) => {
+    if (s.date > now.date || (s.date === now.date && s.start > now.time)) return s;
+    return s.view === "own" ? { ...s, taken: true as const } : { date: s.date, start: s.start, view: "taken" as const };
+  });
+}
+
+const STATUS = (status: string) => status.charAt(0).toUpperCase() + status.slice(1);
+const when = (p: { date: string | null; start: string | null }) => (p.date === null ? "no date yet" : p.start === null ? shortDate(p.date) : `${shortDate(p.date)}, ${p.start}`);
+
+/**
+ * One run for `chat` (`at`: the newest message it answers). Ends in a record: drafted, no-reply, or
+ * skipped with a reason. Throws only for what is worth trying again (the model or the chat could not
+ * be reached): then nothing was written.
+ */
+export async function autoRun(deps: AutoDeps, chat: WatchedChat & { at: string }): Promise<RunRecord> {
+  const record: RunRecord = {
+    id: newRunId(),
+    bookingId: chat.bookingId,
+    chatKey: chat.key,
+    tab: chat.tab,
+    messageAt: chat.at,
+    at: deps.now().toISOString(),
+    outcome: "skipped",
+    reason: null,
+    added: [],
+    set: [],
+    draftHash: null,
+    leftForYou: null,
+    lines: [],
+    kind: "",
+    files: { voice: null, teaching: null, learned: null },
+    undone: null,
+  };
+  const b = await deps.readBooking(chat.bookingId);
+  const refused = unwritable(b);
+  if (refused !== null) return ended(record, "skipped", refused);
+  if (!mayAutoReplace(b)) return ended(record, "skipped", DRAFT_WHY[draftSource(b) as keyof typeof DRAFT_WHY]);
+  // Task 8 replaces this skip: take the earlier run back, then read the booking again and draft from that read.
+  if (draftSource(b) === "auto") return ended(record, "skipped", "auto draft not used yet");
+  return draftFrom(deps, record, chat, b);
+}
+
+function ended(record: RunRecord, outcome: RunRecord["outcome"], reason: string | null): RunRecord {
+  record.outcome = outcome;
+  record.reason = reason;
+  return record;
+}
+
+/** The run from booking read `b` on: everything it writes is checked against that read. */
+async function draftFrom(deps: AutoDeps, record: RunRecord, chat: WatchedChat & { at: string }, b: Booking): Promise<RunRecord> {
+  // The chat must still be the one that was due: the same group, or the same person's number.
+  const target = bookingChats(b).find((t) => t.key === chat.tab && (chat.kind === "group" ? t.kind === "group" && t.jid === chat.jid : t.kind === "person" && t.phone === chat.phone));
+  if (target === undefined) return ended(record, "skipped", "the chat is no longer on this booking");
+
+  const [rules, who, notes, oneDay, files, all, today] = await Promise.all([deps.rules(), deps.who(), deps.notes(), deps.oneDay(), deps.files(), deps.listBookings(), deps.today()]);
+  const chats = await deps.readChats(b, target);
+  const now = utcToWall(deps.now().toISOString(), who.timeZone);
+  const window = autoWindow(today);
+  const free = await deps.freeTimes(all, b, window.from, window.to);
+  const slots = notPast(free.slots, now);
+  record.kind = personKind(b, target, all);
+  for (const f of files) record.files[f.key] = f.state === "ok" || f.state === "too-big" ? draftHash(f.text) : null;
+  // A tagged message is answered in the chat it was tagged in (the lead's when it names none). The tag is never written.
+  const replyTo = b.reply_to !== null && (b.reply_to.chat ?? b.guests[0]?.id) === target.key ? b.reply_to : null;
+  const prompt = buildAutoPrompt({ booking: b, today, chats, target, replyTo, rules, who, instructorNotes: notes, kind: record.kind, files, freeTimes: freeTimesBlock(slots, free.checked), window, oneDay });
+
+  const output = await deps.runModel(prompt);
+  let answer;
+  try {
+    answer = parseAutoAnswer(output);
+  } catch (cause) {
+    return ended(record, "skipped", errorText(cause));
+  }
+  record.leftForYou = answer.leftForYou;
+  if (answer.reply === null) return ended(record, "no-reply", answer.noReplyReason ?? "no reason given");
+  const planned = planApply(answer, b, slots, window, free.checked, rules, now);
+  if ("refused" in planned) return ended(record, "skipped", planned.refused);
+  const { plan } = planned;
+  record.leftForYou = [...plan.leftForYou, ...(answer.leftForYou === null ? [] : [answer.leftForYou])].join("; ") || null;
+
+  /** Takes back what this run already wrote, and ends it skipped. A take back that fails leaves the record open for a later one. */
+  const giveBack = async (reason: string) => {
+    try {
+      await deps.takeBack(record, "cleared");
+    } catch {
+      return ended(record, "skipped", `${reason}; its lessons could not be taken back`);
+    }
+    return ended(record, "skipped", reason);
+  };
+
+  let after = b;
+  if (plan.adds.length + plan.sets.length > 0) {
+    try {
+      after = await deps.applyLessons(b.id, plan, partHash(b));
+    } catch (cause) {
+      return ended(record, "skipped", errorText(cause) === CHANGED_MEANWHILE ? "the booking changed while drafting" : "the lessons could not be saved");
+    }
+    // The write started from this very read, so the lessons it made are the ones not in it, in order.
+    record.added = after.slots
+      .filter((l) => !b.slots.some((x) => x.id === l.id))
+      .map((l) => ({ lessonId: l.id, date: l.date, start: l.start, status: l.status, sport: l.sport, guests: [...l.guests] }));
+    record.set = plan.sets.map((s) => ({ lessonId: s.lesson, before: s.before, after: s.after }));
+    record.lines = [...record.added.map((a) => `Auto added: ${when(a)}, ${STATUS(a.status)}`), ...record.set.map((s) => `Auto changed ${s.lessonId}: ${when(s.after)}, ${STATUS(s.after.status)}`)];
+  }
+
+  const note = noteText(plan, answer.note);
+  if (note !== null) {
+    try {
+      await deps.addNote(b.id, note);
+    } catch {
+      return giveBack("the note could not be saved");
+    }
+  }
+
+  try {
+    // Last, so draft_for matches the lessons as they now are and no stale-draft line shows.
+    const saved = await deps.writeDraft(b.id, answer.reply, { draft: b.draft, draftFor: lessonsFingerprint(after, rules.currency), draftChat: { key: target.key, jid: target.jid, phone: target.phone } });
+    record.draftHash = saved.draft === null ? null : draftHash(saved.draft);
+  } catch (cause) {
+    const why = errorText(cause);
+    return giveBack(why === DRAFT_CHANGED ? "you saved a draft meanwhile" : why === DRAFT_CHAT_WENT ? "the chat is no longer on this booking" : "the draft could not be saved");
+  }
+  return ended(record, "drafted", null);
+}
+
+/** The card's line once today's runs reach MAX_AUTO_RUNS_PER_DAY. */
+export const AUTO_PAUSED = `Paused for today: ${MAX_AUTO_RUNS_PER_DAY} auto drafts written.`;
+/** `bb lessons auto run` while another run is going. */
+export const AUTO_BUSY = "An auto draft is being written. Try again in a minute.";

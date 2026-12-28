@@ -1,19 +1,24 @@
 // The auto drafts watcher wired into the server: `bb lessons auto due` and the minute tick, with a
-// fake host entry on each Mac that answers `newest`, and a fake `claude` that must never run.
+// fake host entry on each Mac that answers `newest` and `readChat`, and fake `claude` commands.
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, relative } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import plugin from "../server";
 import { TICK_MS } from "../src/auto/watch";
-import { WHATSAPP_OFF, type NewestRead } from "../src/chat";
+import { WHATSAPP_OFF, type ChatRead, type NewestRead } from "../src/chat";
+import { addDays } from "../src/tz";
+import { shortDate, todayIn } from "../src/format";
+import { fakeClaude } from "./helpers/fake-claude";
 import { testSettings } from "./helpers/rules";
 
 const AIR = "host_air1";
 const PRO = "host_pro1";
 const CARA = "9995550101";
 let root: string;
+/** Where fake claude scripts go: outside the lessons folder. */
+let bins: string;
 let data: string;
 let fake: ReturnType<typeof createFakePluginHost>;
 /** Per Mac: the newest message per asked key (phone digits or group id), an error, or a partial answer. Missing: not connected. */
@@ -26,16 +31,21 @@ const real = (id: string, whatsapp: string) =>
     `---\nformat: 2\nclient: "Cara"\nwhatsapp: "${whatsapp}"\nsport: "ski"\nguests: [{"id":"g1","name":"Cara","whatsapp":"${whatsapp}","level":null}]\nslots: [{"id":"l1","date":null,"start":null,"status":"requested","sport":"ski","guests":["g1"]}]\ndraft: null\nemail: null\nsample: false\ncreated: "2026-12-18T08:00:00Z"\nupdated: "2026-12-18T08:00:00Z"\n---\n\n## Notes\n`,
   );
 
-async function start(o: { on?: boolean; readMacs?: string } = {}): Promise<void> {
+async function start(o: { on?: boolean; readMacs?: string; claude?: string } = {}): Promise<void> {
   writeFileSync(join(root, "settings.md"), testSettings(`time_zone: Asia/Dubai\n${o.on ? "auto_drafts:\n  on: true\n" : ""}`));
   fake = createFakePluginHost({
     pluginId: "lessons",
     dataDir: data,
-    settings: { lessonsPath: root, readMacs: o.readMacs ?? `${AIR}=MacBook Air,${PRO}=MacBook Pro`, claudePath: join(root, "claude"), draftModel: "sonnet" },
-    experimental_callHostRpc: async (call: { method: string; hostId: string; input: { phones: string[]; groups: string[] } }) => {
+    settings: { lessonsPath: root, readMacs: o.readMacs ?? `${AIR}=MacBook Air,${PRO}=MacBook Pro`, claudePath: o.claude ?? join(root, "claude"), draftModel: "sonnet" },
+    experimental_callHostRpc: async (call: { method: string; hostId: string; input: { phones: string[]; groups: string[]; phone?: string } }) => {
       const m = macs[call.hostId];
       if (m === undefined) throw new Error("not connected");
       if (m.error !== undefined) throw m.error;
+      if (call.method === "readChat") {
+        const at = m.chats?.[call.input.phone!]?.at ?? ago(5);
+        const jid = `${call.input.phone}@s.whatsapp.net`;
+        return { chats: [{ jid, name: "Cara" }], messages: [{ id: 1, fromMe: false, at, kind: "text", text: "Hi! Any time next week?" }], total: 1, newestAt: at, newestJid: jid, readAt: new Date().toISOString() } satisfies ChatRead;
+      }
       if (call.method !== "newest") throw new Error(`no fake for ${call.method}`);
       const keys = [...call.input.phones, ...call.input.groups];
       return { chats: keys.map((key) => ({ key, at: m.chats?.[key]?.at ?? null, fromMe: m.chats?.[key]?.fromMe ?? null })), readAt: new Date().toISOString(), partial: m.partial ?? false } satisfies NewestRead;
@@ -47,6 +57,7 @@ async function start(o: { on?: boolean; readMacs?: string } = {}): Promise<void>
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "lessons-auto-"));
   data = mkdtempSync(join(tmpdir(), "lessons-auto-data-"));
+  bins = mkdtempSync(join(tmpdir(), "lessons-auto-bin-"));
   mkdirSync(join(root, "bookings"));
   real("cara-2026-12", `+${CARA}`);
   // A fake claude: if it ever runs, it leaves an args file.
@@ -156,16 +167,19 @@ describe("the tick", () => {
     expect(logs()).not.toContain("would draft");
   });
 
-  test("a tick never calls claude and never calls send or create", async () => {
+  test("an answer that can't be read is marked skipped; the booking stays as it was", async () => {
+    // The default fake claude answers like Redraft (<draft>Hi</draft>), not with JSON.
     await start({ on: true });
+    const before = readFileSync(join(root, "bookings", "cara-2026-12.md"), "utf8");
     macs[AIR] = { chats: { [CARA]: { at: ago(5), fromMe: false } } };
     tick();
-    await until(() => logs().includes("Auto drafts: would draft cara-2026-12 g1"));
-    tick();
-    await until(() => logs().split("would draft").length === 3);
-    expect(existsSync(join(root, "args"))).toBe(false);
-    expect(hostCalls().filter((c) => c.method !== "newest")).toEqual([]);
+    await until(() => existsSync(handledFile()));
+    expect(JSON.parse(readFileSync(handledFile(), "utf8"))[`p:${CARA}`]).toMatchObject({ outcome: "skipped", reason: "The AI's answer could not be read." });
+    expect(existsSync(join(root, "args"))).toBe(true);
+    expect(readFileSync(join(root, "bookings", "cara-2026-12.md"), "utf8")).toBe(before);
+    expect(hostCalls().filter((c) => c.method !== "newest" && c.method !== "readChat")).toEqual([]);
     // The log names the booking and the tab, never the number.
+    expect(logs()).toContain("Auto drafts: cara-2026-12 g1 skipped (0 added, 0 changed).");
     expect(logs()).not.toContain(CARA);
   });
 
@@ -181,5 +195,168 @@ describe("the tick", () => {
     expect(logs()).not.toContain("would draft");
     // Marked old: never due afterwards.
     expect((await cli("auto", "due")).stdout).toBe("cara-2026-12 g1 already handled");
+  });
+});
+
+/** The fake model's answer: offers `date` at 10:00 for everyone. */
+const offer = (date: string) =>
+  JSON.stringify({ reply: "Hi Cara! How about 10:00 that day?", no_reply_reason: null, lessons: [{ action: "add", date, start: "10:00", sport: "ski", status: "offered" }], note: null, left_for_you: null });
+const bookingFile = () => readFileSync(join(root, "bookings", "cara-2026-12.md"), "utf8");
+const handled = () => JSON.parse(readFileSync(handledFile(), "utf8")) as Record<string, { at: string; outcome: string; runId: string | null; reason: string | null }>;
+const runsFolder = () => join(data, "plugins", "lessons", "data", "auto", "runs");
+const SENDS_OR_CREATES = (method: string) => !["newest", "readChat"].includes(method);
+
+describe("one auto run", () => {
+  test("auto run cara-2026-12 adds the offered lesson a week from today at 10:00 and saves the draft with draft_by auto", async () => {
+    const week = addDays(todayIn("Asia/Dubai"), 7);
+    const claude = fakeClaude(bins, [offer(week)]);
+    // auto_drafts is off: a manual run still runs.
+    await start({ claude });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const out = await cli("auto", "run", "cara-2026-12");
+    expect(out).toMatchObject({ exitCode: 0, stdout: `drafted\nAuto added: ${shortDate(week)}, 10:00, Offered` });
+    const shown = JSON.parse((await cli("show", "cara-2026-12", "--json")).stdout!);
+    expect(shown.slots[1]).toMatchObject({ id: "l2", date: week, start: "10:00", status: "offered", guests: ["g1"] });
+    expect(shown.draft).toBe("Hi Cara! How about 10:00 that day?");
+    expect(shown.draft_by.by).toBe("auto");
+    expect(shown.draftWarning).toBeNull();
+    expect(shown.notes).toContain(`Auto: added ${shortDate(week)} 10:00 (Offered).`);
+    // The prompt went in on stdin, with the chat.
+    expect(readFileSync(join(dirname(claude), "stdin-0"), "utf8")).toContain("Any time next week?");
+    // Marked handled, with the run's record beside it.
+    const mark = handled()[`p:${CARA}`];
+    expect(mark).toMatchObject({ outcome: "drafted", reason: null });
+    expect(readdirSync(runsFolder())).toEqual([`${mark.runId}.json`]);
+    expect(JSON.parse(readFileSync(join(runsFolder(), `${mark.runId}.json`), "utf8"))).toMatchObject({ outcome: "drafted", bookingId: "cara-2026-12", tab: "g1" });
+    // A second run waits for the auto draft to be used (Task 8 replaces it).
+    expect((await cli("auto", "run", "cara-2026-12")).stdout).toBe("skipped: auto draft not used yet");
+    expect(hostCalls().filter((c) => SENDS_OR_CREATES(c.method))).toEqual([]);
+  });
+
+  test("a tick drafts the due chat and marks it handled", async () => {
+    const claude = fakeClaude(bins, [offer(addDays(todayIn("Asia/Dubai"), 7))]);
+    await start({ on: true, claude });
+    const at = ago(5);
+    macs[AIR] = { chats: { [CARA]: { at, fromMe: false } } };
+    tick();
+    await until(() => existsSync(handledFile()) && handled()[`p:${CARA}`]?.outcome === "drafted");
+    expect(handled()[`p:${CARA}`].at).toBe(at);
+    expect(bookingFile()).toContain("Hi Cara! How about 10:00 that day?");
+    expect(logs()).toContain("Auto drafts: cara-2026-12 g1 drafted (1 added, 0 changed).");
+    // Handled: the next tick runs nothing.
+    tick();
+    await until(() => hostCalls().filter((c) => c.method === "newest").length === 4);
+    await sleep(200);
+    expect(existsSync(join(dirname(claude), "stdin-1"))).toBe(false);
+    expect((await cli("auto", "due")).stdout).toBe("cara-2026-12 g1 already handled");
+    // Client text and numbers never reach the log.
+    expect(logs()).not.toContain(CARA);
+    expect(logs()).not.toContain("Hi Cara");
+  });
+
+  test("a draft by you is never touched", async () => {
+    writeFileSync(join(root, "bookings", "cara-2026-12.md"), bookingFile().replace("draft: null", 'draft: "My own words"'));
+    const claude = fakeClaude(bins, [offer(addDays(todayIn("Asia/Dubai"), 7))]);
+    await start({ on: true, claude });
+    macs[AIR] = { chats: { [CARA]: { at: ago(5), fromMe: false } } };
+    const before = bookingFile();
+    tick();
+    await until(() => hostCalls().length === 2);
+    await sleep(200);
+    expect((await cli("auto", "run", "cara-2026-12")).stdout).toBe("skipped: draft is yours");
+    expect(bookingFile()).toBe(before);
+    expect(existsSync(join(dirname(claude), "stdin-0"))).toBe(false);
+  });
+
+  test("a model error is retried, the third marks failed", async () => {
+    const claude = fakeClaude(bins, []);
+    await start({ on: true, claude });
+    const before = bookingFile();
+    macs[AIR] = { chats: { [CARA]: { at: ago(5), fromMe: false } } };
+    for (const n of [1, 2]) {
+      tick();
+      await until(() => logs().includes(`could not be drafted (try ${n} of 3)`));
+      expect(existsSync(handledFile())).toBe(false);
+    }
+    tick();
+    await until(() => existsSync(handledFile()));
+    expect(handled()[`p:${CARA}`]).toMatchObject({ outcome: "failed", runId: null, reason: "The AI stopped with an error." });
+    expect(logs()).toContain("Auto drafts: cara-2026-12 g1 could not be drafted 3 times; left for you.");
+    expect(existsSync(join(dirname(claude), "stdin-2"))).toBe(true);
+    expect(bookingFile()).toBe(before);
+  });
+
+  test("today's runs used up: no run, the paused line", async () => {
+    const claude = fakeClaude(bins, [offer(addDays(todayIn("Asia/Dubai"), 7))]);
+    await start({ on: true, claude });
+    mkdirSync(runsFolder(), { recursive: true });
+    for (let i = 0; i < 60; i += 1) {
+      const id = `r${"a".repeat(18)}${"abcdefghijklmnopqrstuvwxyz234567"[Math.floor(i / 32)]}${"abcdefghijklmnopqrstuvwxyz234567"[i % 32]}`;
+      writeFileSync(join(runsFolder(), `${id}.json`), JSON.stringify({ id, bookingId: "someone-2026-12", at: new Date().toISOString(), outcome: "drafted" }));
+    }
+    macs[AIR] = { chats: { [CARA]: { at: ago(5), fromMe: false } } };
+    tick();
+    await until(() => logs().includes("paused for today"));
+    await sleep(200);
+    expect(existsSync(join(dirname(claude), "stdin-0"))).toBe(false);
+    expect((await cli("auto", "due")).stdout).toBe("Paused for today: 60 auto drafts written.\ncara-2026-12 g1 due");
+  });
+
+  test("no host send or create call anywhere", async () => {
+    const claude = fakeClaude(bins, [offer(addDays(todayIn("Asia/Dubai"), 7)), offer(addDays(todayIn("Asia/Dubai"), 8))]);
+    await start({ on: true, claude });
+    macs[AIR] = { chats: { [CARA]: { at: ago(5), fromMe: false } } };
+    macs[PRO] = { chats: { [CARA]: { at: ago(6), fromMe: false } } };
+    tick();
+    await until(() => existsSync(handledFile()) && handled()[`p:${CARA}`]?.outcome === "drafted");
+    await cli("auto", "run", "cara-2026-12");
+    expect(hostCalls().length).toBeGreaterThan(0);
+    expect(hostCalls().filter((c) => SENDS_OR_CREATES(c.method))).toEqual([]);
+  });
+
+  /** A claude that edits the booking file while it "thinks" (sed `edit`), then answers `out`. */
+  const meddling = (edit: string, out: string) => {
+    const bin = join(bins, "meddling-claude");
+    writeFileSync(join(bins, "meddling-out"), out);
+    writeFileSync(bin, `#!/bin/sh\ncat > /dev/null\nf='${join(root, "bookings", "cara-2026-12.md")}'\nsed -e '${edit}' "$f" > "$f.new" && mv "$f.new" "$f"\ncat '${join(bins, "meddling-out")}'\n`);
+    chmodSync(bin, 0o755);
+    return bin;
+  };
+
+  test("you save a draft while it runs: its lesson is taken back, your draft kept", async () => {
+    const week = addDays(todayIn("Asia/Dubai"), 7);
+    await start({ claude: meddling('s/^draft: null$/draft: "My own words"/', offer(week)) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    expect((await cli("auto", "run", "cara-2026-12")).stdout).toBe("skipped: you saved a draft meanwhile");
+    const shown = JSON.parse((await cli("show", "cara-2026-12", "--json")).stdout!);
+    expect(shown.draft).toBe("My own words");
+    expect(shown.slots.map((l: { id: string }) => l.id)).toEqual(["l1"]);
+    expect(shown.notes).toContain(`Auto: added ${shortDate(week)} 10:00 (Offered).`);
+    expect(shown.notes).toContain(`Auto: took back ${shortDate(week)} 10:00, draft not used`);
+    const mark = handled()[`p:${CARA}`];
+    expect(mark).toMatchObject({ outcome: "skipped", reason: "you saved a draft meanwhile" });
+    expect(JSON.parse(readFileSync(join(runsFolder(), `${mark.runId}.json`), "utf8"))).toMatchObject({ outcome: "skipped", undone: "cleared", added: [{ lessonId: "l2", date: week }] });
+  });
+
+  test("the lessons change while it runs: nothing written", async () => {
+    const week = addDays(todayIn("Asia/Dubai"), 7);
+    await start({ claude: meddling('s/"date":null,"start":null/"date":"2027-02-20","start":null/', offer(week)) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const before = bookingFile().replace('"date":null,"start":null', '"date":"2027-02-20","start":null');
+    expect((await cli("auto", "run", "cara-2026-12")).stdout).toBe("skipped: the booking changed while drafting");
+    expect(bookingFile()).toBe(before);
+  });
+
+  test("auto run while another run is going says so", async () => {
+    // A model that waits a while, so the first run is still going.
+    const slow = join(bins, "slow-claude");
+    writeFileSync(slow, `#!/bin/sh\ncat > /dev/null\nsleep 1\nexit 1\n`);
+    chmodSync(slow, 0o755);
+    await start({ claude: slow });
+    macs[AIR] = { chats: { [CARA]: { at: ago(5), fromMe: false } } };
+    const first = cli("auto", "run", "cara-2026-12");
+    await sleep(100);
+    expect(await cli("auto", "run", "cara-2026-12")).toMatchObject({ exitCode: 1, stderr: "An auto draft is being written. Try again in a minute." });
+    expect(await first).toMatchObject({ exitCode: 1, stderr: "The AI stopped with an error." });
   });
 });

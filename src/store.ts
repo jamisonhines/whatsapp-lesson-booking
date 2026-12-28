@@ -300,6 +300,9 @@ function draftChatStaysPut(current: Booking, next: Booking, fields: Record<strin
   }
 }
 
+/** writeDraftIfUnchanged's refusal when the draft changed since the run read it. */
+export const DRAFT_CHANGED = "The draft was changed while Redraft was writing, so the new one was not saved. Press Redraft again if you want a fresh one.";
+
 /** The chat a Redraft writes for, as it was when the run started: a tab, or the lead when there is no tab to open. */
 export type DraftTarget = { key: string; jid: string | null; phone: string | null };
 
@@ -329,7 +332,7 @@ export async function writeDraftIfUnchanged(
   const still = want.jid === null && want.phone === null ? current.guests[0]?.id === want.key : tab !== undefined && tab.jid === want.jid && tab.phone === want.phone;
   if (!still) throw new Error(DRAFT_CHAT_WENT);
   if (current.draft !== expected.draft) {
-    throw new Error("The draft was changed while Redraft was writing, so the new one was not saved. Press Redraft again if you want a fresh one.");
+    throw new Error(DRAFT_CHANGED);
   }
   let next = patchBookingText(source, { ...valid, draft_for: expected.draftFor, draft_chat: want.key, updated: isoNow(now) });
   const saved = parseBooking(id, next, rules).draft;

@@ -1,0 +1,57 @@
+// Taking back an auto run's lesson changes when its draft is not used. Only what is still exactly
+// as the run left it goes: a lesson the instructor touched in any way (moved, booked, priced, a
+// meeting point, handed to someone, other people) is kept. Pure.
+import type { Booking, Lesson } from "../booking";
+import { shortDate } from "../format";
+import type { LessonPoint } from "./answer";
+import type { RunRecord } from "./state";
+
+export type UndoPlan = { remove: string[]; revert: { lessonId: string; to: LessonPoint }[]; kept: string[] };
+
+const samePeople = (a: string[], b: string[]) => a.length === b.length && [...a].sort().join(" ") === [...b].sort().join(" ");
+const holds = (l: Lesson, p: LessonPoint) => l.date === p.date && l.start === p.start && l.status === p.status;
+
+/** What of run `r` can be taken back on booking `b` as it is now; `kept` names the lessons left as they are. */
+export function undoPlan(b: Booking, r: RunRecord): UndoPlan {
+  const plan: UndoPlan = { remove: [], revert: [], kept: [] };
+  for (const a of r.added) {
+    const l = b.slots.find((s) => s.id === a.lessonId);
+    if (l === undefined) continue;
+    const untouched =
+      (l.status === "requested" || l.status === "offered") &&
+      holds(l, a) &&
+      l.sport === a.sport &&
+      samePeople(l.guests, a.guests) &&
+      l.price === undefined &&
+      l.base === undefined &&
+      l.extra === undefined &&
+      l.handoff === undefined &&
+      l.meeting_point === undefined;
+    (untouched ? plan.remove : plan.kept).push(l.id);
+  }
+  for (const s of r.set) {
+    const l = b.slots.find((x) => x.id === s.lessonId);
+    if (l === undefined) continue;
+    if (holds(l, s.after)) plan.revert.push({ lessonId: l.id, to: s.before });
+    else plan.kept.push(l.id);
+  }
+  return plan;
+}
+
+const when = (p: { date: string | null; start: string | null }) => (p.date === null ? "no date" : p.start === null ? shortDate(p.date) : `${shortDate(p.date)} ${p.start}`);
+const word = (status: string) => status.charAt(0).toUpperCase() + status.slice(1);
+
+/**
+ * The dated note for a take back, like "Auto: took back Jan 14 10:00, draft not used" or "Auto: took
+ * back l2 at Jan 15 12:00 (now no date, Requested), draft not used"; null when nothing was taken back.
+ */
+export function undoNote(r: RunRecord, plan: UndoPlan): string | null {
+  const parts = [
+    ...r.added.filter((a) => plan.remove.includes(a.lessonId)).map((a) => (a.date === null ? "a lesson with no date" : when(a))),
+    ...plan.revert.map((v) => {
+      const after = r.set.find((s) => s.lessonId === v.lessonId)?.after;
+      return `${v.lessonId}${after === undefined ? "" : ` at ${when(after)}`} (now ${when(v.to)}, ${word(v.to.status)})`;
+    }),
+  ];
+  return parts.length === 0 ? null : `Auto: took back ${parts.join(", ")}, draft not used`;
+}
