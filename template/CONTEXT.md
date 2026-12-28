@@ -81,7 +81,7 @@ Every booking goes through these steps. **What's next** is the first step not do
 
 ## Auto drafts
 
-Off unless `auto_drafts` in `settings.md` says `on: true`. Then the plugin drafts a reply when a client writes, and may add or move Requested and Offered lessons to match; it never sends. Each saved draft carries `draft_by`. Only the plugin replaces an auto draft, and only while nobody has edited it; a draft from anyone else is left alone. `bb lessons auto` and `bb lessons study` are the instructor's commands, not an agent's.
+Off unless `auto_drafts` in `settings.md` says `on: true`. Then the plugin drafts a reply when a client writes, and may add or move Requested and Offered lessons to match (never one with a calendar invite); it never sends. Each saved draft carries `draft_by`. Only the plugin replaces an auto draft, and only while nobody has edited it; a draft from anyone else is left alone. `bb lessons auto` and `bb lessons study` are the instructor's commands, not an agent's.
 
 ## Calendar
 
