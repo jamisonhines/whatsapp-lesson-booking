@@ -24,7 +24,7 @@ import { BookingDetail, NO_CALENDAR } from "./ui/BookingDetail";
 import { BackArrow, SnowflakeIcon } from "./ui/icons";
 import { CSS } from "./ui/style";
 import { THEME } from "./ui/theme";
-import { boardPath, parseRoute, routePath, type View } from "./src/route";
+import { boardPath, instructorFocus, instructorPath, parseRoute, routePath, type View } from "./src/route";
 import { Overview } from "./ui/Overview";
 import { readLastPage, reopenTarget, saveLastPage } from "./ui/lastPage";
 
@@ -114,6 +114,7 @@ export function LessonsPage({ subPath }: { subPath: string }) {
       onDay={(d) => go(boardPath("timeline", d))}
       onOpen={openFromBoard}
       onBack={() => go("")}
+      focus={instructorFocus(subPath)}
     />
   );
   const right =
@@ -170,7 +171,7 @@ export function LessonsPage({ subPath }: { subPath: string }) {
         ) : (
           <div className="body">
             <aside className="side">
-              <BookingList rows={rows} today={today} selected={selected} onSelect={(id) => go(routePath(id, "chat"))} onOverview={() => go("overview")} rpc={rpc} report={report} refetch={refetch} instructors={instructors} currency={rules?.currency ?? null} />
+              <BookingList rows={rows} today={today} selected={selected} onSelect={(id) => go(routePath(id, "chat"))} onOverview={() => go("overview")} onInstructor={(id) => go(instructorPath(id))} selectedInstructor={instructorFocus(subPath)} rpc={rpc} report={report} refetch={refetch} instructors={instructors} currency={rules?.currency ?? null} />
             </aside>
             {/* key: each booking, and the Overview, starts at its own top. */}
             <main className="main" key={selected ?? "overview"}>

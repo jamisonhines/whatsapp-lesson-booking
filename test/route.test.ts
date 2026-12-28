@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { boardPath, parseRoute, routePath, type View } from "../src/route";
+import { boardPath, instructorFocus, instructorPath, parseRoute, routePath, type View } from "../src/route";
 
 const VIEWS: View[] = ["chat", "lessons", "people", "notes", "dispatch"];
 const booking = { board: "list", day: null, from: null, money: false };
@@ -49,5 +49,17 @@ describe("routes", () => {
     expect(parseRoute("overview/x-2027-01/notes")).toEqual({ id: "x-2027-01", view: "notes", ...booking, from: "overview" });
     expect(routePath("tomas-2026-12", "lessons", "timeline/2027-01-22")).toBe("timeline/2027-01-22/tomas-2026-12/lessons");
     for (const view of VIEWS) expect(parseRoute(routePath("a-2027-01", view, "timeline/2027-01-22"))).toMatchObject({ id: "a-2027-01", view, from: "timeline/2027-01-22" });
+  });
+});
+
+describe("an instructor on the Commission tab", () => {
+  test('"commission/<instructor id>" is the Commission tab with that instructor\'s card picked out', () => {
+    expect(parseRoute("commission/nika")).toEqual({ ...board, board: "commission" });
+    expect(instructorFocus("commission/nika")).toBe("nika");
+    expect(instructorFocus("commission/n%C3%A9na")).toBe("néna");
+    expect(instructorPath("nika")).toBe("commission/nika");
+  });
+  test("anything else has no instructor picked out", () => {
+    for (const p of ["", "commission", "calendar/nika", "nika", "commission/x-2027-01/people", "commission/x-2027-01"]) expect(instructorFocus(p), p).toBeNull();
   });
 });

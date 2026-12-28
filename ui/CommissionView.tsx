@@ -1,7 +1,7 @@
 // The Overview's Commission tab: what is owed to you and what you owe, a card
 // per instructor (open ones, then those with no lessons), the settled ones folded away, and the
 // percents. The math is src/commission.ts. Styled by ui/style.ts (.comm).
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Rpc } from "../app";
 import type { Booking } from "../server";
 import { PERCENT_ERROR, isPercent } from "../src/booking";
@@ -156,6 +156,7 @@ function Card({
   onSkipped,
   onOpen,
   currency,
+  focus = false,
 }: {
   row: Ledger;
   usual: number;
@@ -168,7 +169,13 @@ function Card({
   onOpen: (bookingId: string) => void;
   /** settings.md's currency. */
   currency: string;
+  /** Opened from the list's Instructors section: marked and scrolled into view. */
+  focus?: boolean;
 }) {
+  const at = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (focus) at.current?.scrollIntoView?.({ block: "start" });
+  }, [focus]);
   const { instructor, balance, open } = row;
   const shown = (items: CutItem[]) => (open ? items.filter((i) => i.settled === null) : items);
   const sent = shown(row.sent);
@@ -184,7 +191,7 @@ function Card({
     });
   const button = sent.length > 0 && received.length > 0 ? "Mark settled" : sent.length > 0 ? `Mark ${cutMoney(balance, currency)} received` : `Mark ${cutMoney(balance, currency)} paid`;
   return (
-    <section className="card" aria-label={instructor.name}>
+    <section ref={at} className="card" aria-label={instructor.name} aria-current={focus ? true : undefined}>
       <div className="ihead">
         <b>{instructor.name}</b>
         {instructor.sample ? <span className="chip q">Sample</span> : null}
@@ -239,6 +246,7 @@ export function CommissionView({
   report,
   refetch,
   onOpen,
+  focus = null,
 }: {
   rows: Booking[];
   /** settings.md's currency. */
@@ -248,6 +256,8 @@ export function CommissionView({
   report: (cause: unknown) => void;
   refetch: () => void;
   onOpen: (bookingId: string) => void;
+  /** The instructor opened from the list's Instructors section, or null. */
+  focus?: string | null;
 }) {
   const { save, pending } = useSave(report, refetch);
   const [newName, setNewName] = useState<string | null>(null);
@@ -259,7 +269,7 @@ export function CommissionView({
   const open = all.filter((r) => r.open);
   const idle = all.filter((r) => r.sent.length + r.received.length === 0);
   const settled = all.filter((r) => !r.open && !idle.includes(r));
-  const card = (r: Ledger) => <Card key={r.instructor.id} row={r} usual={book.default_percent} rpc={rpc} save={save} pending={pending} skipped={skipped?.id === r.instructor.id ? skipped.count : 0} onSkipped={(count) => setSkipped({ id: r.instructor.id, count })} onOpen={onOpen} currency={currency} />;
+  const card = (r: Ledger) => <Card key={r.instructor.id} row={r} usual={book.default_percent} rpc={rpc} save={save} pending={pending} skipped={skipped?.id === r.instructor.id ? skipped.count : 0} onSkipped={(count) => setSkipped({ id: r.instructor.id, count })} onOpen={onOpen} currency={currency} focus={focus === r.instructor.id} />;
   const add = async () => {
     const name = (newName ?? "").trim();
     const percent = newRate.trim() === "" ? Number.NaN : Number(newRate);

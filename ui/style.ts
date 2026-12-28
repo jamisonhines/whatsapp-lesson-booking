@@ -263,6 +263,10 @@ export const CSS = `
 .lessons .bal{flex:none;font-size:13px;font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums}
 .lessons .bal.owed{color:var(--go-ink)}
 .lessons .bal.owe{color:var(--warm-ink)}
+.lessons .st.owed{color:var(--go-ink)}
+.lessons .st.owe{color:var(--warm-ink)}
+.lessons .pr.addi .pn{color:var(--quiet);font-weight:500}
+.lessons .comm .card[aria-current=true]{outline:2px solid var(--go);outline-offset:-1px;scroll-margin-top:12px}
 
 .lessons .kpi.owe,.lessons .kpi.owe b{color:var(--warm-ink)}
 

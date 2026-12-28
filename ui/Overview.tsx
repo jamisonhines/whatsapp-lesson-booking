@@ -120,6 +120,7 @@ export function Overview({
   onDay,
   onOpen,
   onBack,
+  focus = null,
 }: {
   rows: Booking[] | null;
   /** settings.md's rules (bookings_list): the slots are its starts and lesson length. */
@@ -142,6 +143,8 @@ export function Overview({
   onDay: (date: string) => void;
   onOpen: (bookingId: string, view: View) => void;
   onBack: () => void;
+  /** The instructor whose card the Commission tab picks out ("commission/<id>"). */
+  focus?: string | null;
 }) {
   const tab: Tab = board === "list" ? "timeline" : board;
   // settings.md's rules come with the rows: no counts, prices or view without them.
@@ -179,7 +182,7 @@ export function Overview({
         {!ready ? (
           <div className="empty">Loading...</div>
         ) : tab === "commission" ? (
-          <CommissionView rows={rows} currency={rules.currency} book={book} rpc={rpc} report={report} refetch={refetch} onOpen={(id) => onOpen(id, "lessons")} />
+          <CommissionView rows={rows} currency={rules.currency} book={book} rpc={rpc} report={report} refetch={refetch} onOpen={(id) => onOpen(id, "lessons")} focus={focus} />
         ) : (
           <BoardView tab={tab} day={day} rows={rows} rules={rules} today={today} daysOff={daysOff} calendarBusy={calendarBusy} availability={availability} onDay={onDay} onOpen={(id) => onOpen(id, "chat")} />
         )}

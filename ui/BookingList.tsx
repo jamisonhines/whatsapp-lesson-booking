@@ -11,6 +11,7 @@ import { initials } from "../src/format";
 import { money } from "../src/view";
 import { I } from "./icons";
 import { usePhoto } from "./usePhoto";
+import { InstructorList } from "./InstructorList";
 
 const SPORT_LABEL: Record<Sport, string> = { ski: "Ski", snowboard: "Snowboard" };
 
@@ -34,6 +35,8 @@ export function BookingList({
   selected,
   onSelect,
   onOverview,
+  onInstructor,
+  selectedInstructor = null,
   rpc,
   report,
   refetch,
@@ -46,6 +49,10 @@ export function BookingList({
   selected: string | null;
   onSelect: (id: string) => void;
   onOverview: () => void;
+  /** Opens an instructor's card on the Commission tab (the Instructors section under the bookings). */
+  onInstructor?: (id: string) => void;
+  /** The instructor whose card is open, or null. */
+  selectedInstructor?: string | null;
   rpc: Rpc;
   report: (cause: unknown) => void;
   refetch: () => Promise<void> | void;
@@ -247,6 +254,9 @@ export function BookingList({
           </section>
         );
       })}
+      {ready && onInstructor !== undefined && instructors !== undefined ? (
+        <InstructorList rows={all} book={instructors} q={q} currency={currency} selected={selectedInstructor} onOpen={onInstructor} rpc={rpc} report={report} refetch={refetch} />
+      ) : null}
       {!ready ? <p className="none">Loading...</p> : null}
       {ready && all.length === 0 ? <p className="none">No bookings yet. Tap + to add one.</p> : null}
       {ready && all.length > 0 && shown.length === 0 ? <p className="none">No bookings match.</p> : null}

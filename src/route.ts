@@ -59,3 +59,16 @@ export function boardPath(board: Board, day: string | null = null): string {
   if (board === "list") return "";
   return board === "timeline" && day !== null ? `timeline/${day}` : board;
 }
+
+/** "commission/<instructor id>": the Commission tab with that instructor's card picked out (the list's Instructors section opens it). */
+export function instructorPath(id: string): string {
+  return `commission/${encodeURIComponent(id)}`;
+}
+
+/** The instructor a "commission/<id>" path picks out, or null (any other path, or a booking opened from the Commission tab). */
+export function instructorFocus(subPath: string): string | null {
+  const parts = subPath.split("/").filter((p) => p !== "");
+  if (parts[0] !== "commission" || parts.length !== 2) return null;
+  const id = decodeURIComponent(parts[1]);
+  return BOOKING_ID.test(id) ? null : id;
+}
