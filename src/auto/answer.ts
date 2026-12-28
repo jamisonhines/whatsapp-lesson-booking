@@ -172,9 +172,8 @@ export function planApply(
     if (!Array.isArray(people) || (c.people != null && people.length === 0)) refuse(stranger);
     const guests = [...new Set((people as unknown[]).map((p) => b.guests.find((g) => g.id === p)?.id ?? refuse(stranger)))];
     if (guests.length > rules.maxPeople) refuse(`${rules.maxPeople} people is the most per lesson.`);
-    const same = (l: Lesson) =>
-      l.status !== "cancelled" && l.date === date && l.start === start && l.sport === sport && l.guests.length === guests.length && guests.every((g) => l.guests.includes(g));
-    if (b.slots.some(same)) refuse("That lesson is already on the booking.");
+    // Lessons with no date yet are never duplicates: clients ask for several before the days are settled.
+    if (date !== null && b.slots.some((l) => l.status !== "cancelled" && l.date === date && l.start === start)) refuse("That lesson is already on the booking.");
     checkTime(date, start, status, null);
     plan.adds.push({ date, start, sport, guests, status });
     if (b.slots.length + plan.adds.length > MAX_LESSONS) refuse(`${MAX_LESSONS} lessons is the most per booking.`);

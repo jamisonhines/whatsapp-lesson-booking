@@ -97,8 +97,10 @@ describe("planApply: what is added and set", () => {
     expect(plan([add({ date: "2027-01-12" })]).adds).toHaveLength(1);
   });
   test("requested with no date or time is fine", () => {
-    const three = [1, 2, 3].map(() => add({ date: null, start: null, status: "requested", sport: "snowboard" }));
-    expect(plan(three, { checked: false }).adds).toHaveLength(3);
+    // l2 is already an identical undated lesson: undated ones are never duplicates.
+    const three = [1, 2, 3].map(() => add({ date: null, start: null, status: "requested" }));
+    const undated = { date: null, start: null, sport: "ski", guests: ["g1"], status: "requested" };
+    expect(plan(three, { checked: false }).adds).toEqual([undated, undated, undated]);
   });
   test("people missing means everyone", () => {
     expect(plan([add({ people: undefined })]).adds[0].guests).toEqual(["g1", "g2"]);
@@ -167,7 +169,9 @@ describe("planApply: the whole run is refused", () => {
     expect(refused([add({ date: "2027-01-13" })])).toBe("Jan 13 10:00 is taken.");
   });
   test("add on this booking's own lesson refuses", () => {
-    expect(refused([add({ date: "2027-01-07", people: ["g2"] })])).toBe("Jan 7 10:00 already has a lesson on this booking.");
+    // A lesson at an odd start, written by hand, covers the 10:00 start too.
+    const odd = pb("anna-smith-2027-01", file("Anna Smith", [lesson("l1", "2027-01-07", "11:00", "offered")]));
+    expect(refused([add({ date: "2027-01-07" })], { self: odd })).toBe("Jan 7 10:00 already has a lesson on this booking.");
   });
   test("a set onto a taken or own slot refuses", () => {
     expect(refused([set("l4", { date: "2027-01-11" })])).toBe("Jan 11 10:00 is taken.");
@@ -230,9 +234,13 @@ describe("planApply: the whole run is refused", () => {
     expect(refused([set("l9", { status: "offered" })])).toBe("There is no such lesson on this booking.");
     expect(refused(["add"])).toBe("A lesson change could not be read.");
   });
-  test("duplicate refuses", () => {
-    expect(refused([add({ date: null, start: null, status: "requested" })])).toBe("That lesson is already on the booking.");
-    expect(refused([add({ date: "2027-01-07", people: ["g1"] })])).toBe("That lesson is already on the booking.");
+  test("duplicate refuses: a date and start this booking already has", () => {
+    const words = "That lesson is already on the booking.";
+    expect(refused([add({ date: "2027-01-07" })])).toBe(words);
+    // Another person or sport at that time is still the same time.
+    expect(refused([add({ date: "2027-01-07", people: ["g2"], sport: "snowboard" })])).toBe(words);
+    // A cancelled lesson does not count.
+    expect(plan([add({ date: "2027-01-08" })]).adds).toHaveLength(1);
   });
   test("11 changes refuse", () => {
     const many = Array.from({ length: MAX_CHANGES + 1 }, () => add({ date: null, start: null, status: "requested", sport: "snowboard" }));
