@@ -2,9 +2,10 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, test } from "vitest";
+import { draftHash, draftSource, mayAutoReplace } from "../src/draft-by";
 import { fillHeadsUp } from "../src/headsup";
 import { partHash } from "../src/lessons";
-import { addBookingNote, checked, createBooking, isSafeId, listBookings, patchBooking, readBooking, slug, validatePatch, writeDraftIfUnchanged } from "../src/store";
+import { addBookingNote, afterSendWrite, checked, createBooking, isSafeId, listBookings, patchBooking, readBooking, slug, validatePatch, writeDraftIfUnchanged } from "../src/store";
 import { TEST_RULES } from "./helpers/rules";
 
 let root: string;
@@ -94,7 +95,7 @@ describe("patchBooking (format 2)", () => {
     const before = file("anna-smith-2027-01");
     await expect(patchBooking(dir, "anna-smith-2027-01", { sport: "ski" }, { now: NOW }, TEST_RULES)).rejects.toThrow("This booking is in the old format. Run bb lessons migrate first.");
     await expect(addBookingNote(dir, "anna-smith-2027-01", "x", "2026-12-19", NOW, TEST_RULES)).rejects.toThrow("Run bb lessons migrate");
-    await expect(writeDraftIfUnchanged(dir, "anna-smith-2027-01", "Hi", { draft: "Hi Anna!\nTwo people, three lessons: $390.", draftFor: "", draftChat: { key: "g1", jid: null, phone: null } }, NOW, TEST_RULES)).rejects.toThrow("Run bb lessons migrate");
+    await expect(writeDraftIfUnchanged(dir, "anna-smith-2027-01", "Hi", { draft: "Hi Anna!\nTwo people, three lessons: $390.", draftFor: "", draftChat: { key: "g1", jid: null, phone: null } }, NOW, TEST_RULES, "ai")).rejects.toThrow("Run bb lessons migrate");
     expect(file("anna-smith-2027-01")).toBe(before);
   });
 
@@ -198,11 +199,11 @@ describe("saving a draft records the lessons it was written for", () => {
 
   test("Redraft's write records the fingerprint it was built from, and refuses when the draft changed meanwhile", async () => {
     const read = await readBooking(dir, "anna-smith-2027-01", TEST_RULES);
-    const b = await writeDraftIfUnchanged(dir, "anna-smith-2027-01", "New draft", { draft: read.draft, draftFor: "2027-01-10 10:00 ski 2 $130", draftChat: { key: "g1", jid: null, phone: null } }, NOW, TEST_RULES);
+    const b = await writeDraftIfUnchanged(dir, "anna-smith-2027-01", "New draft", { draft: read.draft, draftFor: "2027-01-10 10:00 ski 2 $130", draftChat: { key: "g1", jid: null, phone: null } }, NOW, TEST_RULES, "ai");
     expect(b.draft).toBe("New draft");
     expect(b.draft_for).toBe("2027-01-10 10:00 ski 2 $130");
     expect(b.draftWarning).not.toBeNull();
-    await expect(writeDraftIfUnchanged(dir, "anna-smith-2027-01", "Other", { draft: read.draft, draftFor: "", draftChat: { key: "g1", jid: null, phone: null } }, NOW, TEST_RULES)).rejects.toThrow("The draft was changed while Redraft was writing");
+    await expect(writeDraftIfUnchanged(dir, "anna-smith-2027-01", "Other", { draft: read.draft, draftFor: "", draftChat: { key: "g1", jid: null, phone: null } }, NOW, TEST_RULES, "ai")).rejects.toThrow("The draft was changed while Redraft was writing");
   });
 });
 
@@ -500,7 +501,7 @@ describe("where a draft goes is never guessed (final review C1, store check)", (
     // Unlinked while the AI wrote.
     writeFileSync(join(dir, "fam-2027-01.md"), file("fam-2027-01").replace(/^groups: .*\n/m, ""));
     const before = file("fam-2027-01");
-    await expect(writeDraftIfUnchanged(dir, "fam-2027-01", "Hi all", { draft: read.draft, draftFor: "", draftChat: { key: "c1", jid: JID, phone: null } }, NOW, TEST_RULES)).rejects.toThrow(GONE);
+    await expect(writeDraftIfUnchanged(dir, "fam-2027-01", "Hi all", { draft: read.draft, draftFor: "", draftChat: { key: "c1", jid: JID, phone: null } }, NOW, TEST_RULES, "ai")).rejects.toThrow(GONE);
     expect(file("fam-2027-01")).toBe(before);
   });
 
@@ -509,15 +510,15 @@ describe("where a draft goes is never guessed (final review C1, store check)", (
     const read = await readBooking(dir, "fam-2027-01", TEST_RULES);
     writeFileSync(join(dir, "fam-2027-01.md"), file("fam-2027-01").replace(JID, "120363000000000002@g.us"));
     const before = file("fam-2027-01");
-    await expect(writeDraftIfUnchanged(dir, "fam-2027-01", "Hi all", { draft: read.draft, draftFor: "", draftChat: { key: "c1", jid: JID, phone: null } }, NOW, TEST_RULES)).rejects.toThrow(GONE);
+    await expect(writeDraftIfUnchanged(dir, "fam-2027-01", "Hi all", { draft: read.draft, draftFor: "", draftChat: { key: "c1", jid: JID, phone: null } }, NOW, TEST_RULES, "ai")).rejects.toThrow(GONE);
     expect(file("fam-2027-01")).toBe(before);
   });
 
   test("Redraft's write for a person whose number changed meanwhile writes nothing; for a chat still there it saves", async () => {
     fam();
     const read = await readBooking(dir, "fam-2027-01", TEST_RULES);
-    await expect(writeDraftIfUnchanged(dir, "fam-2027-01", "Hi Nino", { draft: read.draft, draftFor: "", draftChat: { key: "g2", jid: null, phone: "999555000099" } }, NOW, TEST_RULES)).rejects.toThrow(GONE);
-    const b = await writeDraftIfUnchanged(dir, "fam-2027-01", "Hi Nino", { draft: read.draft, draftFor: "", draftChat: { key: "g2", jid: null, phone: "999555000002" } }, NOW, TEST_RULES);
+    await expect(writeDraftIfUnchanged(dir, "fam-2027-01", "Hi Nino", { draft: read.draft, draftFor: "", draftChat: { key: "g2", jid: null, phone: "999555000099" } }, NOW, TEST_RULES, "ai")).rejects.toThrow(GONE);
+    const b = await writeDraftIfUnchanged(dir, "fam-2027-01", "Hi Nino", { draft: read.draft, draftFor: "", draftChat: { key: "g2", jid: null, phone: "999555000002" } }, NOW, TEST_RULES, "ai");
     expect(b.draft_chat).toBe("g2");
   });
 
@@ -579,5 +580,77 @@ describe("the heads-up list", () => {
     await patchBooking(dir, anna.id, { sport: "snowboard", slots: anna.slots }, { baseHash: partHash(anna) }, TEST_RULES);
     expect(file(anna.id)).toContain("snowboard");
     expect(file(anna.id)).not.toMatch(/headsUp|same-time|Ben Jones/);
+  });
+});
+
+describe("draft_by: who made the saved draft", () => {
+  const ID = "anna-smith-2027-01";
+  const read = () => readBooking(dir, ID, TEST_RULES);
+  const toAnna = { key: "g1", jid: null, phone: null };
+
+  test("a page save records you and the text's hash", async () => {
+    const b = await patchBooking(dir, ID, { draft: "Hi Anna" }, { now: NOW }, TEST_RULES);
+    expect(b.draft_by).toEqual({ by: "you", hash: draftHash("Hi Anna") });
+    expect((await read()).draft_by).toEqual({ by: "you", hash: draftHash("Hi Anna") });
+  });
+
+  test("patchBooking records the source it is given, and writeDraftIfUnchanged records its own", async () => {
+    const a = await patchBooking(dir, ID, { draft: "From the Agent" }, { now: NOW, by: "agent" }, TEST_RULES);
+    expect(a.draft_by).toEqual({ by: "agent", hash: draftHash("From the Agent") });
+    const b = await writeDraftIfUnchanged(dir, ID, "Made alone", { draft: a.draft, draftFor: "", draftChat: toAnna }, NOW, TEST_RULES, "auto");
+    expect(b.draft_by).toEqual({ by: "auto", hash: draftHash("Made alone") });
+    expect(mayAutoReplace(await read())).toBe(true);
+  });
+
+  test("the hash is of the draft as it reads back, so a blank draft records none", async () => {
+    const b = await patchBooking(dir, ID, { draft: "   " }, { now: NOW }, TEST_RULES);
+    expect(b.draft).toBeNull();
+    expect(b.draft_by).toBeNull();
+  });
+
+  test("clearing a draft clears draft_by", async () => {
+    await patchBooking(dir, ID, { draft: "Hi" }, { now: NOW }, TEST_RULES);
+    const b = await patchBooking(dir, ID, { draft: null }, { now: NOW }, TEST_RULES);
+    expect(b.draft_by).toBeNull();
+    expect(file(ID)).toContain("draft_by: null");
+  });
+
+  test("after a send, draft_by is gone with the draft", async () => {
+    await patchBooking(dir, ID, { draft: "Hi" }, { now: NOW }, TEST_RULES);
+    await afterSendWrite(dir, ID, { text: "Hi", replied: false }, "Sent", "2026-12-18", NOW);
+    expect(await read()).toMatchObject({ draft: null, draft_by: null });
+  });
+
+  test("a draft edited in the file by hand reads as you", async () => {
+    await patchBooking(dir, ID, { draft: "Made alone" }, { now: NOW, by: "auto" }, TEST_RULES);
+    writeFileSync(join(dir, `${ID}.md`), file(ID).replace('draft: "Made alone"', 'draft: "Made alone, then edited"'));
+    const b = await read();
+    expect(draftSource(b)).toBe("you");
+    expect(mayAutoReplace(b)).toBe(false);
+  });
+
+  test("a file with no draft_by reads as you, with no problem line; an unreadable one too", async () => {
+    expect(file(ID)).not.toContain("draft_by");
+    const b = await read();
+    expect(b.problems).toEqual([]);
+    expect(b.draft_by).toBeNull();
+    expect(draftSource(b)).toBe("you");
+    writeFileSync(join(dir, `${ID}.md`), file(ID).replace("\ndraft:", '\ndraft_by: "auto"\ndraft:'));
+    expect(await read()).toMatchObject({ draft_by: null, problems: [] });
+  });
+
+  test("draft_by can't be set through a patch", () => {
+    expect(() => validatePatch({ draft_by: { by: "auto", hash: "2:00000000" } })).toThrow('Can\'t change "draft_by"');
+  });
+
+  test("a note or another write leaves draft_by alone, and one that alters it unnamed is refused", async () => {
+    await patchBooking(dir, ID, { draft: "Hi" }, { now: NOW, by: "auto" }, TEST_RULES);
+    const line = file(ID).match(/^draft_by: .*$/m)?.[0];
+    await addBookingNote(dir, ID, "x", "2026-12-18", NOW, TEST_RULES);
+    await patchBooking(dir, ID, { sport: "snowboard" }, { now: NOW }, TEST_RULES);
+    expect(file(ID).match(/^draft_by: .*$/m)?.[0]).toBe(line);
+    const before = file(ID);
+    const after = before.replace(/^draft_by: .*$/m, "draft_by: null");
+    expect(() => checked(ID, before, after, ["updated"], TEST_RULES)).toThrow("would also alter draft_by");
   });
 });

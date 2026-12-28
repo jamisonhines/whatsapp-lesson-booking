@@ -963,7 +963,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       const output = await runClaude(s.claudePath, s.draftModel, buildPrompt({ booking, today: await localToday(), chats, target, replyTo: tagged, rules, who: await readPlace(), instructorNotes: await readNotes(), chatOff }), { signal: stopRuns.signal });
       const draft = extractDraft(output);
       if (disposed) return;
-      await oneAtATime(bookingId, () => writeDraftIfUnchanged(d, bookingId, draft, expected, new Date(), rules));
+      await oneAtATime(bookingId, () => writeDraftIfUnchanged(d, bookingId, draft, expected, new Date(), rules, "ai"));
       drafting.delete(bookingId);
     } catch (cause) {
       if (disposed) return;
@@ -1455,7 +1455,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         let saved: Invited["draft"] = "kept-yours";
         if (now.draft === null) {
           try {
-            await patchBooking(dd, bookingId, { ...address, draft: draftText, draft_chat: lead?.id ?? "g1" }, { baseDraft: null }, rules);
+            await patchBooking(dd, bookingId, { ...address, draft: draftText, draft_chat: lead?.id ?? "g1" }, { baseDraft: null, by: "you" }, rules);
             saved = "saved";
           } catch (cause) {
             // A draft appeared meanwhile: it is never written over.
@@ -2051,7 +2051,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       return { running: true };
     },
     booking_patch: async ({ id: i, patch, baseHash, baseDraft }) => {
-      const b = await write(i, async (d) => patchBooking(d, i, patch as BookingPatch, { baseHash, baseDraft }, await needRules()));
+      const b = await write(i, async (d) => patchBooking(d, i, patch as BookingPatch, { baseHash, baseDraft, by: "you" }, await needRules()));
       // A draft saved by hand replaces a failed Redraft's message.
       if ("draft" in patch && drafting.get(i)?.running === false) {
         drafting.delete(i);
@@ -2241,7 +2241,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
             // The store refuses a draft chat that is not one of the booking's tabs when it writes.
             patch.draft_chat = flags["--to"];
           }
-          const b = await write(target, async (dd) => patchBooking(dd, target, patch, {}, await needRules()));
+          const b = await write(target, async (dd) => patchBooking(dd, target, patch, { by: "agent" }, await needRules()));
           // A draft naming another booking's person is saved, and the writer (often the Agent) is told.
           const warning = typeof patch.draft === "string" ? (await readBooking(d, target, await needRules())).otherClientWarning : null;
           if (warning !== null && !json) return { exitCode: 0, stdout: `Updated ${b.id}\nWARNING: ${warning}` };

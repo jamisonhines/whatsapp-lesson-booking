@@ -13,6 +13,7 @@ import { whatsappDigits } from "./whatsapp";
 import { money, shortDate, startsText } from "./format";
 import { GROUP_JID, readReplyTo, type ReplyTo } from "./chat";
 import type { HeadsUpLine } from "./headsup";
+import { readDraftBy, type DraftBy } from "./draft-by";
 
 export { lessonsFingerprint } from "./price";
 
@@ -84,6 +85,8 @@ export type Booking = {
   lessons: number;
   money: Money;
   draft: string | null;
+  /** Who made the draft, with the text's hash, as the file says; read it through draftSource (draft-by.ts). */
+  draft_by: DraftBy | null;
   /** The lessons fingerprint at the time the draft was saved; null when unknown. */
   draft_for: string | null;
   /** Set when the lessons changed since the draft was written; says so in plain words. */
@@ -280,6 +283,7 @@ function emptyBooking(id: string): Booking {
     lessons: 0,
     money: { total: 0, paid: 0, due: 0, lessons: [] },
     draft: null,
+    draft_by: null,
     draft_for: null,
     draftWarning: null,
     reply_to: null,
@@ -546,6 +550,7 @@ export function parseBooking(id: string, rawSource: string, rules: Rules): Booki
   }
   b.email = text(raw.email);
   b.draft = text(raw.draft);
+  b.draft_by = readDraftBy(raw.draft_by);
   if (raw.draft_for !== undefined && raw.draft_for !== null) {
     if (typeof raw.draft_for === "string") b.draft_for = raw.draft_for;
     else b.problems.push("The draft_for field can't be read, so the draft is shown as current.");

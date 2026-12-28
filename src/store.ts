@@ -25,6 +25,7 @@ import type { Rules } from "./rules";
 import { readReplyTo } from "./chat";
 import { CHAT_NOT_ON_BOOKING, DRAFT_CHAT_WENT, bookingChats, currentChat, draftChatGone } from "./chats";
 import { otherClientMention } from "./crosscheck";
+import { draftHash, type DraftSource } from "./draft-by";
 import { slugify } from "./slug";
 import { todayIn } from "./format";
 
@@ -160,7 +161,7 @@ export function validatePatch(patch: Record<string, unknown>): BookingPatch {
   return out as BookingPatch;
 }
 
-const COMPARED = ["client", "whatsapp", "sport", "guests", "slots", "draft", "draft_for", "reply_to", "groups", "chat", "draft_chat", "past_guests", "email", "sample", "created", "notes"] as const;
+const COMPARED = ["client", "whatsapp", "sport", "guests", "slots", "draft", "draft_by", "draft_for", "reply_to", "groups", "chat", "draft_chat", "past_guests", "email", "sample", "created", "notes"] as const;
 
 /**
  * Check a changed file before it replaces the old one: it must still read,
@@ -202,13 +203,14 @@ async function writableSource(dir: string, id: string, rules: Rules): Promise<{ 
  * since, so a newer draft (AI draft, the Agent) is never overwritten unseen.
  * A saved draft records the lessons it was written for. With `keepUpdated`
  * (picking a chat, a group's new name from WhatsApp), `updated` stays as it
- * was, so the change never reorders the bookings list.
+ * was, so the change never reorders the bookings list. A saved draft records
+ * `by` (who made it; the instructor when not said) with the text's hash.
  */
 export async function patchBooking(
   dir: string,
   id: string,
   patch: BookingPatch,
-  opts: { baseHash?: string; baseDraft?: string | null; now?: Date; keepUpdated?: boolean },
+  opts: { baseHash?: string; baseDraft?: string | null; now?: Date; keepUpdated?: boolean; by?: DraftSource },
   rules: Rules,
 ): Promise<Booking> {
   const valid = validatePatch(patch as Record<string, unknown>);
@@ -263,10 +265,15 @@ export async function patchBooking(
   const stamp = opts.keepUpdated === true ? {} : { updated: isoNow(opts.now ?? new Date()) };
   let next = patchBookingText(source, { ...fields, ...stamp });
   if ("draft" in valid) {
-    // A saved draft records the lessons as they are once this patch is in.
-    const draftFor = valid.draft === null ? null : lessonsFingerprint(parseBooking(id, next, rules), rules.currency);
-    next = patchBookingText(next, { draft_for: draftFor });
-    fields.draft_for = draftFor;
+    // A saved draft records the lessons as they are once this patch is in, and who made it.
+    // Both come from the file as it reads back: a blank draft is none, and the hash must match what is read later.
+    const saved = parseBooking(id, next, rules);
+    const made = {
+      draft_for: saved.draft === null ? null : lessonsFingerprint(saved, rules.currency),
+      draft_by: saved.draft === null ? null : { by: opts.by ?? "you", hash: draftHash(saved.draft) },
+    };
+    next = patchBookingText(next, made);
+    Object.assign(fields, made);
   }
   const booking = checked(id, source, next, [...Object.keys(fields), ...Object.keys(stamp)], rules);
   draftChatStaysPut(current, booking, fields);
@@ -312,6 +319,7 @@ export async function writeDraftIfUnchanged(
   expected: { draft: string | null; draftFor: string; draftChat: DraftTarget },
   now: Date,
   rules: Rules,
+  by: DraftSource,
 ): Promise<Booking> {
   const valid = validatePatch({ draft });
   const { source, current } = await writableSource(dir, id, rules);
@@ -323,8 +331,10 @@ export async function writeDraftIfUnchanged(
   if (current.draft !== expected.draft) {
     throw new Error("The draft was changed while Redraft was writing, so the new one was not saved. Press Redraft again if you want a fresh one.");
   }
-  const next = patchBookingText(source, { ...valid, draft_for: expected.draftFor, draft_chat: want.key, updated: isoNow(now) });
-  const booking = checked(id, source, next, ["draft", "draft_for", "draft_chat", "updated"], rules);
+  let next = patchBookingText(source, { ...valid, draft_for: expected.draftFor, draft_chat: want.key, updated: isoNow(now) });
+  const saved = parseBooking(id, next, rules).draft;
+  next = patchBookingText(next, { draft_by: saved === null ? null : { by, hash: draftHash(saved) } });
+  const booking = checked(id, source, next, ["draft", "draft_by", "draft_for", "draft_chat", "updated"], rules);
   await writeAtomic(bookingPath(dir, id), next);
   return booking;
 }

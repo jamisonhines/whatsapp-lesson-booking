@@ -7,6 +7,7 @@ import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import plugin, { type ChatView } from "../server";
 import type { ChatRead, GroupRead, SharedGroups } from "../src/chat";
+import { draftHash } from "../src/draft-by";
 import { partHash } from "../src/lessons";
 import { testSettings } from "./helpers/rules";
 
@@ -941,5 +942,27 @@ describe("WhatsApp off (no Mac set)", () => {
 describe("WhatsApp on (Macs set)", () => {
   test("bookings_list says whatsapp on", async () => {
     expect(((await call("bookings_list")) as { whatsapp: string }).whatsapp).toBe("on");
+  });
+});
+
+describe("draft_by: each writer records its source", () => {
+  const saved = () => readFileSync(join(root, "bookings", "cara-2026-12.md"), "utf8");
+  const line = (by: string, text: string) => `draft_by: ${JSON.stringify({ by, hash: draftHash(text) })}`;
+
+  test("bb lessons set draft= records agent", async () => {
+    expect(await fake.harness.behavior.runCli(["set", "cara-2026-12", "draft=Hi"])).toMatchObject({ exitCode: 0 });
+    expect(saved()).toContain(line("agent", "Hi"));
+  });
+
+  test("a Redraft that lands records ai", async () => {
+    replies[AIR] = read("2026-12-18T10:00:00.000Z", ["Hi"]);
+    await call("draft_start", { id: "cara-2026-12" });
+    await until(() => saved().includes("Hi Cara"));
+    expect(saved()).toContain(line("ai", "Hi Cara, $100 a lesson at 3 or more."));
+  });
+
+  test("a save from the page records you", async () => {
+    await call("booking_patch", { id: "cara-2026-12", patch: { draft: "Written by hand" } });
+    expect(saved()).toContain(line("you", "Written by hand"));
   });
 });
