@@ -5,6 +5,7 @@
 import { isDate, type Booking, type LessonStatus, type Sport } from "./booking";
 import type { DayOff } from "./daysoff";
 import type { Rules } from "./rules";
+import { pairLabel, type OneDayRule, type Weekday } from "./settings";
 
 export const MAX_DAYS = 62;
 
@@ -26,7 +27,7 @@ function days(from: string, to: string, max: number | null): string[] {
   for (const d of [from, to]) if (!isDate(d)) throw new Error(`"${d}" is not a date (yyyy-mm-dd)`);
   if (from > to) throw new Error(`${from} is after ${to}: give the first day before the last`);
   const out: string[] = [];
-  for (let t = Date.parse(`${from}T00:00:00Z`); t <= Date.parse(`${to}T00:00:00Z`); t += 86_400_000) {
+  for (let t = Date.parse(`${from}T00:00:00Z`); t <= Date.parse(`${to}T00:00:00Z`); t += DAY_MS) {
     out.push(new Date(t).toISOString().slice(0, 10));
     if (max !== null && out.length > max) throw new Error(`At most ${max} days at a time`);
   }
@@ -38,6 +39,31 @@ function awayAt(off: DayOff[], date: string, start: string, length: number): str
   const at = minutes(start);
   const away = off.filter((d) => d.date === date && (d.from === null || d.to === null || overlaps(minutes(d.from), minutes(d.to), at, at + length)));
   return away.length > 0 ? away.map((d) => d.what).join("; ") : null;
+}
+
+const DAY_MS = 86_400_000;
+const WEEK: Weekday[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+/** Statuses that close a pair: a lesson that is only requested or offered may still fall through. */
+const HELD: LessonStatus[] = ["booked", "done", "paid"];
+
+/**
+ * one_day_per_week as days off: in each Monday-to-Sunday week, a held lesson on one day of the pair
+ * blocks the other (when it is from `from` to `to`). Both held: neither is blocked. Sample bookings never count.
+ */
+export function pairBlocks(bookings: Booking[], rule: OneDayRule | null, from: string, to: string): DayOff[] {
+  if (rule === null) return [];
+  const held = new Set(bookings.filter((b) => !b.sample).flatMap((b) => b.slots.flatMap((s) => (s.date !== null && HELD.includes(s.status) ? [s.date] : []))));
+  const pair = rule.days.map((d) => WEEK.indexOf(d));
+  const blocked = new Set<string>();
+  for (const date of held) {
+    const t = Date.parse(`${date}T00:00:00Z`);
+    const weekday = (new Date(t).getUTCDay() + 6) % 7; // Monday is 0
+    if (!pair.includes(weekday)) continue;
+    const other = pair[0] === weekday ? pair[1] : pair[0];
+    const partner = new Date(t + (other - weekday) * DAY_MS).toISOString().slice(0, 10);
+    if (!held.has(partner) && partner >= from && partner <= to) blocked.add(partner);
+  }
+  return [...blocked].sort().map((date) => ({ date, from: null, to: null, what: `Blocked: one of ${pairLabel(rule)}` }));
 }
 
 /** The per-day rules both the views and `bb lessons free` use. Sample and cancelled lessons never count. */

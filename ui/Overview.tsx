@@ -7,8 +7,9 @@ import type { Booking } from "../server";
 import { listGroup } from "../src/board";
 import { calendarRange, dayText, monthBlocks } from "../src/calendar";
 import type { DayOff } from "../src/daysoff";
+import type { OneDayRule } from "../src/settings";
 import { cutMoney, ledger } from "../src/commission";
-import { calendarDays, farLessons } from "../src/free";
+import { calendarDays, farLessons, pairBlocks } from "../src/free";
 import type { InstructorBook } from "../src/instructors";
 import type { Rules } from "../src/rules";
 import type { Board, View } from "../src/route";
@@ -89,9 +90,9 @@ function Counts({ rows, book, today, currency, onOpen }: { rows: Booking[]; book
 }
 
 /** The Calendar or Timeline, under the strip of lessons with no time or a far-off date. */
-function BoardView({ tab, day, rows, rules, today, daysOff, calendarBusy, availability, onDay, onOpen }: { tab: "timeline" | "calendar"; day: string | null; rows: Booking[]; rules: Rules; today: string; daysOff: DayOff[]; calendarBusy: DayOff[]; availability: boolean; onDay: (date: string) => void; onOpen: (id: string) => void }) {
+function BoardView({ tab, day, rows, rules, today, daysOff, calendarBusy, oneDay, availability, onDay, onOpen }: { tab: "timeline" | "calendar"; day: string | null; rows: Booking[]; rules: Rules; today: string; daysOff: DayOff[]; calendarBusy: DayOff[]; oneDay: OneDayRule | null; availability: boolean; onDay: (date: string) => void; onOpen: (id: string) => void }) {
   const { from, to } = useMemo(() => calendarRange(today, rows), [today, rows]);
-  const data = useMemo(() => calendarDays(rows, [...daysOff, ...calendarBusy], from, to, rules), [rows, daysOff, calendarBusy, from, to, rules]);
+  const data = useMemo(() => calendarDays(rows, [...daysOff, ...calendarBusy, ...pairBlocks(rows, oneDay, from, to)], from, to, rules), [rows, daysOff, calendarBusy, oneDay, from, to, rules]);
   const months = useMemo(() => monthBlocks(from, to), [from, to]);
   // Lessons with no date have their own lines above the tabs.
   const unplaced = [...data.unplaced.filter((u) => u.date !== null), ...farLessons(rows, to)];
@@ -113,6 +114,7 @@ export function Overview({
   today,
   daysOff,
   calendarBusy = NO_BUSY,
+  oneDay = null,
   availability,
   board,
   day,
@@ -134,6 +136,8 @@ export function Overview({
   daysOff: DayOff[];
   /** Times the instructor's other calendars block (bookings_list). */
   calendarBusy?: DayOff[];
+  /** settings.md's one_day_per_week rule (bookings_list). */
+  oneDay?: OneDayRule | null;
   /** The calendar sync is on: each Timeline day links to Google Calendar. */
   availability: boolean;
   board: Board;
@@ -184,7 +188,7 @@ export function Overview({
         ) : tab === "commission" ? (
           <CommissionView rows={rows} currency={rules.currency} book={book} rpc={rpc} report={report} refetch={refetch} onOpen={(id) => onOpen(id, "lessons")} focus={focus} />
         ) : (
-          <BoardView tab={tab} day={day} rows={rows} rules={rules} today={today} daysOff={daysOff} calendarBusy={calendarBusy} availability={availability} onDay={onDay} onOpen={(id) => onOpen(id, "chat")} />
+          <BoardView tab={tab} day={day} rows={rows} rules={rules} today={today} daysOff={daysOff} calendarBusy={calendarBusy} oneDay={oneDay} availability={availability} onDay={onDay} onOpen={(id) => onOpen(id, "chat")} />
         )}
       </div>
     </div>

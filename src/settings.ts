@@ -84,6 +84,36 @@ export function parseSettings(md: string, macZone: string): { settings: Settings
   return { settings, problems };
 }
 
+const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
+export type Weekday = (typeof WEEKDAYS)[number];
+/** The instructor works only one of these two days in a week; `prefer` is the one to offer first. */
+export type OneDayRule = { days: [Weekday, Weekday]; prefer: Weekday | null };
+
+const isWeekday = (v: unknown): v is Weekday => (WEEKDAYS as readonly unknown[]).includes(v);
+
+/**
+ * settings.md's one_day_per_week block. Never throws; no block is no rule, and a bad one is no rule
+ * with one problem line. Kept apart from parseSettings: these problems must not turn calendar sync off.
+ */
+export function parseOneDayPerWeek(md: string): { rule: OneDayRule | null; problems: string[] } {
+  const none = (...problems: string[]) => ({ rule: null, problems });
+  if (md.trim() === "") return none();
+  let block: unknown;
+  try {
+    block = frontmatter(md).one_day_per_week;
+  } catch {
+    return none(); // parseSettings reports a file that can't be read
+  }
+  if (block === undefined || block === null) return none();
+  const { days, prefer = null } = (typeof block === "object" ? block : {}) as { days?: unknown; prefer?: unknown };
+  if (!Array.isArray(days) || days.length !== 2 || !days.every(isWeekday) || days[0] === days[1]) return none("one_day_per_week days must be two different days, like [mon, fri].");
+  if (prefer !== null && !(isWeekday(prefer) && days.includes(prefer))) return none("one_day_per_week prefer must be one of its two days.");
+  return { rule: { days: [days[0], days[1]], prefer }, problems: [] };
+}
+
+/** The pair as people read it, in the order written: "Mon/Fri". */
+export const pairLabel = (rule: OneDayRule): string => rule.days.map((d) => d[0].toUpperCase() + d.slice(1)).join("/");
+
 /** The instructor's own notes: the markdown under settings.md's frontmatter, trimmed. "" when there is none (or no frontmatter). */
 export function settingsNotes(md: string): string {
   const text = md.replace(/\r\n/g, "\n");

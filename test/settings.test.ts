@@ -1,5 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { parseSettings, syncState } from "../src/settings";
+import { pairLabel, parseOneDayPerWeek, parseSettings, syncState } from "../src/settings";
 
 const SAMPLE = `---\nname: Alex\nplace: Zermatt\ntime_zone: Asia/Dubai\ncalendar:\n  connector: gws\n  account: /home/x/.config/gws\n  calendar_id: abc@group.calendar.google.com\n  busy_calendars: [primary, life@group.calendar.google.com]\n  all_day_blocks: [primary]\n  color_id: null\nconfirm_hours: 24\n---\n\n# Settings\n`;
 
@@ -83,5 +83,40 @@ describe("parseSettings", () => {
     ["  days_off_calendars: A\n", "days_off_calendars must be a list, like [No lessons]."],
   ])("calendar keys: %s", (lines, problem) => {
     expect(parseSettings(calendarMd(lines), "UTC").problems).toEqual([problem]);
+  });
+});
+
+describe("parseOneDayPerWeek", () => {
+  const md = (body: string) => `---\none_day_per_week:\n${body}---\n`;
+  const DAYS = "one_day_per_week days must be two different days, like [mon, fri].";
+
+  test("reads the pair and the preferred day", () => {
+    const r = parseOneDayPerWeek(md("  days: [mon, fri]\n  prefer: mon\n"));
+    expect(r).toEqual({ rule: { days: ["mon", "fri"], prefer: "mon" }, problems: [] });
+    expect(pairLabel(r.rule!)).toBe("Mon/Fri");
+  });
+  test("prefer may be left out; the label keeps the order written", () => {
+    const r = parseOneDayPerWeek(md("  days: [fri, mon]\n"));
+    expect(r.rule).toEqual({ days: ["fri", "mon"], prefer: null });
+    expect(pairLabel(r.rule!)).toBe("Fri/Mon");
+  });
+  test("no file or no block: no rule, no problem", () => {
+    expect(parseOneDayPerWeek("")).toEqual({ rule: null, problems: [] });
+    expect(parseOneDayPerWeek("---\nname: Alex\n---\n")).toEqual({ rule: null, problems: [] });
+  });
+  test.each(["[mon]", "[mon, mon]", "[mon, funday]", "[mon, tue, fri]", "mon"])("days %s is refused", (days) => {
+    expect(parseOneDayPerWeek(md(`  days: ${days}\n`))).toEqual({ rule: null, problems: [DAYS] });
+  });
+  test("a block that is not a list of settings is refused", () => {
+    expect(parseOneDayPerWeek("---\none_day_per_week: yes please\n---\n")).toEqual({ rule: null, problems: [DAYS] });
+  });
+  test("prefer must be one of the two days", () => {
+    expect(parseOneDayPerWeek(md("  days: [mon, fri]\n  prefer: tue\n"))).toEqual({ rule: null, problems: ["one_day_per_week prefer must be one of its two days."] });
+  });
+  test("a file that can't be read never throws (parseSettings reports it)", () => {
+    expect(parseOneDayPerWeek("---\n: [\n---\n")).toEqual({ rule: null, problems: [] });
+  });
+  test("a bad block leaves calendar sync alone", () => {
+    expect(parseSettings(md("  days: [mon]\n"), "UTC").problems).toEqual([]);
   });
 });

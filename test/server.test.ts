@@ -468,6 +468,28 @@ describe("Dispatch's commands", () => {
     expect((await cli("free", "2027-01-01")).exitCode).toBe(1);
   });
 
+  // 2027-01-11 is a Monday, 2027-01-15 the Friday of that week.
+  const bookedFriday = () => realBooking("tomas-2026-12", "Tomas", [{ id: "l1", date: "2027-01-15", start: "10:00", status: "booked", sport: "ski", guests: ["g1"] }]);
+  const monday = async () => (await cli("free", "2027-01-11", "2027-01-17")).stdout!.split("\n").find((l) => l.startsWith("Mon 11 Jan"))!;
+
+  test("free closes the other day of a one_day_per_week pair once one is booked", async () => {
+    bookedFriday();
+    expect(await monday()).toBe("Mon 11 Jan: 10:00 free, 12:00 free, 15:00 free");
+    writeFileSync(join(root, "settings.md"), testSettings("one_day_per_week:\n  days: [mon, fri]\n  prefer: mon\n"));
+    expect(await monday()).toContain("10:00 off (Blocked: one of Mon/Fri)");
+    expect(((await call("bookings_list")) as { oneDay: unknown }).oneDay).toEqual({ days: ["mon", "fri"], prefer: "mon" });
+  });
+
+  test("free says what is wrong with a bad one_day_per_week block and blocks nothing", async () => {
+    bookedFriday();
+    writeFileSync(join(root, "settings.md"), testSettings("one_day_per_week:\n  days: [mon]\n"));
+    const problem = "one_day_per_week days must be two different days, like [mon, fri].";
+    expect(await monday()).toBe("Mon 11 Jan: 10:00 free, 12:00 free, 15:00 free");
+    expect((await cli("free", "2027-01-11", "2027-01-17")).stdout).toContain(`settings.md: ${problem}`);
+    expect(JSON.parse((await cli("free", "2027-01-11", "2027-01-17", "--json")).stdout!).problems).toContain(problem);
+    expect(((await call("bookings_list")) as { oneDay: unknown }).oneDay).toBeNull();
+  });
+
   test("off add, list and remove write days-off.md with its header", async () => {
     expect((await cli("off", "list")).stdout).toBe("No days off.");
     expect((await cli("off", "add", "2027-01-15@10:00-14:00", "doctor")).stdout).toBe("Added - 2027-01-15 10:00-14:00: doctor");

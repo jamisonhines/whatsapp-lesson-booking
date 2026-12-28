@@ -21,11 +21,11 @@ import { buildPrompt, extractDraft, messageLine, runClaude } from "./src/draft";
 import { todayIn } from "./src/format";
 import { openData } from "./src/datadir";
 import { addDayOff, formatDayOff, parseDaysOff, removeDayOff, type DayOff } from "./src/daysoff";
-import { daySlots } from "./src/free";
+import { daySlots, pairBlocks } from "./src/free";
 import { calendarBlocks, type CalBlock } from "./src/busy";
 import { fillHeadsUp, headsUpText, type HeadsUpCalendar } from "./src/headsup";
 import { calendarLink } from "./src/callink";
-import { parseSettings, settingsNotes, syncState, type CalendarSettings, type PlaceSettings, type Settings } from "./src/settings";
+import { parseOneDayPerWeek, parseSettings, settingsNotes, syncState, type CalendarSettings, type OneDayRule, type PlaceSettings, type Settings } from "./src/settings";
 import { describeAction, keptFirst, planSync, runSync, sameEvent, tells, type Action, type CalendarView, type Confirmation } from "./src/calsync";
 import type { Answer, CalendarConnector, LessonEvent } from "./src/connector";
 import { BAD_MARKER, eventFor, frozen, inWindow, MARKER, markerOf, WINDOW_AHEAD_DAYS, WINDOW_BACK_DAYS } from "./src/lesson-event";
@@ -163,6 +163,8 @@ export const rpcContract = defineRpcContract({
       today: z.string(),
       drafting: z.record(z.string(), z.object({ running: z.boolean(), error: z.string().nullable() })),
       daysOff: z.array(z.object({ date: z.string(), from: z.string().nullable(), to: z.string().nullable(), what: z.string() })),
+      /** settings.md's one_day_per_week rule; null with none or a bad one. */
+      oneDay: z.custom<OneDayRule>((v) => typeof v === "object").nullable(),
       /** Lesson slots the instructor's other calendars block, from the last read; empty while none has finished or the sync is off. */
       calendarBusy: z.array(z.object({ date: z.string(), from: z.string().nullable(), to: z.string().nullable(), what: z.string() })),
       instructors: instructorBookOut,
@@ -793,6 +795,11 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       if ((cause as NodeJS.ErrnoException).code === "ENOENT") return parseSettings("", macZone);
       throw cause;
     }
+  }
+  /** settings.md's one_day_per_week rule. Never throws: readRules reports a file that can't be read. */
+  async function readOneDay(): Promise<ReturnType<typeof parseOneDayPerWeek>> {
+    const md = (await noFolder()) ? "" : await readFile(await settingsPath(), "utf8").catch(() => "");
+    return parseOneDayPerWeek(md);
   }
   /** settings.md's currency, lesson length, starts and price table; no file reads as missing, no lessons folder as NO_FOLDER. Never throws. */
   async function readRules(): Promise<{ rules: Rules | null; problems: string[] }> {
@@ -2008,6 +2015,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         today: todayIn(place.timeZone),
         drafting: Object.fromEntries(drafting),
         daysOff,
+        oneDay: (await readOneDay()).rule,
         calendarBusy: (cal?.blocks ?? []).map(({ date, from, to, what }) => ({ date, from, to, what })),
         instructors: (await readInstructors()).book,
         calendar: await calendarView(),
@@ -2467,8 +2475,10 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
           const had = on ? busyCache.get(busyKey(s, rules, args[0], args[1])) : undefined;
           const busy = !on ? null : isFresh(had) ? had : await readBusy(s, rules, args[0], args[1]);
           const unchecked = busy?.error ? [`Couldn't check your calendar: ${busy.error}`] : [];
-          const r = daySlots(bookings, [...off.items, ...(busy?.blocks ?? [])], args[0], args[1], rules, on ? inviteWords : undefined);
-          if (json) return { exitCode: 0, stdout: JSON.stringify({ ...r, problems: [...off.problems, ...unchecked] }) };
+          const oneDay = await readOneDay();
+          const blocks = pairBlocks(bookings, oneDay.rule, args[0], args[1]);
+          const r = daySlots(bookings, [...off.items, ...(busy?.blocks ?? []), ...blocks], args[0], args[1], rules, on ? inviteWords : undefined);
+          if (json) return { exitCode: 0, stdout: JSON.stringify({ ...r, problems: [...off.problems, ...oneDay.problems, ...unchecked] }) };
           const byDay = new Map<string, string[]>();
           for (const s of r.slots) {
             const what = s.state === "free" ? "free" : s.state === "lesson" ? `lesson ${s.who}` : s.state === "asked" ? `asked for by ${s.who}${s.note === undefined ? "" : `; off (${s.note})`}` : `off (${s.note})`;
@@ -2479,7 +2489,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
             lines.push(`${dayText(day)}: ${parts.join(", ")}`);
             for (const t of r.timeNotSet.filter((x) => x.date === day)) lines.push(`${dayText(day)}: time not set for ${t.who}`);
           }
-          lines.push(...off.problems.map((p) => `days-off.md: ${p}`), ...unchecked);
+          lines.push(...off.problems.map((p) => `days-off.md: ${p}`), ...oneDay.problems.map((p) => `settings.md: ${p}`), ...unchecked);
           return { exitCode: 0, stdout: lines.join("\n") };
         }
         if (command === "off") {

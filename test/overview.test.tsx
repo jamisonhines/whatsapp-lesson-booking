@@ -46,6 +46,28 @@ describe("his other calendars", () => {
   });
 });
 
+describe("one day of a pair per week", () => {
+  // 2027-01-22 (Tomas, booked) is a Friday: that week's Monday is the 18th.
+  const monday = () => screen.getByRole("article", { name: "Mon 18 Jan" });
+
+  test("the Timeline shows the other day of the pair as blocked", () => {
+    show([tomas], { oneDay: { days: ["mon", "fri"], prefer: "mon" } });
+    expect(within(monday()).getByText("Blocked: one of Mon/Fri")).toBeTruthy();
+  });
+  test("no rule: nothing is blocked", () => {
+    show([tomas]);
+    expect(screen.queryByText("Blocked: one of Mon/Fri")).toBeNull();
+  });
+  test("the page passes the rule from bookings_list to the Timeline", async () => {
+    const app = await loadPluginApp(appModule);
+    const panel = app.navPanels.find((p) => p.id === "lessons")!;
+    renderSlot(panel as never, { subPath: "overview" } as never, {
+      rpc: { bookings_list: () => ({ rules: TEST_RULES, blocked: null, rows: [tomas], today: "2026-12-23", drafting: {}, daysOff: [], oneDay: { days: ["mon", "fri"], prefer: null } }) } as never,
+    });
+    await waitFor(() => expect(within(monday()).getByText("Blocked: one of Mon/Fri")).toBeTruthy());
+  });
+});
+
 describe("Overview header and counts", () => {
   test("the phone Back arrow, the title and the day", () => {
     const { props, container } = show([tomas]);

@@ -16,7 +16,7 @@ import type { Booking, DraftJob, rpcContract } from "./server";
 import type { CalendarView } from "./src/calsync";
 import type { DayOff } from "./src/daysoff";
 import type { InstructorBook } from "./src/instructors";
-import type { PlaceSettings } from "./src/settings";
+import type { OneDayRule, PlaceSettings } from "./src/settings";
 import type { Rules } from "./src/rules";
 import { blockedLine } from "./src/setup-words";
 import { BookingList } from "./ui/BookingList";
@@ -38,6 +38,7 @@ function useBookings() {
   const [instructors, setInstructors] = useState<InstructorBook>({ default_percent: 20, instructors: [] });
   const [place, setPlace] = useState<PlaceSettings>();
   const [calendarBusy, setCalendarBusy] = useState<DayOff[]>([]);
+  const [oneDay, setOneDay] = useState<OneDayRule | null>(null);
   const [calendar, setCalendar] = useState<CalendarView>(NO_CALENDAR);
   const [drafting, setDrafting] = useState<Record<string, DraftJob>>({});
   const [rules, setRules] = useState<Rules | null>(null);
@@ -57,6 +58,7 @@ function useBookings() {
         setPlace(out.place);
         setDrafting(out.drafting);
         setCalendarBusy(out.calendarBusy ?? []);
+        setOneDay(out.oneDay ?? null);
         setCalendar(out.calendar ?? NO_CALENDAR);
         setRules(out.rules ?? null);
         setBlocked(out.blocked ?? null);
@@ -69,11 +71,11 @@ function useBookings() {
     void refetch();
   }, [refetch]);
   useRealtime("lessons-changed", refetch);
-  return { rpc, rows, today, daysOff, calendarBusy, calendar, instructors, place, drafting, rules, blocked, whatsapp, error, report, refetch, clearError: () => setError(null) };
+  return { rpc, rows, today, daysOff, calendarBusy, oneDay, calendar, instructors, place, drafting, rules, blocked, whatsapp, error, report, refetch, clearError: () => setError(null) };
 }
 
 export function LessonsPage({ subPath }: { subPath: string }) {
-  const { rpc, rows, today, daysOff, calendarBusy, calendar, instructors, place, drafting, rules, blocked, whatsapp, error, report, refetch, clearError } = useBookings();
+  const { rpc, rows, today, daysOff, calendarBusy, oneDay, calendar, instructors, place, drafting, rules, blocked, whatsapp, error, report, refetch, clearError } = useBookings();
   const nav = useBbNavigate();
   // `from`: the view this booking was opened from, kept in the address, so Back returns there (never history.back()).
   const { id: selected, view, board, day, from, money } = parseRoute(subPath);
@@ -107,6 +109,7 @@ export function LessonsPage({ subPath }: { subPath: string }) {
       today={today}
       daysOff={daysOff}
       calendarBusy={calendarBusy}
+      oneDay={oneDay}
       availability={calendar.on}
       board={board}
       day={day}

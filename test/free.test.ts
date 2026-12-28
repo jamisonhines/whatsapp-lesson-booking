@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { calendarDays, daySlots, farLessons } from "../src/free";
+import { calendarDays, daySlots, farLessons, pairBlocks } from "../src/free";
 import { FRIEND_RULES, pb, TEST_RULES } from "./helpers/rules";
 
 const b = (id: string, client: string, slots: unknown[], sample = false) =>
@@ -183,5 +183,49 @@ describe("farLessons (review I3)", () => {
   test("real lessons dated after the Calendar's last day, so a mistyped year is still in sight", () => {
     const r = farLessons([b("a-2027-01", "A", [lesson("l1", "2072-01-22", "10:00"), lesson("l2", "2027-01-22", "10:00"), lesson("l3", "2073-01-01", "10:00", "cancelled")]), b("s-2027-01", "S", [lesson("l1", "2072-01-22", "10:00")], true)], "2028-01-31");
     expect(r).toEqual([{ bookingId: "a-2027-01", client: "A", lessonId: "l1", sport: "ski", date: "2072-01-22", far: true }]);
+  });
+});
+
+// 2027-01-11 is a Monday, 2027-01-15 the Friday of that week.
+describe("pairBlocks: one day of a pair per week", () => {
+  const rule = { days: ["mon", "fri"] as ["mon", "fri"], prefer: "mon" as const };
+  const one = (date: string, status = "booked", sample = false) => b("anna-smith-2027-01", "Anna Smith", [lesson("l1", date, "10:00", status)], sample);
+  const block = (date: string) => ({ date, from: null, to: null, what: "Blocked: one of Mon/Fri" });
+  const week = (...bookings: ReturnType<typeof b>[]) => pairBlocks(bookings, rule, "2027-01-11", "2027-01-17");
+
+  test("booked Friday blocks that week's Monday", () => {
+    expect(week(one("2027-01-15"))).toEqual([block("2027-01-11")]);
+  });
+  test("requested and offered do not close the pair", () => {
+    expect(week(one("2027-01-15", "requested"), one("2027-01-11", "offered"))).toEqual([]);
+  });
+  test("done and paid close it", () => {
+    expect(week(one("2027-01-15", "done"))).toEqual([block("2027-01-11")]);
+    expect(week(one("2027-01-11", "paid"))).toEqual([block("2027-01-15")]);
+  });
+  test("sample and cancelled never count", () => {
+    expect(week(one("2027-01-15", "booked", true), one("2027-01-11", "cancelled"))).toEqual([]);
+  });
+  test("weeks are Monday to Sunday", () => {
+    expect(pairBlocks([one("2027-01-18")], rule, "2027-01-11", "2027-01-24")).toEqual([block("2027-01-22")]);
+    // A Sunday ends its week: the Sunday/Saturday pair of 16 and 17 January.
+    expect(pairBlocks([one("2027-01-17")], { days: ["sat", "sun"], prefer: null }, "2027-01-09", "2027-01-24").map((d) => d.date)).toEqual(["2027-01-16"]);
+  });
+  test("two bookings on one day block the other once; several weeks come sorted", () => {
+    expect(pairBlocks([one("2027-01-22"), one("2027-01-15"), one("2027-01-15")], rule, "2027-01-11", "2027-01-24")).toEqual([block("2027-01-11"), block("2027-01-18")]);
+  });
+  test("only days inside the range", () => {
+    expect(pairBlocks([one("2027-01-15")], rule, "2027-01-12", "2027-01-17")).toEqual([]);
+  });
+  test("both days held: nothing blocked", () => {
+    expect(week(one("2027-01-11"), one("2027-01-15"))).toEqual([]);
+  });
+  test("no rule: no blocks", () => {
+    expect(pairBlocks([one("2027-01-15")], null, "2027-01-11", "2027-01-17")).toEqual([]);
+  });
+  test("daySlots with the block reads off with that note", () => {
+    const bookings = [one("2027-01-15")];
+    const r = daySlots(bookings, week(...bookings), "2027-01-11", "2027-01-17", TEST_RULES);
+    expect(at(r, "2027-01-11", "10:00")).toEqual({ date: "2027-01-11", start: "10:00", state: "off", note: "Blocked: one of Mon/Fri" });
   });
 });
