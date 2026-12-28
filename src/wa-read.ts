@@ -685,7 +685,8 @@ export async function studyRead(skip: string[], perChat: number, opts: ReadOpts 
       opts.signal,
     );
     // In a group, the message before may be by someone on the skip list: it is never sent. A
-    // writer who can't be told apart counts as one while the skip list has anything on it.
+    // writer who can't be told apart counts as one while the skip list has anything on it, and a
+    // writer whose number is unknown counts as one while the list holds a number.
     const inGroup = (r: (typeof rows)[number]) => unitOf.get(Number(r.chat))?.kind === "group" && Number(r.beforeMine) !== 1 && typeof r.before === "string";
     const writers = [...new Set(rows.filter(inGroup).map((r) => Number(r.beforeMember)).filter((pk) => Number.isInteger(pk) && pk > 0))];
     const skippedWriter = new Set<number>();
@@ -693,12 +694,31 @@ export async function studyRead(skip: string[], perChat: number, opts: ReadOpts 
       const members = await query<MemberRow>(sqlite3, chatDb, `SELECT ${memberColumns} FROM ZWAGROUPMEMBER WHERE Z_PK IN (${writers.join(",")})`, opts.signal);
       const ids = members.map((m) => m.jid).filter(isPersonJid);
       const [found, lidPhone] = await Promise.all([personNames(sqlite3, folder, chatDb, ids, opts.signal), lidPhones(sqlite3, folder, ids.filter((j) => JID_LID.test(j)), opts.signal)]);
+      const phoneOfMember = (j: string) => (JID_PHONE.test(j) ? j.slice(0, j.indexOf("@")) : (lidPhone.get(j) ?? null));
+      // Every name they set for themselves, under their own id or their phone id: personNames gives one name only.
+      const pushed = new Map<string, string[]>();
+      const pushIds = [...ids, ...ids.flatMap((j) => (phoneOfMember(j) === null ? [] : [`${phoneOfMember(j)}@s.whatsapp.net`]))];
+      if (pushIds.length > 0) {
+        try {
+          for (const r of await query<{ jid: unknown; name: unknown }>(sqlite3, chatDb, `SELECT ZJID AS jid, ZPUSHNAME AS name FROM ZWAPROFILEPUSHNAME WHERE ZJID IN (${sqlJids(pushIds)})`, opts.signal)) {
+            const name = cleanName(r.name);
+            if (typeof r.jid === "string" && name !== null) pushed.set(r.jid, [...(pushed.get(r.jid) ?? []), name]);
+          }
+        } catch {
+          // no push-name table in this WhatsApp version
+        }
+      }
       const known = new Set(members.map((m) => Number(m.pk)));
       for (const pk of writers) if (!known.has(pk)) skippedWriter.add(pk);
       for (const m of members) {
-        const phone = m.jid === null ? null : JID_PHONE.test(m.jid) ? m.jid.slice(0, m.jid.indexOf("@")) : (lidPhone.get(m.jid) ?? null);
-        const names = [cleanName(m.contact), m.jid === null ? undefined : found.get(m.jid)].filter((n): n is string => typeof n === "string");
-        if (m.jid === null || onSkipList(names, phone)) skippedWriter.add(Number(m.pk));
+        if (m.jid === null) {
+          skippedWriter.add(Number(m.pk));
+          continue;
+        }
+        const phone = phoneOfMember(m.jid);
+        const byPhone = phone === null ? [] : (pushed.get(`${phone}@s.whatsapp.net`) ?? []);
+        const names = [cleanName(m.contact), found.get(m.jid), ...(pushed.get(m.jid) ?? []), ...byPhone].filter((n): n is string => typeof n === "string");
+        if (onSkipList(names, phone) || (phone === null && numbers.length > 0)) skippedWriter.add(Number(m.pk));
       }
     }
     for (const r of rows) {
@@ -712,12 +732,20 @@ export async function studyRead(skip: string[], perChat: number, opts: ReadOpts 
   }
 
   const iso = (t: number | null) => (t === null ? null : appleToIso(t));
+  /** Past NAMES_MAX, the names the chat's samples mention (a word of 3+ letters) are kept first, for the leak check. */
+  const cappedNames = (u: StudyUnit): string[] => {
+    if (u.names.length <= NAMES_MAX) return u.names;
+    const nameWords = (t: string) => (t.normalize("NFC").toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? []).filter((w) => [...w].length >= 3);
+    const said = new Set((samples.get(u) ?? []).flatMap((x) => [x.before ?? "", x.mine]).flatMap(nameWords));
+    const mentioned = (n: string) => nameWords(n).some((w) => said.has(w));
+    return [...u.names.filter(mentioned), ...u.names.filter((n) => !mentioned(n))].slice(0, NAMES_MAX);
+  };
   const chats = chosen.map((u) => ({
     kind: u.kind,
     phone: u.phone,
     jid: u.jid,
     title: u.title,
-    names: u.names.slice(0, NAMES_MAX),
+    names: cappedNames(u),
     mine: u.mine,
     theirs: u.theirs,
     firstAt: iso(u.first),

@@ -159,6 +159,65 @@ describe("studyRead", () => {
     expect((await studyRead([], 20, { folder: shared })).chats.find((c) => c.jid === G)!.samples.map((x) => x.before)).toEqual(["Got it 4", "Who wrote this?", "Eve asks", "Dan's secret", "Ben's secret"]);
   });
 
+  test("a group writer whose push name is on the skip list is never sent, a private chat name aside", async () => {
+    const G = "120363000011@g.us";
+    const shared = makeWaDb({
+      sessions: [
+        { pk: 1, jid: G, name: "Snowpeak crew", type: 1 },
+        { pk: 2, jid: jid(BEN), name: "Ben Jones", type: 0 },
+        { pk: 3, jid: jid(DAN), name: "Dan Brown", type: 0 },
+      ],
+      messages: [
+        { pk: 1, chat: 1, fromMe: false, text: "Ben's secret", at: "2026-12-01T08:00:00Z", member: 1 },
+        { pk: 2, chat: 1, fromMe: true, text: "Got it 1", at: "2026-12-01T09:00:00Z" },
+        { pk: 3, chat: 1, fromMe: false, text: "Dan's secret", at: "2026-12-02T08:00:00Z", member: 2 },
+        { pk: 4, chat: 1, fromMe: true, text: "Got it 2", at: "2026-12-02T09:00:00Z" },
+        { pk: 5, chat: 1, fromMe: false, text: "Eve asks", at: "2026-12-03T08:00:00Z", member: 3 },
+        ...many(1, 4, true, "2026-12-03T09:00:00Z", "Got it more"),
+      ],
+      lids: [["888000111@lid", DAN]],
+      members: [
+        { pk: 1, chat: 1, jid: jid(BEN), contact: null },
+        { pk: 2, chat: 1, jid: "888000111@lid", contact: null },
+        { pk: 3, chat: 1, jid: jid("15550005555"), contact: "Eve Stone" },
+      ],
+      // Ben's push name under his phone id; Dan's under his phone id while he writes as @lid.
+      pushNames: [
+        [jid(BEN), "Benny"],
+        [jid(DAN), "Danny"],
+      ],
+    });
+    const studied = await studyRead(["benny", "danny"], 20, { folder: shared });
+    expect(JSON.stringify(studied)).not.toMatch(/secret/);
+    expect(studied.chats.find((c) => c.jid === G)!.samples.some((x) => x.before === "Eve asks")).toBe(true);
+  });
+
+  test("an @lid writer whose number is unknown is never sent while the skip list holds a number", async () => {
+    const G = "120363000012@g.us";
+    const shared = makeWaDb({
+      sessions: [{ pk: 1, jid: G, name: "Snowpeak crew", type: 1 }],
+      messages: [{ pk: 1, chat: 1, fromMe: false, text: "Who am I", at: "2026-12-01T08:00:00Z", member: 1 }, ...many(1, 5, true, "2026-12-01T09:00:00Z", "Got it")],
+      members: [{ pk: 1, chat: 1, jid: "777000999@lid", contact: "Finn" }],
+    });
+    const before = async (skip: string[]) => (await studyRead(skip, 20, { folder: shared })).chats[0].samples.at(-1)!.before;
+    expect(await before(["+1 555 000 4444"])).toBeNull();
+    // Only names on the list: a name that does not match keeps it.
+    expect(await before(["ben"])).toBe("Who am I");
+  });
+
+  test("names a group's samples mention stay within the cap", async () => {
+    const G = "120363000013@g.us";
+    const letters = (i: number) => `Zo${"abcdefghijklmnopqrstuvwxyz"[Math.floor(i / 26) % 26]}${"abcdefghijklmnopqrstuvwxyz"[i % 26]}${"abcdefghijklmnopqrstuvwxyz"[Math.floor(i / 676)]}`;
+    const big = makeWaDb({
+      sessions: [{ pk: 1, jid: G, name: "Big group", type: 1 }],
+      messages: [...many(1, 4, true, "2026-12-01T08:00:00Z"), { pk: 9999, chat: 1, fromMe: true, text: `Thanks ${letters(590)}!`, at: "2026-12-10T08:00:00Z" }],
+      members: Array.from({ length: 600 }, (_, i) => ({ pk: i + 1, chat: 1, jid: jid(`1555100${String(i).padStart(4, "0")}`), contact: letters(i) })),
+    });
+    const names = (await studyRead([], 20, { folder: big })).chats[0].names;
+    expect(names).toHaveLength(NAMES_MAX);
+    expect(names).toContain(letters(590));
+  });
+
   test("a group with more members than the cap still reads, its names capped", async () => {
     const G = "120363000010@g.us";
     const big = makeWaDb({
