@@ -23,6 +23,8 @@ let data: string;
 let fake: ReturnType<typeof createFakePluginHost>;
 /** Per Mac: the newest message per asked key (phone digits or group id), an error, or a partial answer. Missing: not connected. */
 let macs: Record<string, { chats?: Record<string, { at: string; fromMe: boolean }>; error?: Error; partial?: boolean }>;
+/** What a Mac says about a send it was handed (sendResult); unset: it doesn't answer. */
+let sendResult: { state: string; code: string | null; pressed: boolean | null } | undefined;
 
 const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 const real = (id: string, whatsapp: string) =>
@@ -41,6 +43,10 @@ async function start(o: { on?: boolean; readMacs?: string; claude?: string } = {
       const m = macs[call.hostId];
       if (m === undefined) throw new Error("not connected");
       if (m.error !== undefined) throw m.error;
+      if (call.method === "sendResult") {
+        if (sendResult === undefined) throw new Error("no answer");
+        return sendResult;
+      }
       if (call.method === "readChat") {
         const at = m.chats?.[call.input.phone!]?.at ?? ago(5);
         const jid = `${call.input.phone}@s.whatsapp.net`;
@@ -65,6 +71,7 @@ beforeEach(() => {
   writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$@" > "${root}/args"\necho '<draft>Hi</draft>'\n`);
   chmodSync(bin, 0o755);
   macs = {};
+  sendResult = undefined;
   // Only the intervals are fake: the tick is driven by hand; Date and setTimeout stay real.
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 });
@@ -228,8 +235,6 @@ describe("one auto run", () => {
     expect(mark).toMatchObject({ outcome: "drafted", reason: null });
     expect(readdirSync(runsFolder())).toEqual([`${mark.runId}.json`]);
     expect(JSON.parse(readFileSync(join(runsFolder(), `${mark.runId}.json`), "utf8"))).toMatchObject({ outcome: "drafted", bookingId: "cara-2026-12", tab: "g1" });
-    // A second run waits for the auto draft to be used (Task 8 replaces it).
-    expect((await cli("auto", "run", "cara-2026-12")).stdout).toBe("skipped: auto draft not used yet");
     expect(hostCalls().filter((c) => SENDS_OR_CREATES(c.method))).toEqual([]);
   });
 
@@ -358,5 +363,208 @@ describe("one auto run", () => {
     await sleep(100);
     expect(await cli("auto", "run", "cara-2026-12")).toMatchObject({ exitCode: 1, stderr: "An auto draft is being written. Try again in a minute." });
     expect(await first).toMatchObject({ exitCode: 1, stderr: "The AI stopped with an error." });
+  });
+});
+
+describe("taking back what an unused auto draft changed", () => {
+  const ID = "cara-2026-12";
+  const week = () => addDays(todayIn("Asia/Dubai"), 7);
+  const today = () => todayIn("Asia/Dubai");
+  const call = (method: string, input: unknown) => fake.harness.behavior.callRpc(method, input);
+  const show = async () => JSON.parse((await cli("show", ID, "--json")).stdout!) as { draft: string | null; slots: { id: string; date: string | null; start: string | null; status: string }[]; notes: string };
+  const runs = (): { id: string; outcome: string; undone: string | null; added: { lessonId: string }[] }[] =>
+    existsSync(runsFolder()) ? readdirSync(runsFolder()).map((f) => JSON.parse(readFileSync(join(runsFolder(), f), "utf8"))) : [];
+  const run = (id: string) => runs().find((r) => r.id === id)!;
+  const sends = () => join(data, "plugins", "lessons", "data", "sends");
+  const sendRow = (state: string, over: Record<string, unknown> = {}) => {
+    mkdirSync(sends(), { recursive: true });
+    const row = { send_id: "saaaaaaaaaaaaaaaaaaaa", bookingId: ID, hostId: AIR, mac: "MacBook Air", chatJid: `${CARA}@s.whatsapp.net`, text: "Hi", textHash: "x", dry: false, createdAt: ago(1), handedAt: null, code: null, finishedAt: null, state, ...over };
+    writeFileSync(join(sends(), `${row.send_id}.json`), JSON.stringify(row));
+  };
+  /** One auto run through the CLI that drafted; returns its run id. */
+  const drafted = async () => {
+    const out = await cli("auto", "run", ID);
+    expect(out.stdout).toMatch(/^drafted/);
+    return handled()[`p:${CARA}`].runId!;
+  };
+  const tookBack = (date: string) => `- ${today()}: Auto: took back ${shortDate(date)} 10:00, draft not used`;
+
+  test("clearing the auto draft on the page takes back its lesson with a dated note", async () => {
+    await start({ claude: fakeClaude(bins, [offer(week())]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const runId = await drafted();
+    const b = await show();
+    await call("booking_patch", { id: ID, patch: { draft: null }, baseDraft: b.draft });
+    const after = await show();
+    expect(after.draft).toBeNull();
+    expect(after.slots.map((l) => l.id)).toEqual(["l1"]);
+    expect(after.notes).toContain(tookBack(week()));
+    expect(run(runId).undone).toBe("cleared");
+    expect(hostCalls().filter((c) => SENDS_OR_CREATES(c.method))).toEqual([]);
+  });
+
+  test("clearing it with the CLI takes back a moved lesson to how it was", async () => {
+    const w = week();
+    const move = JSON.stringify({ reply: "Hi Cara! How about 10:00 that day?", no_reply_reason: null, lessons: [{ action: "set", lesson: "l1", date: w, start: "10:00", status: "offered" }], note: null, left_for_you: null });
+    await start({ claude: fakeClaude(bins, [move]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const runId = await drafted();
+    expect((await show()).slots).toEqual([expect.objectContaining({ id: "l1", date: w, start: "10:00", status: "offered" })]);
+    expect((await cli("set", ID, "draft=")).exitCode).toBe(0);
+    const after = await show();
+    expect(after.draft).toBeNull();
+    expect(after.slots).toEqual([expect.objectContaining({ id: "l1", date: null, start: null, status: "requested" })]);
+    expect(after.notes).toContain(`- ${today()}: Auto: took back l1 at ${shortDate(w)} 10:00 (now no date, Requested), draft not used`);
+    expect(run(runId).undone).toBe("cleared");
+  });
+
+  test("clearing a draft you edited takes nothing back", async () => {
+    await start({ claude: fakeClaude(bins, [offer(week())]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const runId = await drafted();
+    const b = await show();
+    await call("booking_patch", { id: ID, patch: { draft: "Hi Cara! 10:00 works, see you." }, baseDraft: b.draft });
+    await call("booking_patch", { id: ID, patch: { draft: null }, baseDraft: "Hi Cara! 10:00 works, see you." });
+    const after = await show();
+    expect(after.draft).toBeNull();
+    expect(after.slots.map((l) => l.id)).toEqual(["l1", "l2"]);
+    expect(after.notes).not.toContain("took back");
+    expect(run(runId).undone).toBeNull();
+  });
+
+  test("a second run takes back the first run's offer before adding its own", async () => {
+    const w8 = addDays(today(), 8);
+    await start({ claude: fakeClaude(bins, [offer(week()), offer(w8)]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const first = await drafted();
+    expect(await cli("auto", "run", ID)).toMatchObject({ exitCode: 0, stdout: `drafted\nAuto added: ${shortDate(w8)}, 10:00, Offered` });
+    const after = await show();
+    expect(after.slots.filter((l) => l.status === "offered")).toEqual([expect.objectContaining({ date: w8, start: "10:00" })]);
+    expect(after.slots.some((l) => l.date === week())).toBe(false);
+    expect(after.notes).toContain(tookBack(week()));
+    expect(after.notes).toContain(`Auto: added ${shortDate(w8)} 10:00 (Offered).`);
+    expect(after.notes.indexOf(tookBack(week()))).toBeLessThan(after.notes.indexOf(`Auto: added ${shortDate(w8)}`));
+    expect(after.draft).toBe("Hi Cara! How about 10:00 that day?");
+    expect(run(first).undone).toBe("replaced");
+    const second = handled()[`p:${CARA}`].runId!;
+    expect(run(second)).toMatchObject({ outcome: "drafted", undone: null });
+  });
+
+  test("a replacing run with no reply also clears the old auto draft", async () => {
+    const quiet = JSON.stringify({ reply: null, no_reply_reason: "They only said thanks.", lessons: [], note: null, left_for_you: null });
+    await start({ claude: fakeClaude(bins, [offer(week()), quiet]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const first = await drafted();
+    expect((await cli("auto", "run", ID)).stdout).toBe("no-reply: They only said thanks.");
+    const after = await show();
+    expect(after.draft).toBeNull();
+    expect(after.slots.map((l) => l.id)).toEqual(["l1"]);
+    expect(after.notes).toContain(tookBack(week()));
+    expect(run(first).undone).toBe("replaced");
+  });
+
+  test("you answered from your phone: lessons taken back, auto draft cleared", async () => {
+    await start({ on: true, claude: fakeClaude(bins, [offer(week())]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const runId = await drafted();
+    macs[AIR] = { chats: { [CARA]: { at: new Date().toISOString(), fromMe: true } } };
+    tick();
+    await until(() => bookingFile().includes("took back"));
+    await until(() => run(runId).undone !== null);
+    const after = await show();
+    expect(after.draft).toBeNull();
+    expect(after.slots.map((l) => l.id)).toEqual(["l1"]);
+    expect(after.notes).toContain(tookBack(week()));
+    expect(run(runId).undone).toBe("answered-elsewhere");
+    expect(logs()).toContain(`Auto drafts: ${ID} answered elsewhere`);
+    expect(logs()).not.toContain(CARA);
+    expect(hostCalls().filter((c) => SENDS_OR_CREATES(c.method))).toEqual([]);
+  });
+
+  test("a page send in flight: nothing taken back", async () => {
+    await start({ on: true, claude: fakeClaude(bins, [offer(week())]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const runId = await drafted();
+    const before = bookingFile();
+    macs[AIR] = { chats: { [CARA]: { at: new Date().toISOString(), fromMe: true } } };
+    let looks = hostCalls().filter((c) => c.method === "newest").length;
+    for (const state of ["handing", "handed", "unknown"]) {
+      sendRow(state);
+      tick();
+      looks += 2;
+      await until(() => hostCalls().filter((c) => c.method === "newest").length === looks);
+      await sleep(200);
+      expect(bookingFile()).toBe(before);
+      expect(run(runId).undone).toBeNull();
+    }
+    // Once it failed (long enough ago), the phone answer counts.
+    sendRow("failed", { finishedAt: ago(5) });
+    tick();
+    await until(() => bookingFile().includes("took back"));
+  });
+
+  test("sent within 2 minutes: nothing taken back", async () => {
+    await start({ on: true, claude: fakeClaude(bins, [offer(week())]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const runId = await drafted();
+    const before = bookingFile();
+    macs[AIR] = { chats: { [CARA]: { at: new Date().toISOString(), fromMe: true } } };
+    sendRow("sent", { finishedAt: ago(1) });
+    tick();
+    await until(() => hostCalls().filter((c) => c.method === "newest").length === 2);
+    await sleep(200);
+    expect(bookingFile()).toBe(before);
+    expect(run(runId).undone).toBeNull();
+  });
+
+  test("a page send of the auto draft: nothing taken back", async () => {
+    const claude = fakeClaude(bins, [offer(week())]);
+    await start({ claude });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    const runId = await drafted();
+    const text = (await show()).draft!;
+    // The page handed the draft to the Air; the plugin restarts and reads its result (afterSent).
+    await fake.harness.lifecycle.dispose();
+    sendRow("handed", { text, handedAt: new Date().toISOString() });
+    sendResult = { state: "sent", code: "ok", pressed: true };
+    await start({ claude });
+    await until(() => bookingFile().includes("Sent from the MacBook Air"));
+    const after = await show();
+    expect(after.draft).toBeNull();
+    expect(after.slots.map((l) => l.id)).toEqual(["l1", "l2"]);
+    expect(after.notes).not.toContain("took back");
+    expect(run(runId).undone).toBeNull();
+  });
+
+  test("auto run refuses while a send on the booking may still go out", async () => {
+    const claude = fakeClaude(bins, [offer(week())]);
+    await start({ claude });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    for (const state of ["handing", "handed", "unknown"]) {
+      sendRow(state);
+      expect(await cli("auto", "run", ID)).toMatchObject({ exitCode: 1, stderr: "An auto draft is being written. Try again in a minute." });
+    }
+    expect(existsSync(join(dirname(claude), "stdin-0"))).toBe(false);
+  });
+
+  test("a run record that can't be saved is kept: the run isn't repeated and its lesson can still be taken back", async () => {
+    await start({ on: true, claude: fakeClaude(bins, [offer(week())]) });
+    mkdirSync(runsFolder(), { recursive: true });
+    chmodSync(runsFolder(), 0o500);
+    try {
+      macs[AIR] = { chats: { [CARA]: { at: ago(5), fromMe: false } } };
+      tick();
+      await until(() => existsSync(handledFile()) && handled()[`p:${CARA}`]?.outcome === "drafted");
+      expect(logs()).toContain("could not be saved");
+      expect(logs()).not.toContain("could not be drafted");
+      const b = await show();
+      expect(b.slots.map((l) => l.id)).toEqual(["l1", "l2"]);
+      await call("booking_patch", { id: ID, patch: { draft: null }, baseDraft: b.draft });
+      const after = await show();
+      expect(after.slots.map((l) => l.id)).toEqual(["l1"]);
+      expect(after.notes).toContain(tookBack(week()));
+    } finally {
+      chmodSync(runsFolder(), 0o700);
+    }
   });
 });

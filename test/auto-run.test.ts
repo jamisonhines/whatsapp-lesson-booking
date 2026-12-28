@@ -26,6 +26,8 @@ let prompts: string[];
 let calls: string[];
 /** Runs just before the draft is written: a test can change the file there. */
 let beforeDraft: () => void;
+/** Earlier runs' records, as the server keeps them. */
+let saved: RunRecord[];
 
 const fileText = (client: string, phone: string, extra = "") =>
   `---\nformat: 2\nclient: "${client}"\nwhatsapp: "+${phone}"\nsport: "ski"\nguests: [{"id":"g1","name":"${client}","whatsapp":"+${phone}","level":null}]\nslots: [{"id":"l1","date":null,"start":null,"status":"requested","sport":"ski","guests":["g1"]}]\n${extra}email: null\nsample: false\ncreated: "2026-12-30T08:00:00Z"\nupdated: "2026-12-30T08:00:00Z"\n---\n\n## Notes\n`;
@@ -80,6 +82,15 @@ const deps = (): AutoDeps => ({
     const note = undoNote(record, plan);
     if (note !== null) await addBookingNote(dir, record.bookingId, note, TODAY, NOW, TEST_RULES);
     record.undone = why;
+    return "done";
+  },
+  runFor: async (id, hash) => saved.filter((r) => r.bookingId === id && r.draftHash === hash).at(-1) ?? null,
+  clearDraft: async (id, text) => {
+    calls.push("clear");
+    const b = await read(id);
+    if (b.draft !== text || draftSource(b) !== "auto") return false;
+    await patchBooking(dir, id, { draft: null }, { baseDraft: text, now: NOW }, TEST_RULES);
+    return true;
   },
 });
 
@@ -90,6 +101,7 @@ beforeEach(() => {
   prompts = [];
   calls = [];
   beforeDraft = () => {};
+  saved = [];
 });
 
 describe("autoRun", () => {
@@ -224,5 +236,98 @@ describe("autoRun", () => {
     for (const word of ["Zed", "zed-other", "9995550109"]) expect(prompts[0]).not.toContain(word);
     // Zed's asked-for time shows without a name.
     expect(prompts[0]).toContain("10:00 open, also asked for by someone else");
+  });
+
+  test("a take back whose note can't be saved says the lessons went back", async () => {
+    outputs = [answer({ lessons: [OFFER] })];
+    beforeDraft = () => {
+      const path = join(dir, "cara-2027-01.md");
+      writeFileSync(path, readFileSync(path, "utf8").replace("email: null\n", 'draft: "My own words"\nemail: null\n'));
+    };
+    const d = deps();
+    const takeBack = d.takeBack;
+    d.takeBack = async (record, why) => {
+      await takeBack(record, why);
+      return "note-failed";
+    };
+    const r = await autoRun(d, CHAT);
+    expect(r).toMatchObject({ outcome: "skipped", reason: "you saved a draft meanwhile; its lessons were taken back, but the note saying so could not be saved", undone: "cleared" });
+  });
+
+  test("a take back that fails leaves the run open", async () => {
+    outputs = [answer({ lessons: [OFFER] })];
+    beforeDraft = () => {
+      const path = join(dir, "cara-2027-01.md");
+      writeFileSync(path, readFileSync(path, "utf8").replace("email: null\n", 'draft: "My own words"\nemail: null\n'));
+    };
+    const d = deps();
+    d.takeBack = async () => {
+      throw new Error("disk full");
+    };
+    const r = await autoRun(d, CHAT);
+    expect(r).toMatchObject({ outcome: "skipped", reason: "you saved a draft meanwhile; its lessons could not be taken back", undone: null });
+  });
+});
+
+describe("autoRun over an untouched auto draft", () => {
+  /** A first run that drafted an offer for Jan 11, its record saved. */
+  const first = async () => {
+    outputs = [answer({ lessons: [OFFER] })];
+    const r = await autoRun(deps(), CHAT);
+    expect(r.outcome).toBe("drafted");
+    saved.push(r);
+    calls = [];
+    return r;
+  };
+
+  test("the earlier run is taken back first, then the run drafts from a fresh read", async () => {
+    const r1 = await first();
+    outputs = [answer({ reply: "Hi Cara! Jan 12 at 10:00 then?", lessons: [{ ...OFFER, date: "2027-01-12" }] })];
+    const r2 = await autoRun(deps(), CHAT);
+    expect(r2).toMatchObject({ outcome: "drafted", added: [{ lessonId: "l2", date: "2027-01-12" }] });
+    expect(calls).toEqual(["takeBack replaced", "model", "lessons", "note", "draft"]);
+    expect(r1.undone).toBe("replaced");
+    // The prompt came from the read after the take back: Jan 11 is open again.
+    expect(prompts.at(-1)).toContain("Mon 11 Jan: 10:00 open");
+    const b = await read();
+    expect(b.slots.map((l) => [l.id, l.date])).toEqual([["l1", null], ["l2", "2027-01-12"]]);
+    expect(b.draft).toBe("Hi Cara! Jan 12 at 10:00 then?");
+  });
+
+  test("ending without a draft clears the old auto draft too", async () => {
+    await first();
+    outputs = [answer({ reply: null, no_reply_reason: "They only said thanks." })];
+    const r2 = await autoRun(deps(), CHAT);
+    expect(r2).toMatchObject({ outcome: "no-reply" });
+    expect(calls).toEqual(["takeBack replaced", "model", "clear"]);
+    const b = await read();
+    expect(b.draft).toBeNull();
+    expect(b.slots.map((l) => l.id)).toEqual(["l1"]);
+  });
+
+  test("a model error after the take back clears the old auto draft, then throws", async () => {
+    await first();
+    await expect(autoRun(deps(), CHAT)).rejects.toThrow("The AI stopped with an error.");
+    expect(calls).toEqual(["takeBack replaced", "model", "clear"]);
+    expect((await read()).draft).toBeNull();
+  });
+
+  test("no record of the run that wrote it: skipped, nothing taken back", async () => {
+    await first();
+    saved = [];
+    const r2 = await autoRun(deps(), CHAT);
+    expect(r2).toMatchObject({ outcome: "skipped", reason: "the auto draft's run is not on record" });
+    expect(calls).toEqual([]);
+  });
+
+  test("the take back fails: skipped, the old draft and its lessons stay", async () => {
+    await first();
+    const d = deps();
+    d.takeBack = async () => {
+      throw new Error("disk full");
+    };
+    const r2 = await autoRun(d, CHAT);
+    expect(r2).toMatchObject({ outcome: "skipped", reason: "the auto draft's lessons could not be taken back" });
+    expect((await read()).slots.map((l) => l.id)).toEqual(["l1", "l2"]);
   });
 });

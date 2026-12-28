@@ -1,6 +1,7 @@
 // One auto run for one due chat: read the booking and its chats, ask the model once, and apply what
 // passes planApply through the store (one lessons write against the first read), then the note, then
 // the draft last. Nothing half done stays: a draft that can't be saved takes the run's lessons back.
+// Over an untouched auto draft, the run that wrote it is taken back first, so offers never stack.
 // Every file read and write goes through `deps`, so the server holds the queues and a test the fakes.
 import { CHANGED_MEANWHILE, lessonsFingerprint, type Booking } from "../booking";
 import { bookingChats, DRAFT_CHAT_WENT, type ChatTab } from "../chats";
@@ -40,8 +41,19 @@ export type AutoDeps = {
   addNote(bookingId: string, text: string): Promise<void>;
   /** Saves the draft by "auto"; refuses when the draft or its chat changed since `expected`. */
   writeDraft(bookingId: string, text: string, expected: { draft: string | null; draftFor: string; draftChat: DraftTarget }): Promise<Booking>;
-  takeBack(record: RunRecord, why: RunRecord["undone"]): Promise<void>;
+  /**
+   * Takes back what run `record` changed that is still as it left it, and sets `record.undone`.
+   * Throws when the lessons could not be taken back (then nothing changed and `undone` stays null).
+   */
+  takeBack(record: RunRecord, why: NonNullable<RunRecord["undone"]>): Promise<TakenBack>;
+  /** The booking's newest run whose draft had this draftHash; null when none is on record. */
+  runFor(bookingId: string, hash: string): Promise<RunRecord | null>;
+  /** Clears the draft only while it is still this very text by auto; false when it is not. */
+  clearDraft(bookingId: string, text: string): Promise<boolean>;
 };
+
+/** A take back that went through: "note-failed" when its lessons went back but the dated note could not be saved. */
+export type TakenBack = "done" | "note-failed";
 
 const errorText = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
 
@@ -92,9 +104,41 @@ export async function autoRun(deps: AutoDeps, chat: WatchedChat & { at: string }
   const refused = unwritable(b);
   if (refused !== null) return ended(record, "skipped", refused);
   if (!mayAutoReplace(b)) return ended(record, "skipped", DRAFT_WHY[draftSource(b) as keyof typeof DRAFT_WHY]);
-  // Task 8 replaces this skip: take the earlier run back, then read the booking again and draft from that read.
-  if (draftSource(b) === "auto") return ended(record, "skipped", "auto draft not used yet");
+  if (draftSource(b) === "auto") return replace(deps, record, chat, b);
   return draftFrom(deps, record, chat, b);
+}
+
+/**
+ * Over an untouched auto draft: the run that wrote it is taken back first ("replaced"), then the
+ * booking is read again and the run drafts from that read. A run that then ends without a draft of its
+ * own (no reply, skipped, or an error) clears the old draft too, only while it is still that very text,
+ * so Send can never send an offer the booking no longer holds.
+ */
+async function replace(deps: AutoDeps, record: RunRecord, chat: WatchedChat & { at: string }, b: Booking): Promise<RunRecord> {
+  const old = b.draft as string;
+  const prior = await deps.runFor(b.id, draftHash(old));
+  if (prior === null) return ended(record, "skipped", "the auto draft's run is not on record");
+  // A run already taken back (its draft could not be cleared then) has nothing left to take.
+  if (prior.undone === null) {
+    try {
+      await deps.takeBack(prior, "replaced");
+    } catch {
+      return ended(record, "skipped", "the auto draft's lessons could not be taken back");
+    }
+  }
+  let out: RunRecord;
+  try {
+    const fresh = await deps.readBooking(b.id);
+    const refused = unwritable(fresh);
+    if (refused !== null) out = ended(record, "skipped", refused);
+    else if (!mayAutoReplace(fresh)) out = ended(record, "skipped", DRAFT_WHY[draftSource(fresh) as keyof typeof DRAFT_WHY]);
+    else out = await draftFrom(deps, record, chat, fresh);
+  } catch (cause) {
+    await deps.clearDraft(b.id, old).catch(() => false);
+    throw cause;
+  }
+  if (out.outcome !== "drafted") await deps.clearDraft(b.id, old).catch(() => false);
+  return out;
 }
 
 function ended(record: RunRecord, outcome: RunRecord["outcome"], reason: string | null): RunRecord {
@@ -137,12 +181,13 @@ async function draftFrom(deps: AutoDeps, record: RunRecord, chat: WatchedChat & 
 
   /** Takes back what this run already wrote, and ends it skipped. A take back that fails leaves the record open for a later one. */
   const giveBack = async (reason: string) => {
+    let taken: TakenBack;
     try {
-      await deps.takeBack(record, "cleared");
+      taken = await deps.takeBack(record, "cleared");
     } catch {
       return ended(record, "skipped", `${reason}; its lessons could not be taken back`);
     }
-    return ended(record, "skipped", reason);
+    return ended(record, "skipped", taken === "note-failed" ? `${reason}; its lessons were taken back, but the note saying so could not be saved` : reason);
   };
 
   let after = b;

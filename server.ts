@@ -49,9 +49,10 @@ import type { CreateRow } from "./src/creates";
 import type { CreateResultOut, JobReply, MacState } from "./src/send-contract";
 import { CREATE_BUSY, CREATE_LOCKED, defaultGroupName, joinNames, draftIsForWords, groupMissingWords, newChatUnreadWords, SEND_BUSY, SEND_DUPLICATE, SEND_LOCKED, SEND_DRAFT_CHAT_GONE, SEND_NEW_CHAT_REPLY, SEND_NO_SUCH_CHAT, SEND_NO_SUCH_GROUP, SEND_REPLY_TEXT_ONLY, timeIn, WHATSAPP_OFF_GROUP, WHATSAPP_OFF_SEND } from "./src/send-words";
 import { createRow, isDuplicate, listRows, lockedRow, newSendId, readRow, textHash, updateRow, type SendRow, type SendState } from "./src/sends";
-import { dueChats, mergeNewest, TICK_MS, watchedChats, type DueChat, type Handled, type WatchedChat } from "./src/auto/watch";
-import { autoDir, MAX_AUTO_RUNS_PER_DAY, readHandled, runsSince, writeHandled, writeRun, type RunRecord } from "./src/auto/state";
-import { AUTO_BUSY, AUTO_PAUSED, autoRun, type AutoDeps } from "./src/auto/run";
+import { dueChats, mergeNewest, TICK_MS, watchedChats, type DueChat, type Handled, type Newest, type WatchedChat } from "./src/auto/watch";
+import { autoDir, latestRun, MAX_AUTO_RUNS_PER_DAY, readHandled, runsSince, writeHandled, writeRun, type RunRecord } from "./src/auto/state";
+import { AUTO_BUSY, AUTO_PAUSED, autoRun, type AutoDeps, type TakenBack } from "./src/auto/run";
+import { draftHash, draftSource } from "./src/draft-by";
 import { undoNote, undoPlan } from "./src/auto/undo";
 import { loadAutoFiles, privateSlots, type SlotView } from "./src/auto/inputs";
 import { CHANGED_MEANWHILE } from "./src/booking";
@@ -1965,6 +1966,10 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   const autoFolder = autoDir(ownData);
   /** A send in these states may still reach WhatsApp: its booking's draft is left alone. */
   const SENDING: SendState[] = ["handing", "handed", "unknown"];
+  /** A send that finished this recently may be the instructor's newest message: no answered-elsewhere take back yet. */
+  const SEND_SETTLE_MS = 2 * 60 * 1000;
+  /** A real send on the booking that may still reach WhatsApp (R2: checked by state, not lockedRow). */
+  const sendingOn = (rows: SendRow[], bookingId: string) => rows.some((r) => r.bookingId === bookingId && !r.dry && SENDING.includes(r.state));
   /** The most chats one newest read may ask for (the host contract's limits). */
   const NEWEST_MAX = { phones: 200, groups: 100 };
 
@@ -1974,7 +1979,77 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     return parseAutoDrafts(md).auto;
   }
 
-  type AutoLook = { watched: WatchedChat[]; due: DueChat[]; old: DueChat[]; why: Record<string, string>; handled: Record<string, Handled>; failed: string | null };
+  type AutoLook = {
+    watched: WatchedChat[];
+    due: DueChat[];
+    old: DueChat[];
+    why: Record<string, string>;
+    handled: Record<string, Handled>;
+    failed: string | null;
+    bookings: Booking[];
+    newest: Map<string, Newest>;
+    rows: SendRow[];
+    busy: Set<string>;
+  };
+
+  /**
+   * Run records and handled marks whose save failed. Kept here (lost on a reload) and saved again each
+   * minute, so a run that already wrote is never repeated and its lessons can still be taken back.
+   */
+  const unsavedRuns = new Map<string, RunRecord>();
+  let unsavedMarks: Record<string, Handled> = {};
+  /** `a` with each of `b`'s marks that is newer: a chat's marker never moves back. */
+  const newerMarks = (a: Record<string, Handled>, b: Record<string, Handled>) => {
+    const out = { ...a };
+    for (const [key, h] of Object.entries(b)) {
+      const was = Object.hasOwn(out, key) ? out[key] : undefined;
+      if (was === undefined || Date.parse(h.at) >= Date.parse(was.at)) out[key] = h;
+    }
+    return out;
+  };
+
+  /** Saves a run's record; one that can't be saved is kept in memory and tried again next minute. Never throws. */
+  async function saveRun(r: RunRecord): Promise<void> {
+    try {
+      await writeRun(autoFolder, r);
+      unsavedRuns.delete(r.id);
+    } catch {
+      unsavedRuns.set(r.id, r);
+      bb.log.warn(`Auto drafts: the record of run ${r.id} on ${r.bookingId} could not be saved; kept until it can be.`);
+    }
+  }
+
+  /** Marks chats handled; marks that can't be saved are kept in memory and tried again next minute. Never throws. */
+  async function saveMarks(entries: Record<string, Handled>): Promise<void> {
+    const all = newerMarks(unsavedMarks, entries);
+    try {
+      await markHandled(all);
+      unsavedMarks = {};
+    } catch {
+      unsavedMarks = all;
+      bb.log.warn(`Auto drafts: ${Object.keys(all).length} handled mark${Object.keys(all).length === 1 ? "" : "s"} could not be saved; kept until they can be.`);
+    }
+  }
+
+  /** Tries again to save what could not be saved before. */
+  async function saveKept(): Promise<void> {
+    for (const r of [...unsavedRuns.values()]) {
+      try {
+        await writeRun(autoFolder, r);
+        unsavedRuns.delete(r.id);
+      } catch {
+        // still kept: tried again next minute
+      }
+    }
+    if (Object.keys(unsavedMarks).length > 0) await saveMarks({});
+  }
+
+  /** The booking's newest run whose draft had hash `hash`, saved or kept in memory; null when none is on record. */
+  async function runFor(bookingId: string, hash: string): Promise<RunRecord | null> {
+    const saved = await latestRun(autoFolder, bookingId, (r) => r.draftHash === hash && !unsavedRuns.has(r.id));
+    const kept = [...unsavedRuns.values()].filter((r) => r.bookingId === bookingId && r.draftHash === hash);
+    return [...(saved === null ? [] : [saved]), ...kept].reduce<RunRecord | null>((a, r) => (a === null || Date.parse(r.at) > Date.parse(a.at) ? r : a), null);
+  }
 
   /**
    * One cheap read on every Mac of each watched chat's newest message, and what is due. `failed` names
@@ -1984,7 +2059,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     const rules = await needRules();
     const bookings = await listBookings(await dir(), rules);
     const watched = watchedChats(bookings, await localToday());
-    const handled = await readHandled(autoFolder);
+    const handled = newerMarks(await readHandled(autoFolder), unsavedMarks);
     let reads: (NewestRead | null)[] = [];
     let failed: string | null = null;
     if (watched.length > 0) {
@@ -1995,10 +2070,13 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       reads = asked.map((a) => a.out);
       if (!asked.some((a) => a.out !== null && !a.out.partial)) failed = asked.map((a) => `the ${a.mac} (${a.out !== null ? "a partial answer" : a.error})`).join(", ");
     }
-    const busy = new Set([...drafting].filter(([, job]) => job.running).map(([id]) => id));
-    for (const r of await listRows(sendsDir)) if (!r.dry && SENDING.includes(r.state)) busy.add(r.bookingId);
-    const found = dueChats({ watched, newest: mergeNewest(reads), handled, bookings: new Map(bookings.map((b) => [b.id, b])), now: new Date(), quietMinutes, busy });
-    return { watched, ...found, handled, failed };
+    // A Redraft or a message to the Agent being handed over makes a booking busy.
+    const busy = new Set([...[...drafting].filter(([, job]) => job.running).map(([id]) => id), ...dispatching]);
+    const rows = await listRows(sendsDir);
+    for (const r of rows) if (sendingOn([r], r.bookingId)) busy.add(r.bookingId);
+    const newest = mergeNewest(reads);
+    const found = dueChats({ watched, newest, handled, bookings: new Map(bookings.map((b) => [b.id, b])), now: new Date(), quietMinutes, busy });
+    return { watched, ...found, handled, failed, bookings, newest, rows, busy };
   }
 
   /** The handled markers, one change at a time (the dot keeps this queue apart from every booking id). A chat's marker never moves back. */
@@ -2016,25 +2094,88 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   /**
    * Takes back what run `record` changed that is still exactly as it left it (undoPlan): one lessons
    * write through the store against this read, then the dated note, both in the booking's queue; then
-   * the record says why. Nothing left to take back writes nothing to the booking.
+   * the record says why. Nothing left to take back writes nothing to the booking. Throws only when the
+   * lessons could not be taken back (then `undone` stays null); a note that fails is "note-failed".
+   * Never call it from work in the booking's own queue (it waits on that queue).
    */
-  async function takeBack(record: RunRecord, why: RunRecord["undone"]): Promise<void> {
+  async function takeBack(record: RunRecord, why: NonNullable<RunRecord["undone"]>): Promise<TakenBack> {
     const d = await dir();
-    await oneAtATime(record.bookingId, async () => {
+    const noted = await oneAtATime(record.bookingId, async () => {
       const rules = await needRules();
       const b = await readBooking(d, record.bookingId, rules);
       const plan = undoPlan(b, record);
-      if (plan.remove.length + plan.revert.length === 0) return;
+      if (plan.remove.length + plan.revert.length === 0) return true;
       let p: Part = { guests: b.guests, slots: b.slots, client: b.client, whatsapp: b.whatsapp, past_guests: b.past_guests };
       for (const id of plan.remove) p = deleteLesson(p, id);
       for (const v of plan.revert) p = updateLesson(p, v.lessonId, { date: v.to.date, start: v.to.start, status: v.to.status }, rules);
       await patchBooking(d, record.bookingId, { slots: p.slots }, { baseHash: partHash(b) }, rules);
-      const note = undoNote(record, plan);
-      if (note !== null) await addBookingNote(d, record.bookingId, note, await localToday(), new Date(), rules);
       changed();
+      const note = undoNote(record, plan);
+      if (note === null) return true;
+      try {
+        await addBookingNote(d, record.bookingId, note, await localToday(), new Date(), rules);
+        return true;
+      } catch {
+        return false;
+      }
     });
     record.undone = why;
-    await writeRun(autoFolder, record);
+    await saveRun(record);
+    if (!noted) bb.log.warn(`Auto drafts: ${record.bookingId} run ${record.id}: lessons taken back; the note saying so could not be saved.`);
+    return noted ? "done" : "note-failed";
+  }
+
+  /** Clears the booking's draft only while it is still `text` by auto, in the booking's queue; false when it is not. */
+  function clearAutoDraft(bookingId: string, text: string): Promise<boolean> {
+    return write(bookingId, async (dd) => {
+      const rules = await needRules();
+      const b = await readBooking(dd, bookingId, rules);
+      if (b.draft !== text || draftSource(b) !== "auto") return false;
+      await patchBooking(dd, bookingId, { draft: null }, { baseDraft: text }, rules);
+      return true;
+    });
+  }
+
+  /**
+   * Trigger 1, for clears from the page save and the CLI only (never a send's clean-up): `was`, read in
+   * the clearing write, held an untouched auto draft that `now` no longer has, so the run that wrote it
+   * is taken back. Call it once that write's queue work has finished. Never throws.
+   */
+  async function afterClear(was: Booking | null, now: Booking): Promise<void> {
+    if (was === null || was.draft === null || now.draft !== null || draftSource(was) !== "auto") return;
+    try {
+      const r = await runFor(was.id, draftHash(was.draft));
+      if (r === null || r.undone !== null) return;
+      await takeBack(r, "cleared");
+    } catch {
+      bb.log.warn(`Auto drafts: ${was.id}: the cleared auto draft's lessons could not be taken back.`);
+    }
+  }
+
+  /**
+   * Trigger 3: a booking whose untouched auto draft's chat now has a newer message from the instructor
+   * (answered from the phone) and no page send on its way or just finished: the draft is cleared, only
+   * while it is still that text, then its run is taken back ("answered-elsewhere": the archive pairs the
+   * next message later, so nothing here counts it as not used). Clearing first keeps Send from ever
+   * sending an offer that is being taken back. Never throws.
+   */
+  async function answeredElsewhere(look: AutoLook): Promise<void> {
+    const now = Date.now();
+    const settling = (id: string) => look.rows.some((r) => r.bookingId === id && !r.dry && r.finishedAt !== null && now - Date.parse(r.finishedAt) < SEND_SETTLE_MS);
+    for (const b of look.bookings) {
+      if (b.draft === null || draftSource(b) !== "auto" || look.busy.has(b.id) || sendingOn(look.rows, b.id) || settling(b.id)) continue;
+      try {
+        const r = await runFor(b.id, draftHash(b.draft));
+        if (r === null || r.undone !== null) continue;
+        const n = look.newest.get(r.chatKey);
+        if (n === undefined || n.at === null || n.fromMe !== true || Date.parse(n.at) <= Date.parse(r.at)) continue;
+        if (!(await clearAutoDraft(b.id, b.draft))) continue;
+        await takeBack(r, "answered-elsewhere");
+        bb.log.info(`Auto drafts: ${b.id} answered elsewhere; its auto draft cleared and its changes taken back.`);
+      } catch {
+        bb.log.warn(`Auto drafts: ${b.id} answered elsewhere, but its auto changes could not be taken back.`);
+      }
+    }
   }
 
   /**
@@ -2103,6 +2244,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     },
     writeDraft: (bookingId, text, expected) => write(bookingId, async (dd) => writeDraftIfUnchanged(dd, bookingId, text, expected, new Date(), await needRules(), "auto")),
     takeBack,
+    runFor,
+    clearDraft: clearAutoDraft,
   };
 
   /** True while an auto run (the tick's or the CLI's) is going: one at a time, across every booking. */
@@ -2122,11 +2265,15 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     return (await runsSince(autoFolder, since)) >= MAX_AUTO_RUNS_PER_DAY ? AUTO_PAUSED : null;
   }
 
-  /** One run for `chat`, its record saved and the chat marked handled up to `chat.at`. The caller holds autoRunning. */
+  /**
+   * One run for `chat`, its record saved and the chat marked handled up to `chat.at`. The caller holds
+   * autoRunning. Throws only when autoRun does (nothing was written): once a run has ended, a record or
+   * mark that can't be saved is kept in memory (saveRun, saveMarks), never a reason to run again.
+   */
   async function runAuto(chat: DueChat): Promise<RunRecord> {
     const record = await autoRun(autoDeps, chat);
-    await writeRun(autoFolder, record);
-    await markHandled({ [chat.key]: { at: chat.at, outcome: record.outcome, bookingId: chat.bookingId, runId: record.id, reason: record.reason } });
+    await saveRun(record);
+    await saveMarks({ [chat.key]: { at: chat.at, outcome: record.outcome, bookingId: chat.bookingId, runId: record.id, reason: record.reason } });
     return record;
   }
 
@@ -2139,9 +2286,19 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       if (await noFolder()) return;
       const auto = await readAuto();
       if (!auto.on || (await readRules()).rules === null || (await whatsappOff())) return;
+      await saveKept();
       const look = await autoLook(auto.quietMinutes);
       // No full answer from any Mac: wait for the next minute.
       if (look === null || look.failed !== null || disposed) return;
+      // Held like a run, so a CLI run never replaces a draft this is taking back.
+      if (!autoRunning) {
+        autoRunning = true;
+        try {
+          await answeredElsewhere(look);
+        } finally {
+          autoRunning = false;
+        }
+      }
       if (look.old.length > 0) {
         await markHandled(Object.fromEntries(look.old.map((c) => [c.key, { at: c.at, outcome: "old", bookingId: c.bookingId, runId: null, reason: null } satisfies Handled])));
         bb.log.info(`Auto drafts: ${look.old.length} chat${look.old.length === 1 ? "" : "s"} seen first with only older messages, left alone.`);
@@ -2215,14 +2372,16 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   }
 
   /** Unlinks a group (the page's group_unlink; the CLI's group unlink too). */
-  function unlinkGroup(i: string, chat: string, force: boolean): Promise<Booking> {
-    return oneAtATime(i, async () => {
+  async function unlinkGroup(i: string, chat: string, force: boolean): Promise<Booking> {
+    let was: Booking | null = null;
+    const out = await oneAtATime(i, async () => {
       const d = await dir();
       const rules = await needRules();
       const b = await readBooking(d, i, rules);
       if (!b.groups.some((g) => g.id === chat)) throw new Error(`No linked group ${chat} on this booking`);
       const draftHere = b.draft !== null && b.draft_chat === chat;
       if (draftHere && !force) throw new Error(GROUP_HAS_DRAFT);
+      was = b;
       // Nothing may point at the group once it is gone: the open chat, the draft (draft_for goes with it) and a tagged message.
       const patch: BookingPatch = { groups: b.groups.filter((g) => g.id !== chat) };
       if (b.chat === chat) patch.chat = null;
@@ -2233,6 +2392,9 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       changed();
       return out;
     });
+    // An auto draft dropped with its group is a clear: after the write's queue work (R9).
+    await afterClear(was, out);
+    return out;
   }
 
   bb.rpc.register(rpcContract, {
@@ -2291,7 +2453,14 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       return { running: true };
     },
     booking_patch: async ({ id: i, patch, baseHash, baseDraft }) => {
-      const b = await write(i, async (d) => patchBooking(d, i, patch as BookingPatch, { baseHash, baseDraft, by: "you" }, await needRules()));
+      const { was, b } = await write(i, async (d) => {
+        const rules = await needRules();
+        // What the draft was, for a clear of an auto draft (read in this same queue work).
+        const was = patch.draft === undefined ? null : await readBooking(d, i, rules).catch(() => null);
+        return { was, b: await patchBooking(d, i, patch as BookingPatch, { baseHash, baseDraft, by: "you" }, rules) };
+      });
+      // Its queue work is done: a take back may now wait on the booking's queue (R9).
+      await afterClear(was, b);
       // A draft saved by hand replaces a failed Redraft's message.
       if ("draft" in patch && drafting.get(i)?.running === false) {
         drafting.delete(i);
@@ -2484,7 +2653,12 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
             // The store refuses a draft chat that is not one of the booking's tabs when it writes.
             patch.draft_chat = flags["--to"];
           }
-          const b = await write(target, async (dd) => patchBooking(dd, target, patch, { by: "agent" }, await needRules()));
+          const { was, b } = await write(target, async (dd) => {
+            const rules = await needRules();
+            const was = patch.draft === undefined ? null : await readBooking(dd, target, rules).catch(() => null);
+            return { was, b: await patchBooking(dd, target, patch, { by: "agent" }, rules) };
+          });
+          await afterClear(was, b);
           // A draft naming another booking's person is saved, and the writer (often the Agent) is told.
           const warning = typeof patch.draft === "string" ? (await readBooking(d, target, await needRules())).otherClientWarning : null;
           if (warning !== null && !json) return { exitCode: 0, stdout: `Updated ${b.id}\nWARNING: ${warning}` };
@@ -2855,6 +3029,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
           let record: RunRecord;
           try {
             const id = words[0];
+            // As the tick: never while a send on the booking may still go out (R2).
+            if (sendingOn(await listRows(sendsDir), id)) throw new Error(AUTO_BUSY);
             const b = await readBooking(d, id, await needRules());
             const asked = flags["--chat"];
             const tab = asked === undefined ? currentChat(b) : bookingChats(b).find((t) => t.key === asked);

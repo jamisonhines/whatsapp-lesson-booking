@@ -128,9 +128,9 @@ async function records(dir: string, since?: number): Promise<RunRecord[]> {
   return out;
 }
 
-/** The booking's newest run (by `at`); null when it has none. */
-export async function latestRun(dir: string, bookingId: string): Promise<RunRecord | null> {
-  const mine = (await records(dir)).filter((r) => r.bookingId === bookingId && !Number.isNaN(Date.parse(r.at)));
+/** The booking's newest run (by `at`), of those `which` keeps; null when it has none. */
+export async function latestRun(dir: string, bookingId: string, which: (r: RunRecord) => boolean = () => true): Promise<RunRecord | null> {
+  const mine = (await records(dir)).filter((r) => r.bookingId === bookingId && !Number.isNaN(Date.parse(r.at)) && which(r));
   return mine.reduce<RunRecord | null>((a, r) => (a === null || Date.parse(r.at) > Date.parse(a.at) ? r : a), null);
 }
 
