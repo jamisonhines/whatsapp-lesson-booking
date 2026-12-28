@@ -205,6 +205,40 @@ describe("studyRead", () => {
     expect(await before(["ben"])).toBe("Who am I");
   });
 
+  describe("a skip list never fails open: a read that fails for any reason but a missing table stops the study", () => {
+    const G = "120363000014@g.us";
+    const UNREAD = "WhatsApp's database could not be read.";
+
+    test("the push names of a private chat", async () => {
+      // Anna is known as "Annie" only by the name she set for herself.
+      const spec: WaSpec = { sessions: [{ pk: 1, jid: jid(ANNA), name: null, type: 0 }], messages: many(1, 5, true, "2026-12-01T08:00:00Z", "Anna's secret"), pushNames: [[jid(ANNA), "Annie"]] };
+      expect((await studyRead(["annie"], 20, { folder: makeWaDb(spec) })).chats).toEqual([]);
+      await expect(studyRead(["annie"], 20, { folder: makeWaDb({ ...spec, failing: ["pushNames"] }) })).rejects.toThrow(UNREAD);
+    });
+
+    test("the push names of a group's writers", async () => {
+      const spec: WaSpec = {
+        sessions: [{ pk: 1, jid: G, name: "Snowpeak crew", type: 1 }],
+        messages: [{ pk: 1, chat: 1, fromMe: false, text: "Ben's secret", at: "2026-12-01T08:00:00Z", member: 1 }, ...many(1, 5, true, "2026-12-01T09:00:00Z", "Got it")],
+        members: [{ pk: 1, chat: 1, jid: jid(BEN), contact: null }],
+        pushNames: [[jid(BEN), "Benny"]],
+      };
+      expect(JSON.stringify(await studyRead(["benny"], 20, { folder: makeWaDb(spec) }))).not.toMatch(/secret/);
+      await expect(studyRead(["benny"], 20, { folder: makeWaDb({ ...spec, failing: ["pushNames"] }) })).rejects.toThrow(UNREAD);
+    });
+
+    test("the number of an @lid chat", async () => {
+      const spec: WaSpec = { sessions: [{ pk: 1, jid: "888000222@lid", name: null, type: 0 }], messages: many(1, 5, true, "2026-12-01T08:00:00Z", "Dan's secret"), lids: [["888000222@lid", DAN]] };
+      expect((await studyRead(["+1 555 000 4444"], 20, { folder: makeWaDb(spec) })).chats).toEqual([]);
+      await expect(studyRead(["+1 555 000 4444"], 20, { folder: makeWaDb({ ...spec, failing: ["lids"] }) })).rejects.toThrow(UNREAD);
+    });
+
+    test("a push-name table that is not there is no push names", async () => {
+      const spec: WaSpec = { sessions: [{ pk: 1, jid: jid(ANNA), name: "Anna Smith", type: 0 }], messages: many(1, 5, true, "2026-12-01T08:00:00Z") };
+      expect((await studyRead(["ben"], 20, { folder: makeWaDb(spec) })).chats.map((c) => c.names)).toEqual([["Anna Smith"]]);
+    });
+  });
+
   test("names a group's samples mention stay within the cap", async () => {
     const G = "120363000013@g.us";
     const letters = (i: number) => `Zo${"abcdefghijklmnopqrstuvwxyz"[Math.floor(i / 26) % 26]}${"abcdefghijklmnopqrstuvwxyz"[i % 26]}${"abcdefghijklmnopqrstuvwxyz"[Math.floor(i / 676)]}`;

@@ -16,7 +16,12 @@ export type WaSpec = {
   members?: { pk: number; chat: number; jid: string; contact: string | null; active?: 0 | 1 }[];
   /** [jid, name] rows of ZWAPROFILEPUSHNAME; the table is made only when given. */
   pushNames?: [string, string][];
+  /** Tables that are there but fail when read (as a busy or locked database would): the push names, or LID.sqlite's accounts. */
+  failing?: ("pushNames" | "lids")[];
 };
+
+/** A view by the table's name whose every read fails with SQLite's "integer overflow", not "no such table". */
+const failingView = (table: string, columns: string[]) => `CREATE VIEW ${table} AS SELECT ${columns.map((c) => `abs(-9223372036854775807 - 1) AS ${c}`).join(", ")}`;
 
 // WhatsApp keeps its database open while it runs, so the -wal and -shm files exist: these stay open too.
 const open: Database.Database[] = [];
@@ -35,7 +40,8 @@ export function makeWaDb(spec: WaSpec): string {
   for (const m of spec.messages) message.run(m.pk, m.chat, m.fromMe ? 1 : 0, m.type ?? 0, m.text, Date.parse(m.at) / 1000 - APPLE_EPOCH, m.member ?? null);
   const member = chat.prepare("INSERT INTO ZWAGROUPMEMBER (Z_PK, ZCHATSESSION, ZMEMBERJID, ZCONTACTNAME, ZISACTIVE) VALUES (?, ?, ?, ?, ?)");
   for (const m of spec.members ?? []) member.run(m.pk, m.chat, m.jid, m.contact, m.active ?? 1);
-  if (spec.pushNames !== undefined) {
+  if (spec.failing?.includes("pushNames")) chat.exec(failingView("ZWAPROFILEPUSHNAME", ["ZJID", "ZPUSHNAME"]));
+  else if (spec.pushNames !== undefined) {
     chat.exec("CREATE TABLE ZWAPROFILEPUSHNAME (Z_PK INTEGER PRIMARY KEY, ZJID TEXT, ZPUSHNAME TEXT)");
     const push = chat.prepare("INSERT INTO ZWAPROFILEPUSHNAME (ZJID, ZPUSHNAME) VALUES (?, ?)");
     for (const [jid, name] of spec.pushNames) push.run(jid, name);
@@ -43,9 +49,12 @@ export function makeWaDb(spec: WaSpec): string {
   open.push(chat);
 
   const lid = new Database(join(folder, "LID.sqlite"));
-  lid.exec("CREATE TABLE ZWAZACCOUNT (Z_PK INTEGER PRIMARY KEY, ZIDENTIFIER TEXT, ZPHONENUMBER TEXT)");
-  const account = lid.prepare("INSERT INTO ZWAZACCOUNT (ZIDENTIFIER, ZPHONENUMBER) VALUES (?, ?)");
-  for (const [id, phone] of spec.lids ?? []) account.run(id, phone);
+  if (spec.failing?.includes("lids")) lid.exec(failingView("ZWAZACCOUNT", ["ZIDENTIFIER", "ZPHONENUMBER"]));
+  else {
+    lid.exec("CREATE TABLE ZWAZACCOUNT (Z_PK INTEGER PRIMARY KEY, ZIDENTIFIER TEXT, ZPHONENUMBER TEXT)");
+    const account = lid.prepare("INSERT INTO ZWAZACCOUNT (ZIDENTIFIER, ZPHONENUMBER) VALUES (?, ?)");
+    for (const [id, phone] of spec.lids ?? []) account.run(id, phone);
+  }
   lid.close();
 
   const [phoneJid, lidJid] = spec.ownIds ?? ["15550000000@s.whatsapp.net", "111222333@lid"];

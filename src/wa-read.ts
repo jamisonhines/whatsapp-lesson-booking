@@ -45,10 +45,13 @@ export function query<T>(sqlite3: string, path: string, sql: string, signal?: Ab
   });
 }
 
+/** query's error for a missing table or column: another WhatsApp version. */
+const SHAPE_CHANGED = "WhatsApp's database has changed shape (a WhatsApp update?). The reader needs a look.";
+
 /** A fixed phrase for SQLite's own error, never free text that could hold message data. */
 export function plainSqliteError(raw: string): string {
   if (/locked|busy/i.test(raw)) return "WhatsApp's database is busy. Try again in a moment.";
-  if (/no such (table|column)/i.test(raw)) return "WhatsApp's database has changed shape (a WhatsApp update?). The reader needs a look.";
+  if (/no such (table|column)/i.test(raw)) return SHAPE_CHANGED;
   if (/unable to open|not a database|malformed|disk I\/O/i.test(raw)) return "WhatsApp's database can't be opened on this Mac.";
   return "WhatsApp's database could not be read.";
 }
@@ -57,6 +60,14 @@ const JID_PHONE = /^[1-9]\d{6,14}@s\.whatsapp\.net$/;
 const JID_LID = /^\d{1,30}@lid$/;
 
 const PHONE = /^[1-9]\d{6,14}$/;
+
+/**
+ * For reads whose answer a skip list depends on: a table or column this WhatsApp version lacks is no
+ * answer, but any other failure (busy, locked, a timeout) is thrown, so nothing is read as if it were empty.
+ */
+function missingOnly(cause: unknown): void {
+  if (!(cause instanceof Error && cause.message === SHAPE_CHANGED)) throw cause;
+}
 const isPersonJid = (j: unknown): j is string => typeof j === "string" && (JID_PHONE.test(j) || JID_LID.test(j));
 
 /** Person ids for SQL: only ids that match the phone or @lid pattern are quoted in. */
@@ -267,7 +278,8 @@ async function ownJids(folder: string, plutil: string, signal?: AbortSignal): Pr
  * group message's ZPUSHNAME (live 2026-12-22), so those are never read.
  * Missing tables give fewer names, never an error.
  */
-async function personNames(sqlite3: string, folder: string, chatDb: string, jids: string[], signal?: AbortSignal): Promise<Map<string, string>> {
+/** `strict`: a read that fails for any reason but a missing table or column throws (missingOnly). */
+async function personNames(sqlite3: string, folder: string, chatDb: string, jids: string[], signal?: AbortSignal, strict = false): Promise<Map<string, string>> {
   const ids = [...new Set(jids.filter(isPersonJid))];
   const names = new Map<string, string>();
   if (ids.length === 0) return names;
@@ -279,8 +291,9 @@ async function personNames(sqlite3: string, folder: string, chatDb: string, jids
     try {
       const rows = await query<{ jid: unknown; phone: unknown }>(sqlite3, lidDb, `SELECT ZIDENTIFIER AS jid, ZPHONENUMBER AS phone FROM ZWAZACCOUNT WHERE ZIDENTIFIER IN (${sqlJids(lids)})`, signal);
       for (const r of rows) if (typeof r.jid === "string" && typeof r.phone === "string" && PHONE.test(r.phone)) phoneOf.set(r.jid, r.phone);
-    } catch {
+    } catch (cause) {
       // no numbers for @lid ids
+      if (strict) missingOnly(cause);
     }
   }
   const all = sqlJids([...ids, ...[...phoneOf.values()].map((p) => `${p}@s.whatsapp.net`)]);
@@ -291,8 +304,9 @@ async function personNames(sqlite3: string, folder: string, chatDb: string, jids
         const name = cleanName(r.name);
         if (isPersonJid(r.jid) && name !== null && !out.has(r.jid)) out.set(r.jid, name);
       }
-    } catch {
+    } catch (cause) {
       // no such table in this WhatsApp version
+      if (strict) missingOnly(cause);
     }
     return out;
   };
@@ -529,7 +543,8 @@ export async function sharedGroups(phones: string[], opts: Omit<ReadOpts, "now">
 }
 
 /** Each @lid id's phone number through LID.sqlite; empty when it is missing or can't be read. */
-async function lidPhones(sqlite3: string, folder: string, lids: string[], signal?: AbortSignal): Promise<Map<string, string>> {
+/** Each @lid id's phone digits from LID.sqlite. `strict`: a read that fails for any reason but a missing table or column throws. */
+async function lidPhones(sqlite3: string, folder: string, lids: string[], signal?: AbortSignal, strict = false): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const lidDb = join(folder, "LID.sqlite");
   const ids = lids.filter((j) => JID_LID.test(j));
@@ -537,8 +552,9 @@ async function lidPhones(sqlite3: string, folder: string, lids: string[], signal
   try {
     const rows = await query<{ jid: unknown; phone: unknown }>(sqlite3, lidDb, `SELECT ZIDENTIFIER AS jid, ZPHONENUMBER AS phone FROM ZWAZACCOUNT WHERE ZIDENTIFIER IN (${sqlJids(ids)})`, signal);
     for (const r of rows) if (typeof r.jid === "string" && typeof r.phone === "string" && PHONE.test(r.phone)) out.set(r.jid, r.phone);
-  } catch {
+  } catch (cause) {
     // no numbers for @lid ids
+    if (strict) missingOnly(cause);
   }
   return out;
 }
@@ -596,7 +612,8 @@ export async function studyRead(skip: string[], perChat: number, opts: ReadOpts 
   const own = await ownJids(folder, opts.plutil ?? PLUTIL, opts.signal);
 
   // Each @lid chat's number, so a person's two chats are one.
-  const phoneOf = await lidPhones(sqlite3, folder, sessions.flatMap((s) => (Number(s.type) === 0 && typeof s.jid === "string" && JID_LID.test(s.jid) ? [s.jid] : [])), opts.signal);
+  // Strict here and below: the skip list matches these numbers and names, so a read that fails stops the study.
+  const phoneOf = await lidPhones(sqlite3, folder, sessions.flatMap((s) => (Number(s.type) === 0 && typeof s.jid === "string" && JID_LID.test(s.jid) ? [s.jid] : [])), opts.signal, true);
 
   const units = new Map<string, StudyUnit>();
   for (const s of sessions) {
@@ -637,8 +654,9 @@ export async function studyRead(skip: string[], perChat: number, opts: ReadOpts 
         const unit = typeof r.jid === "string" ? byJid.get(r.jid) : undefined;
         if (unit !== undefined && name !== null && !unit.names.includes(name)) unit.names.push(name);
       }
-    } catch {
+    } catch (cause) {
       // no push-name table in this WhatsApp version
+      missingOnly(cause);
     }
   }
 
@@ -656,7 +674,7 @@ export async function studyRead(skip: string[], perChat: number, opts: ReadOpts 
     const unitOf = new Map(groups.flatMap((u) => u.pks.map((pk) => [pk, u] as const)));
     const rows = await query<MemberRow>(sqlite3, chatDb, `SELECT ${memberColumns} FROM ZWAGROUPMEMBER WHERE ZCHATSESSION IN (${[...unitOf.keys()].join(",")}) ORDER BY Z_PK`, opts.signal);
     const members = rows.filter((m) => m.jid !== null && !own.has(m.jid));
-    const found = await personNames(sqlite3, folder, chatDb, members.map((m) => m.jid).filter(isPersonJid), opts.signal);
+    const found = await personNames(sqlite3, folder, chatDb, members.map((m) => m.jid).filter(isPersonJid), opts.signal, true);
     for (const m of members) {
       const unit = unitOf.get(Number(m.chat));
       if (unit === undefined) continue;
@@ -693,7 +711,7 @@ export async function studyRead(skip: string[], perChat: number, opts: ReadOpts 
     if (skip.length > 0 && writers.length > 0) {
       const members = await query<MemberRow>(sqlite3, chatDb, `SELECT ${memberColumns} FROM ZWAGROUPMEMBER WHERE Z_PK IN (${writers.join(",")})`, opts.signal);
       const ids = members.map((m) => m.jid).filter(isPersonJid);
-      const [found, lidPhone] = await Promise.all([personNames(sqlite3, folder, chatDb, ids, opts.signal), lidPhones(sqlite3, folder, ids.filter((j) => JID_LID.test(j)), opts.signal)]);
+      const [found, lidPhone] = await Promise.all([personNames(sqlite3, folder, chatDb, ids, opts.signal, true), lidPhones(sqlite3, folder, ids.filter((j) => JID_LID.test(j)), opts.signal, true)]);
       const phoneOfMember = (j: string) => (JID_PHONE.test(j) ? j.slice(0, j.indexOf("@")) : (lidPhone.get(j) ?? null));
       // Every name they set for themselves, under their own id or their phone id: personNames gives one name only.
       const pushed = new Map<string, string[]>();
@@ -704,8 +722,9 @@ export async function studyRead(skip: string[], perChat: number, opts: ReadOpts 
             const name = cleanName(r.name);
             if (typeof r.jid === "string" && name !== null) pushed.set(r.jid, [...(pushed.get(r.jid) ?? []), name]);
           }
-        } catch {
+        } catch (cause) {
           // no push-name table in this WhatsApp version
+          missingOnly(cause);
         }
       }
       const known = new Set(members.map((m) => Number(m.pk)));
