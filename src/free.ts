@@ -5,7 +5,7 @@
 import { isDate, type Booking, type LessonStatus, type Sport } from "./booking";
 import type { DayOff } from "./daysoff";
 import type { Rules } from "./rules";
-import { pairLabel, type OneDayRule, type Weekday } from "./settings";
+import { pairLabel, type OneDayRule, type Weekday } from "./one-day";
 
 export const MAX_DAYS = 62;
 

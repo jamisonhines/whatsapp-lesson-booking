@@ -4,6 +4,7 @@
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { changesPath } from "./auto/learned";
 import { frontmatter } from "./booking";
+import { WEEKDAYS, type OneDayRule, type Weekday } from "./one-day";
 
 export type ConnectorName = "gws" | "claude" | "off";
 export type CalendarSettings = { connector: ConnectorName; account: string | null; calendarId: string | null; busyCalendars: string[]; allDayBlocks: string[]; blockedCalendars: string[]; colorId: string | null; gwsPath: string | null };
@@ -86,10 +87,8 @@ export function parseSettings(md: string, macZone: string): { settings: Settings
   return { settings, problems };
 }
 
-const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
-export type Weekday = (typeof WEEKDAYS)[number];
-/** The instructor works only one of these two days in a week; `prefer` is the one to offer first. */
-export type OneDayRule = { days: [Weekday, Weekday]; prefer: Weekday | null };
+// The rule's shape and label live in one-day.ts, which the page can import (this file can't: node:path).
+export { pairLabel, type OneDayRule, type Weekday } from "./one-day";
 
 const isWeekday = (v: unknown): v is Weekday => (WEEKDAYS as readonly unknown[]).includes(v);
 
@@ -209,9 +208,6 @@ function filesWritten(files: AutoSettings["files"], room: string, problems: stri
 
 /** A file named in settings.md: an absolute path as written, else under the lessons folder. */
 export const resolveFile = (room: string, path: string): string => (isAbsolute(path) ? path : join(room, path));
-
-/** The pair as people read it, in the order written: "Mon/Fri". */
-export const pairLabel = (rule: OneDayRule): string => rule.days.map((d) => d[0].toUpperCase() + d.slice(1)).join("/");
 
 /** The instructor's own notes: the markdown under settings.md's frontmatter, trimmed. "" when there is none (or no frontmatter). */
 export function settingsNotes(md: string): string {
