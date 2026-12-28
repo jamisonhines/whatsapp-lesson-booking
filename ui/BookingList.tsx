@@ -126,6 +126,8 @@ export function BookingList({
           {b.problems.length > 0 ? <span role="img" aria-label="Needs a look" title="Needs a look" className="flag" /> : null}
           <span className="pn">{b.client}</span>
           {b.sample ? <span className="chip q">Sample</span> : null}
+          {b.auto?.state === "ready" ? <span className="chip q">Draft ready</span> : null}
+          {b.auto?.state === "no-reply" ? <span className="noreply">No reply needed</span> : null}
           <span className="st">{rowNote(b)}</span>
         </span>
         <span className="pr2">

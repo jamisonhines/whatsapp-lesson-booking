@@ -67,6 +67,9 @@ export type Lesson = {
 export type LessonMoney = { id: string; price: number; listPrice: number; own: boolean; tier: number; people: number };
 export type Money = { total: number; paid: number; due: number; lessons: LessonMoney[] };
 
+/** Auto drafts on one booking: the changes behind a ready draft, or why there is none. */
+export type AutoLine = { state: "ready" | "no-reply" | "skipped"; lines: string[]; leftForYou: string | null; reason: string | null };
+
 export type Booking = {
   id: string;
   client: string;
@@ -108,6 +111,8 @@ export type Booking = {
   otherClientWarning: string | null;
   /** In memory only, set by fillHeadsUp (headsup.ts): per lesson id, what else is on at that time or day. */
   headsUp: Record<string, HeadsUpLine[]>;
+  /** In memory only, set for the page (auto/view.ts): what auto drafts did here. */
+  auto?: AutoLine | null;
   email: string | null;
   sample: boolean;
   created: string | null;

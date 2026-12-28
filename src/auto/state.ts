@@ -128,6 +128,9 @@ async function records(dir: string, since?: number): Promise<RunRecord[]> {
   return out;
 }
 
+/** Every run record there is. */
+export const allRuns = (dir: string): Promise<RunRecord[]> => records(dir);
+
 /** The booking's newest run (by `at`), of those `which` keeps; null when it has none. */
 export async function latestRun(dir: string, bookingId: string, which: (r: RunRecord) => boolean = () => true): Promise<RunRecord | null> {
   const mine = (await records(dir)).filter((r) => r.bookingId === bookingId && !Number.isNaN(Date.parse(r.at)) && which(r));

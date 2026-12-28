@@ -682,3 +682,115 @@ describe("taking back what an unused auto draft changed", () => {
   });
 });
 
+
+type Listed = {
+  rows: { id: string; auto?: unknown }[];
+  auto: { present: boolean; on: boolean; quietMinutes: number; files: { key: string; path: string | null; state: string }[]; skip: string[]; problems: string[]; paused: string | null; lastLearn: string | null; study: unknown };
+};
+const call = (method: string, input: unknown) => fake.harness.behavior.callRpc(method, input);
+const list = async () => (await call("bookings_list", null)) as Listed;
+const autoOf = async () => (await list()).rows.find((r) => r.id === "cara-2026-12")!.auto;
+const answer = (o: Record<string, unknown>) => JSON.stringify({ reply: null, no_reply_reason: null, lessons: [], note: null, left_for_you: null, ...o });
+
+describe("typing holds a booking", () => {
+  test("a held booking is not due", async () => {
+    await start();
+    macs[AIR] = { chats: { [CARA]: { at: ago(5), fromMe: false } } };
+    expect(await call("auto_hold", { id: "cara-2026-12", typing: true })).toEqual({ ok: true });
+    expect((await cli("auto", "due")).stdout).toBe("cara-2026-12 g1 busy");
+    expect(await call("auto_hold", { id: "cara-2026-12", typing: false })).toEqual({ ok: true });
+    expect((await cli("auto", "due")).stdout).toBe("cara-2026-12 g1 due");
+  });
+
+  test("a hold ends after 3 minutes", async () => {
+    // The clock too is ours here.
+    vi.useRealTimers();
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+    const from = Date.now();
+    await start();
+    macs[AIR] = { chats: { [CARA]: { at: ago(5), fromMe: false } } };
+    await call("auto_hold", { id: "cara-2026-12", typing: true });
+    vi.setSystemTime(from + 3 * 60_000 - 1);
+    expect((await cli("auto", "due")).stdout).toBe("cara-2026-12 g1 busy");
+    vi.setSystemTime(from + 3 * 60_000);
+    expect((await cli("auto", "due")).stdout).toBe("cara-2026-12 g1 due");
+  });
+
+  test("the tick leaves a held booking alone", async () => {
+    await start({ on: true });
+    macs[AIR] = { chats: { [CARA]: { at: ago(5), fromMe: false } } };
+    await call("auto_hold", { id: "cara-2026-12", typing: true });
+    tick();
+    await until(() => hostCalls().length === 2);
+    await sleep(200);
+    expect(existsSync(join(root, "args"))).toBe(false);
+    expect(existsSync(handledFile())).toBe(false);
+  });
+});
+
+describe("what the page is told", () => {
+  const week = () => addDays(todayIn("Asia/Dubai"), 7);
+  const drafted = async () => expect((await cli("auto", "run", "cara-2026-12")).stdout).toMatch(/^drafted/);
+
+  test("an auto draft is ready with its change lines; your own draft is not", async () => {
+    await start({ claude: fakeClaude(bins, [answer({ reply: "Hi Cara! 10:00?", lessons: [{ action: "add", date: week(), start: "10:00", status: "offered", sport: "ski" }], left_for_you: "A discount question." })]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(1), fromMe: false } } };
+    expect(await autoOf()).toBeNull();
+    await drafted();
+    const want = { state: "ready", lines: [`Auto added: ${shortDate(week())}, 10:00, Offered`], leftForYou: "A discount question.", reason: null };
+    expect(await autoOf()).toEqual(want);
+    // A save that leaves the draft alone answers with it too.
+    expect(await call("booking_patch", { id: "cara-2026-12", patch: { reply_to: null } })).toMatchObject({ auto: want });
+    expect(await call("booking_patch", { id: "cara-2026-12", patch: { draft: "My own words" }, baseDraft: "Hi Cara! 10:00?" })).toMatchObject({ auto: null });
+    expect(await autoOf()).toBeNull();
+  });
+
+  test("no reply needed and skipped show with their reason, until a newer message is seen", async () => {
+    await start({ claude: fakeClaude(bins, [answer({ no_reply_reason: "They only said thanks." }), "not an answer"]) });
+    macs[AIR] = { chats: { [CARA]: { at: ago(3), fromMe: false } } };
+    expect((await cli("auto", "run", "cara-2026-12")).stdout).toBe("no-reply: They only said thanks.");
+    expect(await autoOf()).toEqual({ state: "no-reply", lines: [], leftForYou: null, reason: "They only said thanks." });
+    // A later look sees a newer message: the line no longer answers the chat.
+    macs[AIR] = { chats: { [CARA]: { at: new Date(Date.now() + 200).toISOString(), fromMe: true } } };
+    await cli("auto", "due");
+    expect(await autoOf()).toBeNull();
+    // A manual run answers the chat as of now, so it has to be past that message.
+    await sleep(250);
+    await cli("auto", "run", "cara-2026-12");
+    expect(await autoOf()).toEqual({ state: "skipped", lines: [], leftForYou: null, reason: "The AI's answer could not be read." });
+  });
+
+  test("the card: off without an auto_drafts block", async () => {
+    await start();
+    expect((await list()).auto).toEqual({ present: false, on: false, quietMinutes: 2, files: [], skip: [], problems: [], paused: null, lastLearn: null, study: null });
+  });
+
+  test("the card: files, skip list and every settings problem", async () => {
+    await start();
+    writeFileSync(join(root, "settings.md"), testSettings('time_zone: Asia/Dubai\none_day_per_week:\n  days: [mon]\nauto_drafts:\n  on: true\n  quiet_minutes: 5\n  study_skip: ["Ben Jones"]\n'));
+    const { auto } = await list();
+    expect(auto).toMatchObject({ present: true, on: true, quietMinutes: 5, skip: ["Ben Jones"], paused: null, lastLearn: null, study: null });
+    expect(auto.files.map((f) => [f.key, f.state])).toEqual([["voice", "unset"], ["teaching", "missing"], ["learned", "missing"]]);
+    expect(auto.problems).toEqual(["teaching file ai/teaching.md is missing, so it is left out.", "learned file ai/learned.md is missing, so it is left out.", "one_day_per_week days must be two different days, like [mon, fri]."]);
+  });
+
+  test("the card: the paused line is worked out now, not from the last tick", async () => {
+    await start({ on: true });
+    expect((await list()).auto.paused).toBeNull();
+    mkdirSync(runsFolder(), { recursive: true });
+    for (let i = 0; i < 60; i++) {
+      const id = `r${"a".repeat(18)}${"abcdefgh"[i >> 3]}${"abcdefgh"[i & 7]}`;
+      writeFileSync(join(runsFolder(), `${id}.json`), JSON.stringify({ id, bookingId: "cara-2026-12", at: new Date().toISOString() }));
+    }
+    expect((await list()).auto.paused).toBe("Paused for today: 60 auto drafts written.");
+  });
+
+  test("the card: says when there are too many chats to ask about", async () => {
+    await start({ on: true });
+    const line = "Some chats were not checked for new messages: there are too many to ask about at once.";
+    for (let i = 0; i < 199; i++) real(`cara-${i}-2026-12`, `+99955502${String(i).padStart(3, "0")}`);
+    expect((await list()).auto.problems).not.toContain(line);
+    real("cara-more-2026-12", "+999555030000");
+    expect((await list()).auto.problems).toContain(line);
+  });
+});

@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { installTestPluginRuntime, loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
+import type { AutoStatus } from "../server";
 import { type Booking } from "../src/booking";
 import { Overview } from "../ui/Overview";
 import { CSS } from "../ui/style";
@@ -274,5 +275,66 @@ describe("Overview on the page: where its taps go", () => {
       expect(navs()).toEqual([to]);
       cleanup();
     }
+  });
+});
+
+describe("the Auto drafts card", () => {
+  const status = (over: Partial<AutoStatus> = {}): AutoStatus => ({
+    present: true,
+    on: true,
+    quietMinutes: 2,
+    files: [
+      { key: "voice", path: null, state: "unset", chars: 0 },
+      { key: "teaching", path: "/lessons/ai/teaching.md", state: "ok", chars: 100 },
+      { key: "learned", path: "/lessons/ai/learned.md", state: "missing", chars: 0 },
+    ],
+    skip: [],
+    problems: ["learned file ai/learned.md is missing, so it is left out.", "one_day_per_week prefer must be one of its two days."],
+    paused: null,
+    lastLearn: null,
+    study: null,
+    ...over,
+  });
+  const card = () => screen.getByRole("region", { name: "Auto drafts" });
+
+  test("the card is read-only", () => {
+    const { container } = show([tomas], { auto: status() });
+    const c = card();
+    expect(c.querySelectorAll("input, textarea, select, button, [role=switch], [role=checkbox]")).toHaveLength(0);
+    const lines = Array.from(c.querySelectorAll("p"), (p) => p.textContent);
+    expect(lines).toEqual([
+      "Auto drafts: on",
+      "Drafts a reply 2 minutes after a client's last message.",
+      "Voice: not set",
+      "Teaching: /lessons/ai/teaching.md",
+      "Learned: /lessons/ai/learned.md",
+      "learned file ai/learned.md is missing, so it is left out.",
+      "one_day_per_week prefer must be one of its two days.",
+      "Skip list: none",
+      "Last learning run: not yet",
+    ]);
+    // Under the counts, above the tabs.
+    const after = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(after(container.querySelector(".kpis")!, c)).toBe(true);
+    expect(after(c, screen.getByRole("tablist"))).toBe(true);
+  });
+
+  test("off, with the skip list, the last learning run and the paused line", () => {
+    show([tomas], { auto: status({ on: false, files: [], problems: [], skip: ["Ben Jones", "Cara"], lastLearn: "Learned two things.", paused: "Paused for today: 60 auto drafts written." }) });
+    expect(Array.from(card().querySelectorAll("p"), (p) => p.textContent)).toEqual(["Auto drafts: off", "Skip list: Ben Jones, Cara", "Last learning run: Learned two things.", "Paused for today: 60 auto drafts written."]);
+  });
+
+  test("no auto_drafts block: one line pointing at the README", () => {
+    show([tomas], { auto: status({ present: false, on: false, files: [], problems: [] }) });
+    expect(card().textContent).toBe('Auto drafts are off. See "Auto drafts and how they learn" in the README.');
+  });
+
+  test("the page passes bookings_list's auto to the card", async () => {
+    const app = await loadPluginApp(appModule);
+    const panel = app.navPanels.find((p) => p.id === "lessons")!;
+    renderSlot(panel as never, { subPath: "overview" } as never, {
+      rpc: { bookings_list: () => ({ rules: TEST_RULES, blocked: null, rows: [tomas], today: "2026-12-23", drafting: {}, daysOff: [], auto: status() }) } as never,
+    });
+    await waitFor(() => expect(card().textContent).toContain("Auto drafts: on"));
   });
 });

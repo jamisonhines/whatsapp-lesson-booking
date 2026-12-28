@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // The Send button on the chat: which Mac, the question, the pending bubble, sent, not sent,
 // maybe sent and I checked. The server is faked.
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { installTestPluginRuntime } from "@get-bb/plugin-sdk/testing/app";
 import { ChatScreen } from "../ui/ChatScreen";
@@ -489,5 +489,60 @@ describe("WhatsApp off (no Mac set)", () => {
     expect(screen.getByRole("button", { name: "Copy text" })).toBeTruthy();
     expect(call.mock.calls.map((c) => c[0])).not.toContain("send_check");
     expect(screen.queryByText(/Checking the Macs|Sends from the/)).toBeNull();
+  });
+});
+
+describe("auto drafts in the chat box", () => {
+  const ready = { state: "ready" as const, lines: ["Auto added: Jan 14, 10:00, Offered", "Auto changed l1: Jan 15, 12:00, Offered"], leftForYou: "They ask about a discount.", reason: null };
+  const holds = (call: ReturnType<typeof vi.fn>) => call.mock.calls.filter((c) => c[0] === "auto_hold").map((c) => c[1]);
+  const box = () => screen.getByRole("textbox", { name: "Message" });
+
+  test("Auto added and Left for you lines above the box", () => {
+    setup({ b: { ...row(), auto: ready } });
+    const lines = [...ready.lines, "Left for you: They ask about a discount."].map((t) => screen.getByText(t));
+    for (const el of lines) expect(el.compareDocumentPosition(box()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  test("with no draft it says why: no reply needed, or skipped", () => {
+    setup({ b: { ...row(null), auto: { state: "no-reply", lines: [], leftForYou: null, reason: "They only said thanks." } } });
+    expect(screen.getByText("No reply needed: They only said thanks.")).toBeTruthy();
+    cleanup();
+    setup({ b: { ...row(null), auto: { state: "skipped", lines: [], leftForYou: "A refund question.", reason: "the chat is no longer on this booking" } } });
+    expect(screen.getByText("Auto draft skipped: the chat is no longer on this booking")).toBeTruthy();
+    expect(screen.getByText("Left for you: A refund question.")).toBeTruthy();
+  });
+
+  test("lines hidden while typing", () => {
+    setup({ b: { ...row(), auto: ready } });
+    expect(screen.getByText(ready.lines[0])).toBeTruthy();
+    fireEvent.change(box(), { target: { value: "My own words" } });
+    expect(screen.queryByText(ready.lines[0])).toBeNull();
+    expect(screen.queryByText(/Left for you/)).toBeNull();
+  });
+
+  test("lines hidden when the draft waits in another chat", () => {
+    const two = pb(
+      "van-2026-12",
+      `---\nformat: 2\nclient: "Anna Smith"\nwhatsapp: "+999555010559"\nsport: "ski"\nguests: [{"id":"g1","name":"Anna Smith","whatsapp":"+999555010559","level":null},{"id":"g2","name":"Ben Jones","whatsapp":"+999555010560","level":null}]\nslots: []\ndraft: "Hi"\ndraft_chat: "g2"\nsample: false\n---\n\n## Notes\n`,
+    );
+    setup({ b: { ...two, auto: ready } });
+    expect(screen.getByText(/Draft waiting in Ben Jones/)).toBeTruthy();
+    expect(screen.queryByText(ready.lines[0])).toBeNull();
+  });
+
+  test("typing sends auto_hold, again every 60 s, and lets go after the save", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { call } = setup();
+    expect(holds(call)).toEqual([]);
+    fireEvent.change(box(), { target: { value: "My own" } });
+    fireEvent.change(box(), { target: { value: "My own words" } });
+    expect(holds(call)).toEqual([{ id: "van-2026-12", typing: true }]);
+    act(() => void vi.advanceTimersByTime(60_000));
+    expect(holds(call)).toEqual([{ id: "van-2026-12", typing: true }, { id: "van-2026-12", typing: true }]);
+    // The save, then the box lets go (no waitFor: its own timer is the faked one).
+    await act(async () => void fireEvent.blur(box()));
+    expect(holds(call).at(-1)).toEqual({ id: "van-2026-12", typing: false });
+    act(() => void vi.advanceTimersByTime(120_000));
+    expect(holds(call)).toHaveLength(3);
   });
 });

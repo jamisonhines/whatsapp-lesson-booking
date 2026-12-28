@@ -12,7 +12,7 @@
 // fix in place of the list: nothing is priced on a guess.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { definePluginApp, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
-import type { Booking, DraftJob, rpcContract } from "./server";
+import type { AutoStatus, Booking, DraftJob, rpcContract } from "./server";
 import type { CalendarView } from "./src/calsync";
 import type { DayOff } from "./src/daysoff";
 import type { InstructorBook } from "./src/instructors";
@@ -44,6 +44,7 @@ function useBookings() {
   const [rules, setRules] = useState<Rules | null>(null);
   const [blocked, setBlocked] = useState<string | null>(null);
   const [whatsapp, setWhatsapp] = useState<"on" | "off">("on");
+  const [auto, setAuto] = useState<AutoStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const report = useCallback((cause: unknown) => {
     setError(cause instanceof Error ? cause.message : String(cause));
@@ -63,6 +64,7 @@ function useBookings() {
         setRules(out.rules ?? null);
         setBlocked(out.blocked ?? null);
         setWhatsapp(out.whatsapp === "off" ? "off" : "on");
+        setAuto(out.auto ?? null);
         setError(null);
       }, report),
     [rpc, report],
@@ -71,11 +73,11 @@ function useBookings() {
     void refetch();
   }, [refetch]);
   useRealtime("lessons-changed", refetch);
-  return { rpc, rows, today, daysOff, calendarBusy, oneDay, calendar, instructors, place, drafting, rules, blocked, whatsapp, error, report, refetch, clearError: () => setError(null) };
+  return { rpc, rows, today, daysOff, calendarBusy, oneDay, calendar, instructors, place, drafting, rules, blocked, whatsapp, auto, error, report, refetch, clearError: () => setError(null) };
 }
 
 export function LessonsPage({ subPath }: { subPath: string }) {
-  const { rpc, rows, today, daysOff, calendarBusy, oneDay, calendar, instructors, place, drafting, rules, blocked, whatsapp, error, report, refetch, clearError } = useBookings();
+  const { rpc, rows, today, daysOff, calendarBusy, oneDay, calendar, instructors, place, drafting, rules, blocked, whatsapp, auto, error, report, refetch, clearError } = useBookings();
   const nav = useBbNavigate();
   // `from`: the view this booking was opened from, kept in the address, so Back returns there (never history.back()).
   const { id: selected, view, board, day, from, money } = parseRoute(subPath);
@@ -118,6 +120,7 @@ export function LessonsPage({ subPath }: { subPath: string }) {
       onOpen={openFromBoard}
       onBack={() => go("")}
       focus={instructorFocus(subPath)}
+      auto={auto}
     />
   );
   const right =

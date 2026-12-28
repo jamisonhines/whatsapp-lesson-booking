@@ -11,6 +11,8 @@ export const PAID_CUTOFF_DAYS = 14;
 export const SEED_HOURS = 48;
 /** How often the server looks. */
 export const TICK_MS = 60_000;
+/** How long typing on the page holds a booking back from auto drafts (the page renews it while it goes on). */
+export const HOLD_MS = 3 * 60_000;
 
 /** One watched chat: `key` is `p:<digits>` for a person, `g:<jid>` for a group; `tab` the booking's chat key (g1, c1). */
 export type WatchedChat = { key: string; bookingId: string; tab: string; kind: "person" | "group"; phone: string | null; jid: string | null };

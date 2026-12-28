@@ -257,6 +257,11 @@ export const CSS = `
 .lessons .chip.hand{background:var(--go-row);color:var(--go-row-ink)}
 .lessons .chip.from{background:var(--warm-row);color:var(--warm-ink)}
 .lessons .pl .chip{margin-left:4px}
+/* auto drafts: "No reply needed" on a row, and the Overview's read-only card under the counts */
+.lessons .noreply{flex:none;font-size:11.5px;color:var(--quiet);white-space:nowrap}
+.lessons .autoc{flex:none;margin:0 24px 16px;font-size:13px;color:var(--quiet);overflow-wrap:anywhere}
+.lessons .autoc p+p{margin-top:4px}
+.lessons .autoc .head{font-weight:700;color:var(--ink)}
 /* money: lime is owed to you, orange is what you owe */
 .lessons .owed{color:var(--go-ink)}
 .lessons .owe{color:var(--warm-ink)}
@@ -588,6 +593,7 @@ export const CSS = `
 .lessons .insp h4{font-size:14px}
 .lessons .links a,.lessons .links .lk{padding:8px 0}
 .lessons .band{padding:18px 16px 22px}
+.lessons .autoc{margin:0 16px 14px}
 .lessons .notes li{flex-direction:column}
 .lessons .tabp{padding:14px 12px 28px}
 .lessons .comm{padding:14px 12px 28px}

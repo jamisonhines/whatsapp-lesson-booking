@@ -49,17 +49,18 @@ import type { CreateRow } from "./src/creates";
 import type { CreateResultOut, JobReply, MacState } from "./src/send-contract";
 import { CREATE_BUSY, CREATE_LOCKED, defaultGroupName, joinNames, draftIsForWords, groupMissingWords, newChatUnreadWords, SEND_BUSY, SEND_DUPLICATE, SEND_LOCKED, SEND_DRAFT_CHAT_GONE, SEND_NEW_CHAT_REPLY, SEND_NO_SUCH_CHAT, SEND_NO_SUCH_GROUP, SEND_REPLY_TEXT_ONLY, timeIn, WHATSAPP_OFF_GROUP, WHATSAPP_OFF_SEND } from "./src/send-words";
 import { createRow, isDuplicate, listRows, lockedRow, newSendId, readRow, textHash, updateRow, type SendRow, type SendState } from "./src/sends";
-import { dueChats, mergeNewest, TICK_MS, watchedChats, type DueChat, type Handled, type Newest, type WatchedChat } from "./src/auto/watch";
-import { autoDir, latestRun, MAX_AUTO_RUNS_PER_DAY, readHandled, runsSince, writeHandled, writeRun, type RunRecord } from "./src/auto/state";
+import { dueChats, HOLD_MS, mergeNewest, TICK_MS, watchedChats, type DueChat, type Handled, type Newest, type WatchedChat } from "./src/auto/watch";
+import { allRuns, autoDir, latestRun, MAX_AUTO_RUNS_PER_DAY, readHandled, runsSince, writeHandled, writeRun, type RunRecord } from "./src/auto/state";
 import { AUTO_BUSY, AUTO_PAUSED, autoRun, type AutoDeps, type TakenBack } from "./src/auto/run";
 import { draftHash, draftSource } from "./src/draft-by";
 import { draftWasSent, undoNote, undoPlan } from "./src/auto/undo";
-import { loadAutoFiles, privateSlots, type SlotView } from "./src/auto/inputs";
+import { loadAutoFiles, privateSlots, type AutoFile, type SlotView } from "./src/auto/inputs";
+import { fillAutoLines } from "./src/auto/view";
 import { CHANGED_MEANWHILE } from "./src/booking";
 import { otherClientMention } from "./src/crosscheck";
 import { LEGACY_WRITE, addBookingNote, afterSendWrite, createBooking, isSafeId, listBookings, patchBooking, readBooking, validatePatch, writeAtomic, writeDraftIfUnchanged } from "./src/store";
 
-export type { Booking } from "./src/booking";
+export type { AutoLine, Booking } from "./src/booking";
 export type { ChatMessage } from "./src/chat";
 export type { CalendarView } from "./src/calsync";
 
@@ -105,6 +106,20 @@ export function unreadCount(messages: ChatMessage[]): number {
 
 /** A Redraft in progress or just failed, per booking id. */
 export type DraftJob = { running: boolean; error: string | null };
+/** The Overview's read-only Auto drafts card. */
+export type AutoStatus = {
+  /** settings.md has an auto_drafts block. */
+  present: boolean;
+  on: boolean;
+  quietMinutes: number;
+  files: { key: AutoFile["key"]; path: string | null; state: AutoFile["state"]; chars: number }[];
+  skip: string[];
+  problems: string[];
+  /** Today's runs are used up; null otherwise. */
+  paused: string | null;
+  lastLearn: string | null;
+  study: { running: boolean; line: string | null; error: string | null } | null;
+};
 
 const id = z.string().refine(isSafeId, { message: "Bad booking id" });
 const bookingOut = z.custom<Booking>((v) => typeof v === "object" && v !== null);
@@ -182,6 +197,7 @@ export const rpcContract = defineRpcContract({
       blocked: z.string().nullable(),
       /** off: no Mac is set in "Macs to read WhatsApp from", so no chat is read and nothing is sent from the page. */
       whatsapp: z.enum(["off", "on"]),
+      auto: z.custom<AutoStatus>((v) => typeof v === "object" && v !== null),
     }),
   },
   instructor_add: {
@@ -237,6 +253,8 @@ export const rpcContract = defineRpcContract({
     input: z.object({ id, chat: z.string().regex(CHAT_KEY).optional() }),
     output: z.object({ running: z.boolean() }),
   },
+  /** Typing in the chat box holds the booking back from auto drafts for HOLD_MS; `typing: false` lets go. */
+  auto_hold: { input: z.object({ id, typing: z.boolean() }), output: z.object({ ok: z.literal(true) }) },
   booking_patch: {
     input: z.object({ id, patch: pagePatch, baseHash: z.string().max(40).optional(), baseDraft: z.string().max(4000).nullable().optional() }),
     output: bookingOut,
@@ -1979,6 +1997,12 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     return parseAutoDrafts(md).auto;
   }
 
+  /** Bookings someone is typing on, with when each hold ends. */
+  const holds = new Map<string, number>();
+  const held = (bookingId: string) => (holds.get(bookingId) ?? 0) > Date.now();
+  /** The newest message time seen per chat since the plugin started: a "No reply needed" older than it is stale. */
+  const seenNewest = new Map<string, string>();
+
   type AutoLook = {
     watched: WatchedChat[];
     due: DueChat[];
@@ -2070,11 +2094,12 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       reads = asked.map((a) => a.out);
       if (!asked.some((a) => a.out !== null && !a.out.partial)) failed = asked.map((a) => `the ${a.mac} (${a.out !== null ? "a partial answer" : a.error})`).join(", ");
     }
-    // A Redraft or a message to the Agent being handed over makes a booking busy.
-    const busy = new Set([...[...drafting].filter(([, job]) => job.running).map(([id]) => id), ...dispatching]);
+    // A Redraft, a message to the Agent being handed over, or someone typing makes a booking busy.
+    const busy = new Set([...[...drafting].filter(([, job]) => job.running).map(([id]) => id), ...dispatching, ...[...holds.keys()].filter(held)]);
     const rows = await listRows(sendsDir);
     for (const r of rows) if (sendingOn([r], r.bookingId)) busy.add(r.bookingId);
     const newest = mergeNewest(reads);
+    for (const [key, n] of newest) if (n.at !== null) seenNewest.set(key, n.at);
     const found = dueChats({ watched, newest, handled, bookings: new Map(bookings.map((b) => [b.id, b])), now: new Date(), quietMinutes, busy });
     return { watched, ...found, handled, failed, bookings, newest, rows, busy };
   }
@@ -2305,7 +2330,38 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     const record = await autoRun(autoDeps, chat);
     await saveRun(record);
     await saveMarks({ [chat.key]: { at: chat.at, outcome: record.outcome, bookingId: chat.bookingId, runId: record.id, reason: record.reason } });
+    // A run with no draft writes nothing to the booking: tell open pages anyway.
+    changed();
     return record;
+  }
+
+  /** Sets each booking's `auto` line for the page, reading the run records once. Never throws. */
+  async function fillAuto(rows: Booking[]): Promise<void> {
+    try {
+      const runs = new Map((await allRuns(autoFolder)).map((r) => [r.id, r]));
+      for (const r of unsavedRuns.values()) runs.set(r.id, r);
+      fillAutoLines(rows, [...runs.values()], newerMarks(await readHandled(autoFolder), unsavedMarks), seenNewest);
+    } catch {
+      for (const b of rows) b.auto = null;
+      bb.log.warn("Auto drafts: the run records couldn't be read for the page.");
+    }
+  }
+
+  /** The card: what settings.md asks for and what is wrong with it, worked out now. `rows`: every booking. */
+  async function autoStatus(rows: Booking[]): Promise<AutoStatus> {
+    const md = (await noFolder()) ? "" : await readFile(await settingsPath(), "utf8").catch(() => "");
+    const { auto, problems, present } = parseAutoDrafts(md);
+    const out: AutoStatus = { present, on: auto.on, quietMinutes: auto.quietMinutes, files: [], skip: auto.studySkip, problems: [], paused: null, lastLearn: null, study: null };
+    if (!present) return out;
+    const loaded = await loadAutoFiles(await roomPath(), auto.files);
+    out.files = loaded.files.map(({ key, path, state, chars }) => ({ key, path, state, chars }));
+    out.problems = [...problems, ...loaded.problems, ...parseOneDayPerWeek(md).problems];
+    if (!auto.on) return out;
+    const watched = watchedChats(rows, await localToday());
+    if (watched.filter((w) => w.phone !== null).length > NEWEST_MAX.phones || watched.filter((w) => w.jid !== null).length > NEWEST_MAX.groups)
+      out.problems.push("Some chats were not checked for new messages: there are too many to ask about at once.");
+    out.paused = await pausedLine().catch(() => null);
+    return out;
   }
 
   /** One look a minute while auto drafts are on: marks chats seen first with only old messages, and drafts for the first due chat. */
@@ -2339,7 +2395,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       const paused = await pausedLine();
       if (paused !== null && autoPaused === null) bb.log.info(`Auto drafts: paused for today, ${MAX_AUTO_RUNS_PER_DAY} runs.`);
       autoPaused = paused;
-      if (paused !== null || autoRunning || disposed) return;
+      // Typing may have started since the look.
+      if (paused !== null || autoRunning || disposed || held(first.bookingId)) return;
       autoRunning = true;
       const tries = `${first.key} ${first.at}`;
       try {
@@ -2439,6 +2496,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       // No calendar read and no heads-up while blocked: the slots need the starts and the length.
       const cal = rules === null ? null : await pageCalendar(rows);
       if (rules !== null) fillHeadsUp(rows, daysOff, cal, rules.lessonMinutes);
+      await fillAuto(rows);
       const place = await readPlace();
       return {
         rules,
@@ -2453,7 +2511,13 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         instructors: (await readInstructors()).book,
         calendar: await calendarView(),
         whatsapp: (await whatsappOff()) ? ("off" as const) : ("on" as const),
+        auto: await autoStatus(rows),
       };
+    },
+    auto_hold: ({ id: i, typing }) => {
+      if (typing) holds.set(i, Date.now() + HOLD_MS);
+      else holds.delete(i);
+      return { ok: true as const };
     },
     instructor_add: ({ name, percent }) => addPerson(name, percent ?? null),
     instructor_set: ({ id: i, name, percent }) => changePerson(i, { name, percent }),
@@ -2509,6 +2573,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         b.headsUp = {};
         bb.log.warn(`Heads-up: couldn't work it out: ${errorText(cause)}`);
       }
+      await fillAuto([b]);
       return b;
     },
     booking_note: ({ id: i, note }) => write(i, async (d) => addBookingNote(d, i, note, await localToday(), new Date(), await needRules())),

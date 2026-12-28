@@ -4,6 +4,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { installTestPluginRuntime } from "@get-bb/plugin-sdk/testing/app";
 import { BookingList } from "../ui/BookingList";
 import { forgetPhotos } from "../ui/usePhoto";
+import { CSS } from "../ui/style";
 import { pb } from "./helpers/rules";
 
 installTestPluginRuntime();
@@ -211,5 +212,36 @@ describe("add a booking", () => {
     await waitFor(() => expect(report).toHaveBeenCalledWith(no));
     expect((f.name as HTMLInputElement).value).toBe("Zed");
     expect(onSelect).not.toHaveBeenCalled();
+  });
+});
+
+describe("auto drafts on a row", () => {
+  const line = (state: "ready" | "no-reply" | "skipped", reason: string | null = null) => ({ state, lines: [], leftForYou: null, reason });
+
+  test("Draft ready tag shows for an auto draft, not for yours", () => {
+    // The server sets `auto` only for an untouched auto draft; your own draft has none.
+    show([{ ...ben, draft: "Hi", auto: line("ready") }, { ...maya, draft: "My words", auto: null }]);
+    const tag = within(row(/Ben/)).getByText("Draft ready");
+    expect(tag.className).toBe("chip q");
+    expect(within(row(/Maya Torres/)).queryByText("Draft ready")).toBeNull();
+  });
+
+  test("No reply needed shows grey on the row", () => {
+    show([{ ...ben, auto: line("no-reply", "They only said thanks.") }]);
+    expect(within(row(/Ben/)).getByText("No reply needed").className).toBe("noreply");
+    expect(CSS).toContain(".lessons .noreply{");
+    expect(CSS).toMatch(/\.lessons \.noreply\{[^}]*color:var\(--quiet\)/);
+    cleanup();
+    // A skipped run says nothing on the list.
+    show([{ ...ben, auto: line("skipped", "draft is yours") }]);
+    expect(row(/Ben/).textContent).not.toMatch(/No reply|Draft ready|skipped/);
+  });
+
+  test("no count anywhere", () => {
+    show([{ ...ben, draft: "Hi", auto: line("ready") }, { ...maya, draft: "Yo", auto: line("ready") }]);
+    const text = document.querySelector(".people")!.textContent!;
+    expect(text).toContain("Draft ready");
+    expect(text).not.toMatch(/\d\s*Draft ready|Draft ready\s*\d|\d+\s*drafts?\b/i);
+    for (const tag of screen.getAllByText("Draft ready")) expect(tag.textContent).toBe("Draft ready");
   });
 });

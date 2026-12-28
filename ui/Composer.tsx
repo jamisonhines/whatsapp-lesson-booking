@@ -41,6 +41,9 @@ const svg = (d: React.ReactNode, fill = false) => (
   </svg>
 );
 
+/** How often the box renews its hold on auto drafts while there is unsaved typing. */
+const HOLD_EVERY_MS = 60_000;
+
 const firstName = (name: string) => name.split(/\s+/)[0];
 
 /**
@@ -135,6 +138,19 @@ export function Composer({
     window.addEventListener("keydown", close);
     return () => window.removeEventListener("keydown", close);
   }, [menu]);
+
+  // Unsaved typing holds auto drafts off this booking; saving, clearing or leaving lets go.
+  const hold = useRef((typing: boolean) => {});
+  hold.current = (typing) => void Promise.resolve(rpc.call("auto_hold", { id: row.id, typing })).catch(() => {});
+  useEffect(() => {
+    if (!dirty || row.sample) return;
+    hold.current(true);
+    const every = setInterval(() => hold.current(true), HOLD_EVERY_MS);
+    return () => {
+      clearInterval(every);
+      hold.current(false);
+    };
+  }, [dirty, row.id, row.sample]);
 
   // A save already on its way (leaving the box) is the one Send waits for: never a second save.
   const saving = useRef<Promise<{ ok: boolean; value: string | null }> | null>(null);
@@ -245,6 +261,15 @@ export function Composer({
   const first = firstName(tab?.name ?? row.client);
   const lead = row.guests[0]?.id;
   // The tagged message shows on its own chat's tab only (no chat named: the lead's).
+  // What auto drafts did here: not over unsaved or just saved typing, nor when the draft is elsewhere.
+  const auto = dirty || saved !== null || elsewhere !== null ? null : (row.auto ?? null);
+  const autoLines =
+    auto === null
+      ? []
+      : [
+          ...(auto.state === "ready" ? auto.lines : [`${auto.state === "no-reply" ? "No reply needed" : "Auto draft skipped"}: ${auto.reason}`]),
+          ...(auto.leftForYou === null ? [] : [`Left for you: ${auto.leftForYou}`]),
+        ];
   const quote = row.reply_to !== null && (tab === null || (row.reply_to.chat ?? lead) === tab.key) ? row.reply_to : null;
   const placeholder = running ? "" : tab === null ? "Message" : group ? "Message the group" : `Message ${first}`;
 
@@ -285,6 +310,13 @@ export function Composer({
         </p>
       ) : null}
       {running ? <p className="mb-1.5 px-1 text-xs text-muted-foreground">Writing a draft...</p> : null}
+      {autoLines.length === 0 ? null : (
+        <div className="mb-1.5 break-words px-1 text-xs text-muted-foreground">
+          {autoLines.map((line, i) => (
+            <p key={i}>{line}</p>
+          ))}
+        </div>
+      )}
 
       {menu ? (
         <div role="menu" aria-label="More" className="absolute bottom-[calc(100%+6px)] left-2 z-10 w-[min(300px,calc(100%-16px))] rounded-2xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl">

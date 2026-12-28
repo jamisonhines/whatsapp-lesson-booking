@@ -3,7 +3,7 @@
 // Calendar and Commission tabs. It counts every booking, whatever the list is filtered to.
 import { useEffect, useMemo, useRef } from "react";
 import type { Rpc } from "../app";
-import type { Booking } from "../server";
+import type { AutoStatus, Booking } from "../server";
 import { listGroup } from "../src/board";
 import { calendarRange, dayText, monthBlocks } from "../src/calendar";
 import type { DayOff } from "../src/daysoff";
@@ -13,6 +13,7 @@ import { calendarDays, farLessons, pairBlocks } from "../src/free";
 import type { InstructorBook } from "../src/instructors";
 import type { Rules } from "../src/rules";
 import type { Board, View } from "../src/route";
+import { AutoCard } from "./AutoCard";
 import { CalendarView } from "./CalendarView";
 import { CommissionView } from "./CommissionView";
 import { TimelineView } from "./TimelineView";
@@ -123,6 +124,7 @@ export function Overview({
   onOpen,
   onBack,
   focus = null,
+  auto = null,
 }: {
   rows: Booking[] | null;
   /** settings.md's rules (bookings_list): the slots are its starts and lesson length. */
@@ -149,6 +151,8 @@ export function Overview({
   onBack: () => void;
   /** The instructor whose card the Commission tab picks out ("commission/<id>"). */
   focus?: string | null;
+  /** settings.md's auto_drafts as the server reads it (bookings_list). */
+  auto?: AutoStatus | null;
 }) {
   const tab: Tab = board === "list" ? "timeline" : board;
   // settings.md's rules come with the rows: no counts, prices or view without them.
@@ -174,6 +178,7 @@ export function Overview({
         <p className="sub">{today === null ? null : <span>{dayLine(today)}</span>}</p>
       </div>
       {ready ? <Counts rows={rows} book={book} today={today} currency={rules.currency} onOpen={onOpen} /> : null}
+      {ready && auto !== null ? <AutoCard auto={auto} /> : null}
       <div role="tablist" aria-label="View" className="tabs">
         {TABS.map((t) => (
           <button key={t.key} type="button" role="tab" aria-selected={t.key === tab} onClick={() => onBoard(t.key)}>
