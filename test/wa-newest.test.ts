@@ -58,8 +58,28 @@ describe("newestMessages", () => {
     expect((await read([], [GROUP])).chats).toEqual([{ key: GROUP, at: "2026-12-03T10:00:00.000Z", fromMe: false }]);
   });
 
-  test("a newest row WhatsApp never shows reads as at: null", async () => {
-    expect((await read([CARA])).chats).toEqual([{ key: CARA, at: null, fromMe: null }]);
+  test("trailing rows WhatsApp never shows don't hide an older client message", async () => {
+    const at = (h: number) => `2026-12-05T${String(h).padStart(2, "0")}:00:00Z`;
+    const trailing = makeWaDb({
+      sessions: [
+        { pk: 1, jid: `${ANNA}@s.whatsapp.net`, name: "Anna Smith", type: 0 },
+        { pk: 2, jid: `${BEN}@s.whatsapp.net`, name: "Ben Jones", type: 0 },
+        { pk: 3, jid: `${CARA}@s.whatsapp.net`, name: "Cara", type: 0 },
+      ],
+      messages: [
+        { pk: 1, chat: 1, fromMe: false, text: "is Monday free?", at: at(9) },
+        { pk: 2, chat: 1, fromMe: true, type: 6, text: "group event", at: at(10) },
+        { pk: 3, chat: 2, fromMe: false, text: "see you", at: at(9) },
+        // More than a handful of system-looking rows of an unknown type, which toMessage drops.
+        ...Array.from({ length: 8 }, (_, i) => ({ pk: 10 + i, chat: 2, fromMe: true, type: 27, text: '{"system":true}', at: at(10 + i) })),
+        { pk: 30, chat: 3, fromMe: false, type: 27, text: '{"system":true}', at: at(9) },
+      ],
+    });
+    expect((await newestMessages([ANNA, BEN, CARA], [], { folder: trailing })).chats).toEqual([
+      { key: ANNA, at: "2026-12-05T09:00:00.000Z", fromMe: false },
+      { key: BEN, at: "2026-12-05T09:00:00.000Z", fromMe: false },
+      { key: CARA, at: null, fromMe: null },
+    ]);
   });
 
   test("unknown number answers at: null, one entry per asked key", async () => {

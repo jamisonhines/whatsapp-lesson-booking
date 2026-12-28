@@ -392,6 +392,9 @@ export async function readGroup(jid: string, limit: number, opts: ReadOpts = {})
   };
 }
 
+/** Rows read per chat for the newest message: the same margin for dropped rows as readChat's. */
+const NEWEST_ROWS = 50;
+
 /**
  * The newest message of each asked chat: a person by their number (their phone chat and @lid
  * chat, the newer of the two), a group by its id. At most two queries, however many chats. One
@@ -423,13 +426,16 @@ export async function newestMessages(phones: string[], groups: string[], opts: R
   }
 
   const readAt = (opts.now?.() ?? new Date()).toISOString();
-  // Each chat with its own newest visible row. Group ids matched GROUP_JID above, so they are safe to quote.
+  // Each chat with its own latest visible rows, since toMessage may drop some. Text and photo
+  // rows only need to say whether there is text, which keeps the answer small.
+  // Group ids matched GROUP_JID above, so they are safe to quote.
   const rows = await query<RawMessageRow & { jid: string }>(
     sqlite3,
     chatDb,
-    `SELECT s.ZCONTACTJID AS jid, m.Z_PK AS id, m.ZISFROMME AS fromMe, m.ZMESSAGETYPE AS type, m.ZTEXT AS text, m.ZMESSAGEDATE AS at` +
-      ` FROM ZWACHATSESSION s JOIN ZWAMESSAGE m ON m.Z_PK =` +
-      ` (SELECT Z_PK FROM ZWAMESSAGE WHERE ZCHATSESSION = s.Z_PK AND ${VISIBLE} ORDER BY ZMESSAGEDATE DESC, Z_PK DESC LIMIT 1)` +
+    `SELECT s.ZCONTACTJID AS jid, m.Z_PK AS id, m.ZISFROMME AS fromMe, m.ZMESSAGETYPE AS type,` +
+      ` CASE WHEN COALESCE(m.ZMESSAGETYPE, 0) IN (0, 1, 7) THEN substr(m.ZTEXT, 1, 1) ELSE m.ZTEXT END AS text, m.ZMESSAGEDATE AS at` +
+      ` FROM ZWACHATSESSION s JOIN ZWAMESSAGE m ON m.Z_PK IN` +
+      ` (SELECT Z_PK FROM ZWAMESSAGE WHERE ZCHATSESSION = s.Z_PK AND ${VISIBLE} ORDER BY ZMESSAGEDATE DESC, Z_PK DESC LIMIT ${NEWEST_ROWS})` +
       ` WHERE (s.ZSESSIONTYPE = 0 AND s.ZCONTACTJID IN (${sqlJids(phoneOf.keys())}))` +
       ` OR (s.ZSESSIONTYPE = 1 AND s.ZCONTACTJID IN (${groups.map((g) => `'${g}'`).join(",")}))` +
       // Oldest first, so the last row kept for a key is its newest.
