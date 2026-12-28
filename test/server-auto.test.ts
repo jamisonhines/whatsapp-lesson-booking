@@ -746,7 +746,7 @@ describe("what the page is told", () => {
   });
 
   test("no reply needed and skipped show with their reason, until a newer message is seen", async () => {
-    await start({ claude: fakeClaude(bins, [answer({ no_reply_reason: "They only said thanks." }), "not an answer"]) });
+    await start({ on: true, claude: fakeClaude(bins, [answer({ no_reply_reason: "They only said thanks." }), "not an answer"]) });
     macs[AIR] = { chats: { [CARA]: { at: ago(3), fromMe: false } } };
     expect((await cli("auto", "run", "cara-2026-12")).stdout).toBe("no-reply: They only said thanks.");
     expect(await autoOf()).toEqual({ state: "no-reply", lines: [], leftForYou: null, reason: "They only said thanks." });
@@ -758,6 +758,43 @@ describe("what the page is told", () => {
     await sleep(250);
     await cli("auto", "run", "cara-2026-12");
     expect(await autoOf()).toEqual({ state: "skipped", lines: [], leftForYou: null, reason: "The AI's answer could not be read." });
+  });
+
+  const thanks = () => fakeClaude(bins, [answer({ no_reply_reason: "They only said thanks." })]);
+  const noReply = { state: "no-reply", lines: [], leftForYou: null, reason: "They only said thanks." };
+  const signals = () => fake.harness.inspection.realtimeSignals.filter((s) => s.channel === "lessons-changed").length;
+
+  test("no reply needed is hidden while auto drafts are off: nothing would notice a newer message", async () => {
+    await start({ on: true, claude: thanks() });
+    macs[AIR] = { chats: { [CARA]: { at: ago(3), fromMe: false } } };
+    await cli("auto", "run", "cara-2026-12");
+    expect(await autoOf()).toEqual(noReply);
+    for (const block of ["auto_drafts:\n  on: false\n", ""]) {
+      writeFileSync(join(root, "settings.md"), testSettings(`time_zone: Asia/Dubai\n${block}`));
+      expect(await autoOf()).toBeNull();
+    }
+  });
+
+  test("no reply needed is hidden while WhatsApp is off", async () => {
+    await start({ on: true, readMacs: "" });
+    mkdirSync(dirname(handledFile()), { recursive: true });
+    writeFileSync(handledFile(), JSON.stringify({ [`p:${CARA}`]: { at: ago(3), outcome: "skipped", bookingId: "cara-2026-12", runId: null, reason: "x" } }));
+    expect(await autoOf()).toBeNull();
+  });
+
+  test("a look that sees a newer message than the mark tells open pages, once", async () => {
+    await start({ on: true, claude: thanks() });
+    macs[AIR] = { chats: { [CARA]: { at: ago(3), fromMe: false } } };
+    await cli("auto", "run", "cara-2026-12");
+    const before = signals();
+    await cli("auto", "due");
+    expect(signals()).toBe(before);
+    macs[AIR] = { chats: { [CARA]: { at: new Date(Date.now() + 200).toISOString(), fromMe: true } } };
+    await cli("auto", "due");
+    expect(signals()).toBe(before + 1);
+    await cli("auto", "due");
+    expect(signals()).toBe(before + 1);
+    expect(await autoOf()).toBeNull();
   });
 
   test("the card: off without an auto_drafts block", async () => {

@@ -2099,7 +2099,16 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     const rows = await listRows(sendsDir);
     for (const r of rows) if (sendingOn([r], r.bookingId)) busy.add(r.bookingId);
     const newest = mergeNewest(reads);
-    for (const [key, n] of newest) if (n.at !== null) seenNewest.set(key, n.at);
+    // A message newer than a "No reply needed" or skipped mark ends that line: open pages refetch.
+    let stale = false;
+    for (const [key, n] of newest) {
+      if (n.at === null) continue;
+      const mark = Object.hasOwn(handled, key) ? handled[key] : undefined;
+      const was = seenNewest.get(key);
+      if (mark !== undefined && (mark.outcome === "no-reply" || mark.outcome === "skipped") && Date.parse(n.at) > Date.parse(mark.at) && (was === undefined || Date.parse(was) <= Date.parse(mark.at))) stale = true;
+      seenNewest.set(key, n.at);
+    }
+    if (stale) changed();
     const found = dueChats({ watched, newest, handled, bookings: new Map(bookings.map((b) => [b.id, b])), now: new Date(), quietMinutes, busy });
     return { watched, ...found, handled, failed, bookings, newest, rows, busy };
   }
@@ -2340,7 +2349,9 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     try {
       const runs = new Map((await allRuns(autoFolder)).map((r) => [r.id, r]));
       for (const r of unsavedRuns.values()) runs.set(r.id, r);
-      fillAutoLines(rows, [...runs.values()], newerMarks(await readHandled(autoFolder), unsavedMarks), seenNewest);
+      // Off, or no Mac to read: nothing looks for newer messages, so "No reply needed" can't be trusted.
+      const watching = (await readAuto()).on && !(await whatsappOff());
+      fillAutoLines(rows, [...runs.values()], watching ? newerMarks(await readHandled(autoFolder), unsavedMarks) : {}, seenNewest);
     } catch {
       for (const b of rows) b.auto = null;
       bb.log.warn("Auto drafts: the run records couldn't be read for the page.");

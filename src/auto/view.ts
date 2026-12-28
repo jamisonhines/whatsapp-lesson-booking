@@ -27,7 +27,7 @@ function lineFor(b: Booking, latest: RunRecord | undefined, mark: { key: string;
   return { state: outcome, lines: [], leftForYou: (runId === null ? undefined : runs.get(runId))?.leftForYou ?? null, reason };
 }
 
-/** Sets `auto` on every booking of `rows`. */
+/** Sets `auto` on every booking of `rows`. With no `handled` marks, only `ready` lines show. */
 export function fillAutoLines(rows: Booking[], runs: RunRecord[], handled: Record<string, Handled>, seen: Map<string, string>): void {
   const byId = new Map<string, RunRecord>();
   const latest = new Map<string, RunRecord>();
