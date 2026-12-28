@@ -203,17 +203,24 @@ ${draftContext(input)}
 Reply with the message text only, inside <draft></draft>. Nothing else.`;
 }
 
+/** A reply as it may be saved: "(at)" back to "@", no em or en dashes, at most one empty line, trimmed. */
+export function cleanReply(text: string): string {
+  return (
+    withAt(text)
+      .replace(/\r\n/g, "\n")
+      // The instructor never writes em or en dashes between words.
+      .replace(RANGE, "$1 to $2")
+      .replace(DASHES, ", ")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim()
+  );
+}
+
 /** The reply between <draft> tags, cleaned; throws in plain words when there is none. */
 export function extractDraft(output: string): string {
   const m = /<draft>([\s\S]*?)<\/draft>/i.exec(output);
   if (m === null) throw new Error("The AI answered without a draft. Try Redraft again.");
-  const text = withAt(m[1])
-    .replace(/\r\n/g, "\n")
-    // The instructor never writes em or en dashes between words.
-    .replace(RANGE, "$1 to $2")
-    .replace(DASHES, ", ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  const text = cleanReply(m[1]);
   if (text === "") throw new Error("The AI wrote an empty draft. Try Redraft again.");
   return text.length > MAX_DRAFT ? text.slice(0, MAX_DRAFT).trimEnd() : text;
 }

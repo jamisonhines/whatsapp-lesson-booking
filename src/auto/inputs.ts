@@ -65,8 +65,11 @@ export async function loadAutoFiles(
   return { files: out, problems };
 }
 
-/** One start on one day as the drafter may see it: no name, no booking id, no reason. */
-export type SlotView = { date: string; start: string; view: "open" | "taken" | "asked" | "own"; ownStatus?: LessonStatus };
+/**
+ * One start on one day as the drafter may see it: no name, no booking id, no reason. `taken` is set
+ * only on an own start that is also taken apart from that lesson (planApply needs it; never worded).
+ */
+export type SlotView = { date: string; start: string; view: "open" | "taken" | "asked" | "own"; ownStatus?: LessonStatus; taken?: true };
 
 const minutes = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
 /** Least to most advanced: a start with two of this booking's lessons shows the furthest along. */
@@ -86,8 +89,11 @@ export function privateSlots(all: Booking[], self: Booking, off: DayOff[], from:
   return daySlots(others, blocked, from, to, rules).slots.map((s): SlotView => {
     const at = minutes(s.start);
     const own = mine.filter((l) => l.date === s.date && minutes(l.start!) < at + length && at < minutes(l.start!) + length);
-    if (own.length > 0) return { date: s.date, start: s.start, view: "own", ownStatus: ADVANCE[Math.max(...own.map((l) => ADVANCE.indexOf(l.status)))] };
     const view = s.state === "free" ? "open" : s.state === "asked" && s.note === undefined ? "asked" : "taken";
+    if (own.length > 0) {
+      const ownStatus = ADVANCE[Math.max(...own.map((l) => ADVANCE.indexOf(l.status)))];
+      return { date: s.date, start: s.start, view: "own", ownStatus, ...(view === "taken" ? { taken: true as const } : {}) };
+    }
     return { date: s.date, start: s.start, view };
   });
 }
