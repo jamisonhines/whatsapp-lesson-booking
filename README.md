@@ -238,6 +238,8 @@ Once a night (in the 03:00 hour of your `time_zone`, only with `on: true`), the 
 
 The run writes only `learned.md`, `teaching.md` and `changes.md`. The method is written out in [docs/learning-loop.md](docs/learning-loop.md).
 
+An edit holding a name from your bookings (the client and their people), a group or chat name, or a number from the chats is dropped. Other names written in a chat (a child's, a hotel's) and places are not checked, and neither does the study check them. So read `learned.md` and `teaching.md` before you share them with anyone, for example as examples for another instructor.
+
 ### Undoing a learned change
 
 `changes.md`, in the same folder as `learned.md`, lists every change with its text before and after. Open `learned.md` or `teaching.md` and delete or restore the line by hand. To stop a rule coming back, write your own line saying what you want instead: your lines are never changed.
