@@ -263,14 +263,23 @@ export function applyTeachingEdits(doc: TeachingDoc, edits: TeachingEdit[], stam
 /**
  * Whether a compacted file may replace the old one. The followed ids are the same before and after
  * (a merged line writes `id: r3+r7`), so none is lost, promoted from Seen once or made up. The lines
- * without an id (the user's, headings, comments) are the same lines in the same order.
+ * without an id (the user's, headings, comments) are the same lines in the same order. No id is new
+ * in any section, and a Seen once rule has no conversation its ids did not have before.
  */
-export function compactionKeeps<T extends { id: string }>(before: Doc<T>, after: Doc<T>): boolean {
+export function compactionKeeps<T extends { id: string; seen?: string[] }>(before: Doc<T>, after: Doc<T>): boolean {
   const active = (doc: Doc<T>) => new Set(doc.lines.flatMap((l, i) => (l.item === undefined || inSeenOnce(doc, i) ? [] : l.item.id.split("+"))));
   const own = (doc: Doc<T>) => doc.lines.filter((l) => l.item === undefined).map((l) => bare(l.raw).trimEnd()).filter((l) => l !== "");
   const [was, is] = [active(before), active(after)];
   const [mine, theirs] = [own(before), own(after)];
-  return was.size === is.size && [...was].every((id) => is.has(id)) && mine.length === theirs.length && mine.every((line, i) => line === theirs[i]);
+  const had = new Map(before.lines.flatMap((l) => l.item?.id.split("+").map((id): [string, string[]] => [id, l.item?.seen ?? []]) ?? []));
+  const honest = after.lines.every((l, i) => {
+    if (l.item === undefined) return true;
+    const parts = l.item.id.split("+");
+    if (!parts.every((id) => had.has(id))) return false;
+    const convs = new Set(parts.flatMap((id) => had.get(id) ?? []));
+    return !inSeenOnce(after, i) || (l.item.seen ?? []).every((c) => convs.has(c));
+  });
+  return honest && was.size === is.size && [...was].every((id) => is.has(id)) && mine.length === theirs.length && mine.every((line, i) => line === theirs[i]);
 }
 
 const words = (s: string) => s.normalize("NFC").toLowerCase().match(/[\p{L}\p{M}]+/gu) ?? [];

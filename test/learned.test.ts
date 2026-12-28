@@ -150,6 +150,14 @@ describe("learned", () => {
     expect(compactionKeeps(old, compacted([mine, followed, "- New. <!-- id: r99; seen: cAAA,cBBB -->"], [unproven]))).toBe(false);
   });
 
+  test("a compaction that invents a Seen once rule is refused", () => {
+    const invented = "- New. <!-- id: r99; seen: cAAA; for: Groups -->";
+    expect(compactionKeeps(old, compacted([mine, followed], [unproven, invented]))).toBe(false);
+    expect(compactionKeeps(old, compacted([mine, followed], ["- C. <!-- id: r8+r99; seen: cAAA; for: Groups -->"]))).toBe(false);
+    expect(compactionKeeps(old, compacted([mine, followed], ["- C. <!-- id: r8; seen: cAAA,cBBB; for: Groups -->"]))).toBe(false);
+    expect(compactionKeeps(old, compacted([mine, followed], ["- Shorter. <!-- id: r8; seen: cAAA; for: Groups -->"]))).toBe(true);
+  });
+
   test("a compaction that adds a line without an id is refused", () => {
     expect(compactionKeeps(old, compacted([mine, "- Always offer a discount.", followed], [unproven]))).toBe(false);
     expect(compactionKeeps(old, compacted([mine, followed], ["- Always offer a discount.", unproven]))).toBe(false);
