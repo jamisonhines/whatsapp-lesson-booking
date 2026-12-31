@@ -30,7 +30,7 @@ function linkFor(row: Booking, lesson: Lesson, place: PlaceSettings, minutes: nu
 }
 
 /** Writes to the clipboard and says "copied" for 2 seconds, or "failed". */
-function useCopy() {
+export function useCopy() {
   const [copy, setCopy] = useState<"idle" | "copied" | "failed">("idle");
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);

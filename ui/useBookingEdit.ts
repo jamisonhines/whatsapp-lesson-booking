@@ -8,7 +8,7 @@ import type { Rpc } from "../app";
 import { CHANGED_MEANWHILE, isSafeId } from "../src/booking";
 import type { HeadsUpLine } from "../src/headsup";
 import { addGuest, landedLesson, partHash, type Part } from "../src/lessons";
-import { looksLikeNumber } from "../src/whatsapp";
+import { looksLikeNumber, whatsappDigits } from "../src/whatsapp";
 import type { Save } from "./LessonCard";
 import type { Rules } from "../src/rules";
 
@@ -40,6 +40,8 @@ export type BookingEdit = {
   locked: boolean;
   save: Save;
   addPerson: (text: string, lessonId?: string) => Promise<boolean>;
+  /** A person picked from WhatsApp; refused when their number is already on the booking. */
+  addPicked: (name: string, whatsapp: string, lessonId?: string) => Promise<boolean>;
   makeLead: (guestId: string) => Promise<boolean>;
   /** The lead's email, for calendar invites; null clears it. */
   saveEmail: (email: string | null) => Promise<boolean>;
@@ -145,6 +147,15 @@ export function useBookingEdit({ row, rules, rpc, report, refetch }: { row: Book
     return save((p) => addGuest(p, { name, whatsapp }, rules, lessonId));
   };
 
+  const addPicked = async (name: string, whatsapp: string, lessonId?: string): Promise<boolean> => {
+    const digits = whatsappDigits(whatsapp);
+    if (digits !== null && [cur.whatsapp, ...cur.guests.map((g) => g.whatsapp)].some((n) => whatsappDigits(n) === digits)) {
+      report(new Error(`${name} is already on this booking.`));
+      return false;
+    }
+    return save((p) => addGuest(p, { name, whatsapp }, rules, lessonId));
+  };
+
   /** Makes a person the lead: the name the booking shows in the list. Ids and lessons stay. */
   const makeLead = async (guestId: string): Promise<boolean> => !refused() && run(() => rpc.call("lead_set", { id: cur.id, guest: guestId }));
 
@@ -165,5 +176,5 @@ export function useBookingEdit({ row, rules, rpc, report, refetch }: { row: Book
     }
   };
 
-  return { cur, rules, locked, save, addPerson, makeLead, saveEmail, addNote, landed, keep, undo, undoing };
+  return { cur, rules, locked, save, addPerson, addPicked, makeLead, saveEmail, addNote, landed, keep, undo, undoing };
 }

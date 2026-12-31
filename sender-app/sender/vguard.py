@@ -28,13 +28,15 @@ import re
 import subprocess
 import time
 from pathlib import Path
+from types import MappingProxyType
 
 from . import common
 
 VERSION = re.compile(r"[0-9]{1,6}(?:\.[0-9]{1,6}){0,3}")
 KEEP = 20  # versions kept in the proven list, newest last
 MAX_STATE_BYTES = 1 << 20  # a bigger state.json reads as unreadable (m-2)
-PS_ENV = {"LC_ALL": "C", "PATH": "/usr/bin:/bin"}  # lstart in English, whatever the locale
+# lstart in English, whatever the locale; read-only (repair fix round 3)
+PS_ENV = MappingProxyType({"LC_ALL": "C", "PATH": "/usr/bin:/bin"})
 
 
 def clean(v):

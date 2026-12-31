@@ -14,6 +14,8 @@ import { testSettings } from "./helpers/rules";
 const AIR = "host_air1";
 const PRO = "host_pro1";
 let root: string;
+/** The plugin's own data folder, new for each test: the fake host's default is one folder every run and test file shares. */
+let data: string;
 let fake: ReturnType<typeof createFakePluginHost>;
 let replies: Record<string, ChatRead | { photo: string | null } | Error>;
 /** When set, answers every host call instead of `replies` (undefined: that Mac is not connected). */
@@ -40,6 +42,7 @@ const read = (newestAt: string, texts: string[]): ChatRead => ({
 
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "lessons-chat-"));
+  data = mkdtempSync(join(tmpdir(), "lessons-chat-data-"));
   cpSync(join(__dirname, "fixtures", "bookings"), join(root, "bookings"), { recursive: true });
   // Asia/Dubai: UTC+4 all year, the clock these tests were written for (without time_zone the plugin uses the Mac's own).
   writeFileSync(join(root, "settings.md"), testSettings("time_zone: Asia/Dubai\n"));
@@ -56,6 +59,7 @@ beforeEach(async () => {
   answer = null;
   fake = createFakePluginHost({
     pluginId: "lessons",
+    dataDir: data,
     settings: { lessonsPath: root, readMacs: `${AIR}=MacBook Air,${PRO}=MacBook Pro`, claudePath: bin, draftModel: "sonnet" },
     experimental_callHostRpc: async (call: { method: string; hostId: string; input: Record<string, unknown> }) => {
       const r = answer === null ? replies[call.hostId] : answer(call);
@@ -290,7 +294,7 @@ describe("draft_start", () => {
     };
     await until(() => !alive(), 3000);
     expect(file("ben-jones-2027-01")).toBe(before);
-    fake = createFakePluginHost({ pluginId: "lessons", settings: { lessonsPath: root } } as unknown as Parameters<typeof createFakePluginHost>[0]);
+    fake = createFakePluginHost({ pluginId: "lessons", dataDir: data, settings: { lessonsPath: root } } as unknown as Parameters<typeof createFakePluginHost>[0]);
   });
 
   test("an unknown booking is refused before anything starts", async () => {
@@ -877,6 +881,7 @@ describe("WhatsApp off (no Mac set)", () => {
     await fake.harness.lifecycle.dispose();
     fake = createFakePluginHost({
       pluginId: "lessons",
+      dataDir: data,
       settings: { lessonsPath: root, readMacs: "", claudePath: join(root, "claude"), draftModel: "sonnet" },
       experimental_callHostRpc: async () => {
         throw new Error("no host may be called with WhatsApp off");

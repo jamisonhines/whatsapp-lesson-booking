@@ -33,8 +33,10 @@ const gone = pb("cy-2027-01", file("Cy", { slots: [lesson("l1", "2027-01-04", "c
 const next = pb("nora-2027-12", file("Nora Next", { slots: [lesson("l1", "2027-12-20", "booked", "snowboard", ["g1"])], sport: "snowboard" }));
 const broken = { ...pb("odd-2027-01", file("Odd One")), problems: ["something is wrong"] };
 
+const NO_CHATS = { whatsapp: "on", rows: [], note: null };
+
 function show(rows = [ben, maya, lena, paid, next], props: Record<string, unknown> = {}) {
-  const call = vi.fn(async (method: string, input?: unknown): Promise<unknown> => (method === "booking_add" ? { id: "zed-2027-01" } : { photo: null, input }));
+  const call = vi.fn(async (method: string, input?: unknown): Promise<unknown> => (method === "booking_add" ? { id: "zed-2027-01" } : method === "people_find" ? NO_CHATS : { photo: null, input }));
   const fns = { onSelect: vi.fn(), onOverview: vi.fn(), report: vi.fn(), refetch: vi.fn(async () => {}) };
   render(<BookingList rows={rows} today="2027-01-18" selected={null} rpc={{ call } as never} currency="USD" {...fns} {...props} />);
   return { call, ...fns };
@@ -44,14 +46,14 @@ const row = (name: RegExp | string) => screen.getByRole("button", { name });
 const options = (label: string) => Array.from((screen.getByRole("combobox", { name: label }) as HTMLSelectElement).options).map((o) => o.textContent);
 
 describe("the list's first row and dropdowns", () => {
-  test("Overview comes first with the number of requests, then search and add", () => {
+  test("Overview comes first with the number of requests, then the Agent, search and add", () => {
     const { onOverview } = show();
-    const buttons = screen.getAllByRole("button").slice(0, 3);
+    const buttons = screen.getAllByRole("button").slice(0, 4);
     expect(buttons[0].textContent).toBe("Overview1");
     expect(buttons[0].querySelector(".count")?.textContent).toBe("1");
     expect(buttons[0].getAttribute("aria-current")).toBe("true");
-    expect(buttons.slice(1).map((b) => b.getAttribute("aria-label"))).toEqual(["Search bookings", "Add a booking"]);
-    expect(buttons[2].className).toContain("plus");
+    expect(buttons.slice(1).map((b) => b.getAttribute("aria-label"))).toEqual(["Agent for all lessons", "Search bookings", "Add someone"]);
+    expect(buttons[3].className).toContain("plus");
     fireEvent.click(buttons[0]);
     expect(onOverview).toHaveBeenCalled();
   });
@@ -72,10 +74,10 @@ describe("the list's first row and dropdowns", () => {
 });
 
 describe("groups and rows", () => {
-  test("Requests (lime) then Booked then Paid, folded until tapped; Cancelled only when there is one", () => {
+  test("Requests then Booked then Paid, folded until tapped; Cancelled only when there is one", () => {
     show();
     expect(headers()).toEqual(["Requests1", "Booked2", "Paid1"]);
-    expect(document.querySelector(".gh")!.className).toContain("move");
+    expect(document.querySelector(".gh")!.className).toBe("gh requests");
     expect(screen.queryByText("Pat")).toBeNull();
     fireEvent.click(row(/^Paid/));
     expect(screen.getByText("Pat")).toBeTruthy();
@@ -160,9 +162,12 @@ describe("search", () => {
   });
 });
 
-describe("add a booking", () => {
-  const open = () => {
-    fireEvent.click(row("Add a booking"));
+describe("add a booking by hand", () => {
+  // The + opens the WhatsApp picker; today's form is behind "Type a name instead".
+  const open = async () => {
+    fireEvent.click(row("Add someone"));
+    await screen.findByRole("searchbox", { name: "Search WhatsApp" });
+    fireEvent.click(screen.getByRole("button", { name: "Type a name instead" }));
     const form = screen.getByRole("form", { name: "Add a booking" });
     return {
       form,
@@ -174,7 +179,7 @@ describe("add a booking", () => {
 
   test("calls booking_add, waits for the list, then opens the new booking", async () => {
     const { call, onSelect, refetch } = show();
-    const f = open();
+    const f = await open();
     fireEvent.change(f.name, { target: { value: " Zed " } });
     fireEvent.change(f.phone, { target: { value: "+999 555 000 111" } });
     fireEvent.change(f.sport, { target: { value: "snowboard" } });
@@ -187,16 +192,16 @@ describe("add a booking", () => {
 
   test("no number is null and ski is the default", async () => {
     const { call, onSelect } = show();
-    const f = open();
+    const f = await open();
     fireEvent.change(f.name, { target: { value: "Zed" } });
     fireEvent.submit(f.form);
     await waitFor(() => expect(onSelect).toHaveBeenCalled());
     expect(call).toHaveBeenCalledWith("booking_add", { client: "Zed", whatsapp: null, sport: "ski" });
   });
 
-  test("a blank name does nothing", () => {
+  test("a blank name does nothing", async () => {
     const { call, onSelect } = show();
-    const f = open();
+    const f = await open();
     fireEvent.change(f.name, { target: { value: "   " } });
     fireEvent.submit(f.form);
     expect(call.mock.calls.filter((c) => c[0] === "booking_add")).toEqual([]);
@@ -205,8 +210,8 @@ describe("add a booking", () => {
 
   test("a refusal is reported and the form keeps the words", async () => {
     const no = new Error("The client name must be at most 80 characters");
-    const { report, onSelect } = show([ben], { rpc: { call: vi.fn(async (m: string) => (m === "booking_add" ? Promise.reject(no) : { photo: null })) } });
-    const f = open();
+    const { report, onSelect } = show([ben], { rpc: { call: vi.fn(async (m: string) => (m === "booking_add" ? Promise.reject(no) : m === "people_find" ? NO_CHATS : { photo: null })) } });
+    const f = await open();
     fireEvent.change(f.name, { target: { value: "Zed" } });
     fireEvent.submit(f.form);
     await waitFor(() => expect(report).toHaveBeenCalledWith(no));

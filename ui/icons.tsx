@@ -9,7 +9,7 @@ const i = (paths: React.ReactNode) => () => (
 
 const snow = <path d="M12 2v20M2 12h20M4.9 4.9l14.2 14.2M19.1 4.9 4.9 19.1" />;
 
-type Name = "back" | "search" | "plus" | "bot" | "down" | "user" | "cal" | "pen" | "copy" | "ext" | "sync" | "x" | "snow" | "pers";
+type Name = "back" | "search" | "plus" | "bot" | "down" | "user" | "cal" | "pen" | "copy" | "ext" | "sync" | "x" | "snow" | "pers" | "bell";
 
 export const I: Record<Name, () => React.JSX.Element> = {
   back: i(<path d="M20 12H5M11 5l-7 7 7 7" />),
@@ -55,6 +55,7 @@ export const I: Record<Name, () => React.JSX.Element> = {
   sync: i(<path d="M21 12a9 9 0 0 1-15.5 6.2L3 16M3 12a9 9 0 0 1 15.5-6.2L21 8M21 3v5h-5M3 21v-5h5" />),
   x: i(<path d="M18 6 6 18M6 6l12 12" />),
   snow: i(snow),
+  bell: i(<path d="M6 9a6 6 0 0 1 12 0c0 6 2.5 8 2.5 8h-17S6 15 6 9M10 20.5a2.2 2.2 0 0 0 4 0" />),
   /** A filled person: one per person on a closed lesson card. */
   pers: i(
     <>

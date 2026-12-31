@@ -13,6 +13,7 @@ import { BookingDetail } from "../ui/BookingDetail";
 import { CalendarButtons } from "../ui/CalendarButtons";
 import { forgetPhotos } from "../ui/usePhoto";
 import { pb, TEST_RULES } from "./helpers/rules";
+import { card as dayCard } from "./booking-tabs-harness";
 
 installTestPluginRuntime();
 Element.prototype.scrollIntoView = () => undefined;
@@ -183,7 +184,7 @@ describe("with the sync on", () => {
 describe("on the lesson card", () => {
   test("Calendar sits after Meeting point", () => {
     render(<Routed row={booking()} start="lessons" />);
-    fireEvent.click(screen.getByRole("button", { name: /Tue 5 Jan/, expanded: false }));
+    fireEvent.click(dayCard("Tue 5 Jan"));
     const card = screen.getByRole("group", { name: "Lesson Tue 5 Jan" });
     const labels = Array.from(card.querySelectorAll(".lab"), (l) => l.textContent);
     expect(labels.indexOf("Calendar")).toBe(labels.indexOf("Meeting point") + 1);

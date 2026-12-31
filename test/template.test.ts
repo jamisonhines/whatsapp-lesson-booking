@@ -9,7 +9,7 @@ import { LEARNED_SECTIONS, LEARNED_TEMPLATE, TEACHING_HEADINGS, TEACHING_TEMPLAT
 import { parseDaysOff } from "../src/daysoff";
 import { parseInstructors } from "../src/instructors";
 import { parseRules, type Rules } from "../src/rules";
-import { parseAutoDrafts, parseOneDayPerWeek, parseSettings, settingsNotes, syncState } from "../src/settings";
+import { parseAutoDrafts, parseHealthCheck, parseOneDayPerWeek, parseRepairBlock, parseSettings, settingsNotes, syncState } from "../src/settings";
 
 const ROOT = join(__dirname, "..");
 const TEMPLATE = join(ROOT, "template");
@@ -90,6 +90,19 @@ describe("template/settings.md", () => {
       present: true,
     });
     expect(md).toMatch(/^\s*# voice: \.\.\/notes\/voice\.md$/m);
+  });
+
+  test("the template's health_check block reads cleanly and is off", () => {
+    const { health, problems, present } = parseHealthCheck(read("settings.md"));
+    expect([present, health.on, problems]).toEqual([true, false, []]);
+    expect(health.booking).toBe("your-test-booking");
+    expect(health.number).toBe("447700900123");
+  });
+
+  test("the template's repair block reads cleanly and is off", () => {
+    const { repair, problems, present } = parseRepairBlock(read("settings.md"), "/home/x");
+    expect([present, repair.on, problems]).toEqual([true, false, []]);
+    expect(repair).toEqual({ on: false, repo: "/home/x/Projects/bb-plugin-lessons", perDay: 3, tell: "push", scan: null });
   });
 
   test("one_day_per_week is only a commented example, which reads when uncommented", () => {

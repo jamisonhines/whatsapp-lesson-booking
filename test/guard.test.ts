@@ -33,10 +33,10 @@ const read = (file_path: string) => decide("Read", { file_path });
 
 describe.skipIf(PYTHON === null)("guard.py", () => {
   test("allows plain bb lessons commands, drafts in single quotes included", () => {
-    for (const c of ["bb lessons list", "bb lessons show snowbox-co-2026-12", "bb lessons free 2027-01-10 2027-01-20", "bb lessons set x draft='Hi! $140 a lesson; see you & bye'", "bb lessons set x draft='line one\nline two'", `bb lessons note x "Agreed the 14th"`, "bb lessons off add 2027-01-15@10:00-14:00 'doctor'"]) expect(bash(c)).toBe("allow");
+    for (const c of ["bb lessons list", "bb lessons list --chats", "bb lessons show snowbox-co-2026-12", "bb lessons free 2027-01-10 2027-01-20", "bb lessons set x draft='Hi! $140 a lesson; see you & bye'", "bb lessons set x draft='line one\nline two'", `bb lessons note x "Agreed the 14th"`, "bb lessons off add 2027-01-15@10:00-14:00 'doctor'"]) expect(bash(c)).toBe("allow");
   });
   test("allows the instructor commands, so a new instructor can be added before teaching", () => {
-    for (const c of ["bb lessons instructor list", "bb lessons instructor add 'Giorgi'", "bb lessons instructor set giorgi percent=25", "bb lessons instructor default 20", "bb lessons lesson teach x l1 to:giorgi --percent 25"]) expect(bash(c), c).toBe("allow");
+    for (const c of ["bb lessons instructor list", "bb lessons instructor add 'Giorgi'", "bb lessons instructor set giorgi percent=25", "bb lessons instructor default 20", "bb lessons chat instructor--nino", "bb lessons set instructor--nino draft='Hi Nino'", "bb lessons note instructor--nino 'Wants 25%'", "bb lessons lesson teach x l1 to:giorgi --percent 25"]) expect(bash(c), c).toBe("allow");
   });
   test("refuses migrate, other programs, chaining, redirects and expansions", () => {
     for (const c of [
@@ -102,6 +102,45 @@ describe.skipIf(PYTHON === null)("guard.py", () => {
   test("allows calendar status and calendar sync --dry-run only", () => {
     for (const c of ["bb lessons calendar status", "bb lessons calendar status --json", "bb lessons calendar sync --dry-run"]) expect(bash(c), c).toBe("allow");
     for (const c of ["bb lessons calendar sync", "bb lessons calendar", "bb lessons calendar invite x l1", "bb lessons calendar sync --dry-run --now"]) expect(bash(c), c).toBe("deny");
+  });
+  test("the Agent may read the daily check", () => {
+    for (const c of ["bb lessons health", "bb lessons health --json", "bb lessons --json health"]) expect(bash(c), c).toBe("allow");
+  });
+  test("the Agent can't run a check", () => {
+    for (const c of ["bb lessons health run air", "bb lessons health run pro", "bb lessons 'health' run air", "bb lessons health 'run' pro", "bb lessons --json health run air"]) expect(bash(c), c).toBe("deny");
+  });
+  test("the Agent may read repairs", () => {
+    for (const c of ["bb lessons repair", "bb lessons repair --json", "bb lessons --json repair", "bb lessons repair log r2a3b4c5d6e7f", "bb lessons repair log r2a3b4c5d6e7f --json"]) expect(bash(c), c).toBe("allow");
+  });
+  test("the Agent can't start, try, ready, give up or clear", () => {
+    const reason = (command: string): string => JSON.parse(run(JSON.stringify({ tool_name: "Bash", tool_input: { command } }))).hookSpecificOutput.permissionDecisionReason;
+    for (const c of [
+      "bb lessons repair start air",
+      "bb lessons repair try air",
+      "bb lessons repair ready 'x'",
+      "bb lessons repair give-up 'x'",
+      "bb lessons repair clear r2a3b4c5d6e7f",
+      "bb lessons repair look air",
+      "bb lessons repair result t2a3b4c5d6e7f",
+      "bb lessons repair test",
+      "bb lessons repair log",
+      "bb lessons repair log r2a3b4c5d6e7f extra",
+      "bb lessons repair r2a3b4c5d6e7f log",
+      "bb lessons 'repair' start air",
+      "bb lessons repair 'start' air",
+      "bb lessons --json repair start air",
+      "bb lessons repair --json start air",
+    ]) {
+      expect(bash(c), c).toBe("deny");
+      expect(reason(c), c).toContain("bb lessons repair may only be read by the Agent (bb lessons repair, or bb lessons repair log <id>).");
+    }
+  });
+  test("bb lessons whatsapp find is refused for the Agent", () => {
+    const reason = (command: string): string => JSON.parse(run(JSON.stringify({ tool_name: "Bash", tool_input: { command } }))).hookSpecificOutput.permissionDecisionReason;
+    for (const c of ["bb lessons whatsapp find ana", "bb lessons 'whatsapp' find ana", "bb lessons --json whatsapp find ana"]) {
+      expect(bash(c), c).toBe("deny");
+      expect(reason(c), c).toContain("bb lessons whatsapp is not one of the Agent's commands.");
+    }
   });
   test("refuses every other tool", () => {
     for (const t of ["Write", "Edit", "WebFetch", "WebSearch", "Glob", "Grep", "Agent", "Task", "Skill", "ToolSearch", "NotebookEdit", "mcp__claude-in-chrome__navigate", "mcp__bb-bridge__update_environment_directory"]) expect(decide(t, {}), t).toBe("deny");

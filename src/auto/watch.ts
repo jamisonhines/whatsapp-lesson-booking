@@ -28,7 +28,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const daysBefore = (date: string, days: number) => new Date(Date.parse(`${date}T00:00:00Z`) - days * DAY_MS).toISOString().slice(0, 10);
 
 /** Paid in full and its last lesson more than PAID_CUTOFF_DAYS before today. */
-function longPaid(b: Booking, today: string): boolean {
+export function longPaid(b: Booking, today: string): boolean {
   if (b.status !== "paid") return false;
   const dates = b.slots.map((l) => l.date).filter((d): d is string => d !== null);
   if (dates.length === 0) return false;

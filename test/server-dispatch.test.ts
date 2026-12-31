@@ -14,6 +14,8 @@ type T = { id: string; status: string; archivedAt: number | null; events: Ev[]; 
 
 let root: string;
 let workspace: string;
+/** The plugin's own data folder, new for each test: the fake host's default is one folder every run and test file shares. */
+let data: string;
 let fake: ReturnType<typeof createFakePluginHost>;
 let threads: Map<string, T>;
 let spawnError: Error | null;
@@ -35,6 +37,7 @@ const answer = (t: T, text: string) => {
 
 beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "lessons-dispatch-"));
+  data = mkdtempSync(join(tmpdir(), "lessons-dispatch-data-"));
   cpSync(join(__dirname, "fixtures", "bookings"), join(root, "bookings"), { recursive: true });
   writeFileSync(join(root, "settings.md"), testSettings());
   workspace = join(root, "ws");
@@ -49,6 +52,7 @@ beforeEach(async () => {
 async function makeFake(extra: Record<string, string>): Promise<void> {
   fake = createFakePluginHost({
     pluginId: "lessons",
+    dataDir: data,
     settings: { lessonsPath: root, dispatchWorkspace: workspace, dispatchProject: "proj_test", dispatchHost: "host_test", ...extra },
     sdk: {
       threads: {

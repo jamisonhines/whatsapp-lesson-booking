@@ -6,11 +6,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { installTestPluginRuntime } from "@get-bb/plugin-sdk/testing/app";
-import { type Booking } from "../src/booking";
+import { type Booking, type Lesson } from "../src/booking";
 import type { View } from "../src/route";
+import type { FoundPerson } from "../src/people";
 import { forgetPhotos } from "../ui/usePhoto";
 import { CSS } from "../ui/style";
-import { CHAT, GUESTS, SLOTS, Tabs, build, card, head, openCard, panel, sections, setup, toTab } from "./booking-tabs-harness";
+import { CHAT, GUESTS, SLOTS, Tabs, build, card, dayCards, dayName, head, openCard, panel, sections, setup, toTab } from "./booking-tabs-harness";
 import { FRIEND_RULES, pb } from "./helpers/rules";
 
 installTestPluginRuntime();
@@ -94,7 +95,7 @@ describe("look", () => {
 
   test("lesson and people cards are filled, not only outlined", () => {
     setup();
-    expect(document.getElementById("lesson-l1")!.className).toBe("lc");
+    expect(document.getElementById("lesson-l1")!.className).toBe("lc inday");
     expect(CSS).toMatch(/\.lessons \.lc\{[^}]*background:var\(--card\)/);
     toTab(/^People/);
     expect(screen.getByRole("button", { name: /^Sam/ }).closest(".pc")).not.toBeNull();
@@ -188,11 +189,11 @@ describe("people", () => {
     const { last } = setup({ names: {}, view: "people" });
     const people = screen.getByRole("region", { name: "People" });
     fireEvent.click(within(people).getByRole("button", { name: "+ Add" }));
-    fireEvent.change(within(people).getByPlaceholderText("Name or WhatsApp number"), { target: { value: "Lia" } });
+    fireEvent.change(await within(people).findByPlaceholderText("Name or WhatsApp number"), { target: { value: "Lia" } });
     fireEvent.click(within(people).getByRole("button", { name: "Add" }));
     await waitFor(() => expect(last().patch.guests?.at(-1)).toEqual({ id: "g4", name: "Lia", whatsapp: null, level: null }));
     fireEvent.click(within(screen.getByRole("region", { name: "People" })).getByRole("button", { name: "+ Add" }));
-    fireEvent.change(within(screen.getByRole("region", { name: "People" })).getByPlaceholderText("Name or WhatsApp number"), { target: { value: "+999 555 00 00 00" } });
+    fireEvent.change(await within(screen.getByRole("region", { name: "People" })).findByPlaceholderText("Name or WhatsApp number"), { target: { value: "+999 555 00 00 00" } });
     fireEvent.click(within(screen.getByRole("region", { name: "People" })).getByRole("button", { name: "Add" }));
     // No Mac found a name: the number stands in for it until one is typed.
     await waitFor(() => expect(last().patch.guests?.at(-1)).toEqual({ id: "g5", name: "+999 555 00 00 00", whatsapp: "+999 555 00 00 00", level: null }));
@@ -310,9 +311,79 @@ describe("the Lessons, People and Notes tabs", () => {
     const lessons = screen.getByRole("region", { name: "Lessons" });
     const heads = within(lessons).getAllByRole("button", { expanded: false });
     expect(Array.from(lessons.querySelectorAll("[id^=lesson-]")).map((c) => c.id)).toEqual(["lesson-l1", "lesson-l2", "lesson-l3"]);
-    expect(heads[0].textContent).toContain("Tue 5 Jan");
+    expect(Array.from(lessons.querySelectorAll(".ldh"), dayName)).toEqual(["Tue 5 Jan", "Wed 6 Jan", "Thu 7 Jan"]);
     const plus = within(lessons).getByRole("button", { name: "+ Add a lesson" });
     expect(heads[2].compareDocumentPosition(plus) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  const FOUR: Lesson[] = [
+    { id: "a3", date: "2027-01-23", start: "10:00", status: "booked", sport: "ski", guests: ["g1"] },
+    { id: "a1", date: "2027-01-22", start: "10:00", status: "booked", sport: "ski", guests: ["g1"] },
+    { id: "a4", date: "2027-01-23", start: "12:00", status: "booked", sport: "ski", guests: ["g1"] },
+    { id: "a2", date: "2027-01-22", start: "12:00", status: "booked", sport: "ski", guests: ["g1"] },
+  ];
+  const headings = () => Array.from(screen.getByRole("region", { name: "Lessons" }).querySelectorAll<HTMLElement>(".cards>.ldh"));
+  const days = () => headings().map(dayName);
+  const headText = (date: string) => Array.from(headings().find((h) => dayName(h) === date)!.children).map((c) => c.textContent);
+  const ids = (date: string) => dayCards(date).map((c) => c.id);
+
+  test("the Lessons tab draws a heading per day, its cards after it, all in one list", () => {
+    setup({ slots: FOUR });
+    expect(days()).toEqual(["Fri 22 Jan", "Sat 23 Jan"]);
+    expect([ids("Fri 22 Jan"), ids("Sat 23 Jan")]).toEqual([["lesson-a1", "lesson-a2"], ["lesson-a3", "lesson-a4"]]);
+    expect(headings().map((h) => [h.tagName, h.id])).toEqual([["H3", "day-2027-01-22"], ["H3", "day-2027-01-23"]]);
+    expect(headText("Fri 22 Jan")).toEqual(["Fri 22 Jan", "10:00 to 14:00", "2 lessons"]);
+    expect(document.querySelectorAll(".cards")).toHaveLength(1);
+    for (const c of dayCards("Sat 23 Jan")) {
+      expect(c.classList.contains("inday")).toBe(true);
+      expect(c.querySelector(".lch")!.getAttribute("aria-describedby")).toBe("day-2027-01-23");
+    }
+    expect(headings()[0].querySelector("button")).toBeNull();
+    expect(CSS).toContain(".lessons .cards>.ldh~.ldh{margin-top:10px}");
+    expect(CSS).toContain(".lessons .lc.inday{border-left:3px solid var(--edge)}");
+  });
+
+  test('undated lessons come last under "No date yet", + Add a lesson after them', () => {
+    setup({ slots: [{ id: "u1", date: null, start: null, status: "requested", sport: "ski", guests: ["g1"] }, FOUR[1]] });
+    expect(days()).toEqual(["Fri 22 Jan", "No date yet"]);
+    expect(headText("Fri 22 Jan")).toEqual(["Fri 22 Jan", "10:00 to 12:00", "1 lesson"]);
+    expect(headText("No date yet")).toEqual(["No date yet", "1 lesson"]);
+    const plus = screen.getByRole("button", { name: "+ Add a lesson" });
+    expect(dayCards("No date yet")[0].compareDocumentPosition(plus) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  test("a cancelled lesson stays in its day, struck through, and is left out of the day's hours and count", () => {
+    setup({ slots: [FOUR[1], { ...FOUR[3], status: "cancelled" }] });
+    expect(days()).toEqual(["Fri 22 Jan"]);
+    expect(ids("Fri 22 Jan")).toEqual(["lesson-a1", "lesson-a2"]);
+    expect(headText("Fri 22 Jan")).toEqual(["Fri 22 Jan", "10:00 to 12:00", "1 lesson"]);
+    expect(document.querySelector("#lesson-a2 .tm")!.className).toContain("struck");
+    expect(document.querySelector("#lesson-a1 .tm")!.className).not.toContain("struck");
+  });
+
+  test('a day whose lessons are all cancelled says "cancelled" in place of the hours and count', () => {
+    setup({ slots: [{ ...FOUR[1], status: "cancelled" }, { ...FOUR[3], status: "cancelled" }] });
+    expect(headText("Fri 22 Jan")).toEqual(["Fri 22 Jan", "cancelled"]);
+  });
+
+  test("a card that moves to another day is the same card: still open, typed text kept", async () => {
+    const { last } = setup({ slots: [FOUR[1], FOUR[0]] });
+    const node = document.getElementById("lesson-a1")!;
+    fireEvent.click(node.querySelector(".lch")!);
+    fireEvent.click(within(node).getByRole("button", { name: "Change meeting point" }));
+    fireEvent.change(within(node).getByRole("textbox", { name: "Meeting point" }), { target: { value: "By the lift" } });
+    const date = within(node).getByLabelText("Date");
+    fireEvent.change(date, { target: { value: "2027-01-24" } });
+    fireEvent.blur(date);
+    // as when tabbing on to the start time while the date is being saved
+    const time = within(node).getByRole("combobox", { name: "Start time" });
+    time.focus();
+    await waitFor(() => expect(days()).toEqual(["Sat 23 Jan", "Sun 24 Jan"]));
+    expect(document.activeElement).toBe(time);
+    expect(last().patch.slots?.find((s) => s.id === "a1")?.date).toBe("2027-01-24");
+    expect(dayCards("Sun 24 Jan")[0]).toBe(node);
+    expect(node.querySelector(".lch")!.getAttribute("aria-expanded")).toBe("true");
+    expect((within(node).getByRole("textbox", { name: "Meeting point" }) as HTMLInputElement).value).toBe("By the lift");
   });
 
   test('People: the client\'s number and "Open in WhatsApp ↗"; with no number, "no WhatsApp number"; with no country code, the number and "number has no country code"', () => {
@@ -387,5 +458,99 @@ describe("the lead's email", () => {
     type("maya@icloud.com");
     await save();
     expect(patches().map((p) => Object.keys(p.patch))).toEqual([["guests", "slots"], ["email"]]);
+  });
+});
+
+describe("People tab: the WhatsApp picker", () => {
+  const found = (over: Partial<FoundPerson>): FoundPerson => ({ name: "Lia Berg", nameKind: "saved", phone: "+999111222", lastAt: null, bookings: [], instructor: null, onThis: false, ...over });
+  const people = () => within(screen.getByRole("region", { name: "People" }));
+  const plus = () => people().getByRole("button", { name: "+ Add" });
+  /** The picker itself: the people's cards under it have the same names. */
+  const chats = () => within(screen.getByRole("region", { name: "People" }).querySelector(".ppk") as HTMLElement);
+  const open = async (name: RegExp) => {
+    fireEvent.click(plus());
+    await people().findByRole("searchbox", { name: "Search WhatsApp" });
+    fireEvent.click(chats().getByRole("button", { name }));
+  };
+
+  test("People tab: a pick adds the person with the number", async () => {
+    const { call, last } = setup({ view: "people", people: [found({})] });
+    await open(/Lia Berg/);
+    expect(call).toHaveBeenCalledWith("people_find", { q: "", booking: "maya-torres-2027-01" });
+    expect(people().queryByRole("button", { name: "Booking" })).toBeNull();
+    fireEvent.click(people().getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(last().patch.guests?.at(-1)).toEqual({ id: "g4", name: "Lia Berg", whatsapp: "+999111222", level: null }));
+    await waitFor(() => expect(people().queryByRole("searchbox", { name: "Search WhatsApp" })).toBeNull());
+  });
+
+  test("a person already on this booking is tagged and has no Add; addPicked refuses with the words", async () => {
+    const tagged = found({ name: "Maya Torres", phone: "+15550100101", onThis: true });
+    // A list read before the person was put on: no tag, so addPicked is what refuses.
+    const late = found({ name: "Dan", phone: "+15550100177" });
+    const { report, patches } = setup({ view: "people", people: [tagged, late] });
+    await open(/Maya Torres/);
+    expect(chats().getByRole("button", { name: /Maya Torres/ }).parentElement!.querySelector("form")!.textContent).toContain("On this booking");
+    expect(people().queryByRole("button", { name: "Add" })).toBeNull();
+    fireEvent.click(chats().getByRole("button", { name: /Dan/ }));
+    await act(async () => {
+      fireEvent.click(people().getByRole("button", { name: "Add" }));
+    });
+    expect(report).toHaveBeenCalledWith(new Error("Dan is already on this booking."));
+    expect(patches()).toEqual([]);
+    // The row stays open.
+    expect((people().getByRole("textbox", { name: "Name" }) as HTMLInputElement).value).toBe("Dan");
+  });
+
+  test("the same number written another way is already on this booking", async () => {
+    const guests = [{ ...GUESTS[0], whatsapp: "00 1 555 010 0101" }, GUESTS[2]];
+    const { report, patches } = setup({ view: "people", guests, people: [found({ name: "Maya", phone: "+15550100101" })] });
+    await open(/Maya/);
+    await act(async () => {
+      fireEvent.click(people().getByRole("button", { name: "Add" }));
+    });
+    expect(report).toHaveBeenCalledWith(new Error("Maya is already on this booking."));
+    expect(patches()).toEqual([]);
+  });
+
+  test("typing a number by hand still looks up the name as today", async () => {
+    const { last } = setup({ view: "people", people: [], names: { "+999 555 00 00 00": "Nino" } });
+    fireEvent.click(plus());
+    fireEvent.change(await people().findByRole("searchbox", { name: "Search WhatsApp" }), { target: { value: "+999 555 00 00 00" } });
+    fireEvent.click(await people().findByRole("button", { name: 'Add "+999 555 00 00 00" by hand' }));
+    // Opened by a tap in the picker: the field takes the focus, so the phone keyboard stays up.
+    expect(document.activeElement).toBe(people().getByRole("textbox", { name: "Name or WhatsApp number" }));
+    expect((people().getByRole("textbox", { name: "Name or WhatsApp number" }) as HTMLInputElement).value).toBe("+999 555 00 00 00");
+    fireEvent.click(people().getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(last().patch.guests?.at(-1)).toEqual({ id: "g4", name: "Nino", whatsapp: "+999 555 00 00 00", level: null }));
+  });
+
+  test("Type a name instead focuses the field", async () => {
+    setup({ view: "people", people: [] });
+    fireEvent.click(plus());
+    await people().findByRole("searchbox", { name: "Search WhatsApp" });
+    fireEvent.click(people().getByRole("button", { name: "Type a name instead" }));
+    expect(document.activeElement).toBe(people().getByRole("textbox", { name: "Name or WhatsApp number" }));
+  });
+
+  test("Escape closes the picker and goes back to + Add", async () => {
+    setup({ view: "people", people: [] });
+    fireEvent.click(plus());
+    fireEvent.keyDown(await people().findByRole("searchbox", { name: "Search WhatsApp" }), { key: "Escape" });
+    expect(people().queryByRole("searchbox", { name: "Search WhatsApp" })).toBeNull();
+    expect(document.activeElement).toBe(plus());
+  });
+
+  test("no WhatsApp: People shows today's form exactly", async () => {
+    setup({ view: "people" });
+    fireEvent.click(plus());
+    const box = (await people().findByRole("textbox", { name: "Name or WhatsApp number" })) as HTMLInputElement;
+    expect(box.value).toBe("");
+    expect(document.activeElement).not.toBe(box);
+    expect(box.getAttribute("placeholder")).toBe("Name or WhatsApp number");
+    expect(box.closest("form")!.className).toBe("pform");
+    expect(document.querySelector("[role=tabpanel]:not([hidden]) .ppk")).toBeNull();
+    // + Add closes it again.
+    fireEvent.click(plus());
+    expect(people().queryByRole("textbox", { name: "Name or WhatsApp number" })).toBeNull();
   });
 });

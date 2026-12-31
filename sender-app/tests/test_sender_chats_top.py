@@ -94,8 +94,10 @@ def top_route(st):
     return hits[0]
 
 
-def scrolls(ops):
-    return [c for c in ops.calls if isinstance(c, tuple) and c[0] == "perform"]
+def scrolls(ops, action="AXScrollUpByPage"):
+    """The page scrolls in one direction; chats_down's pages (the next rung) are its own."""
+    return [c for c in ops.calls
+            if isinstance(c, tuple) and c[0] == "perform" and c[2] == action]
 
 
 def lid():
@@ -185,7 +187,7 @@ class ChatsTopLadderTest(unittest.TestCase):
         self.assertEqual(st["chats_top"], "ok")
         self.assertEqual(acts(ops), [])  # nothing pressed, selected or typed
         self.assertEqual(rungs(st)[rungs(st).index("chats_top") + 1:],
-                         ["press"] * 4 + ["select"] * 4 + ["selected_children"])
+                         ["chats_down"] + ["press"] * 4 + ["select"] * 4 + ["selected_children"])
 
     def test_a_list_already_at_the_top_costs_one_page(self):
         ops = ScrolledWa(down=0, has_row=False)
@@ -222,7 +224,17 @@ class ChatsTopLadderTest(unittest.TestCase):
         self.assertEqual((top["pages"], top["stop"]), (sender.CHATS_TOP_PAGES, "cap"))
         self.assertEqual(len(scrolls(ops)), sender.CHATS_TOP_PAGES)
         self.assertEqual((res["code"], st["row"]), ("chat_not_open", "row_not_found"))
-        self.assertLessEqual(sender.CHATS_TOP_PAGES, 10)
+
+    def test_a_list_left_as_far_down_as_chats_down_goes_is_brought_back(self):
+        ops = ScrolledWa(down=sender.CHATS_DOWN_PAGES)
+        res = run(ops, rcpt=lid())
+        self.assertEqual((res["state"], res["code"]), ("sent", "ok"), res)
+        st = step(res, "open_chat")
+        top = top_route(st)
+        self.assertEqual((top["pages"], top["stop"]), (20, "row"))
+        self.assertIs(st["budget_hit"], False)
+        self.assertLessEqual(st["ms"], sender.OPEN_BUDGET * 1000)
+        self.assertEqual(sender.CHATS_TOP_PAGES, sender.CHATS_DOWN_PAGES + 1)
 
     def test_a_refused_scroll_is_recorded_and_not_asked_again(self):
         ops = ScrolledWa(down=2, scroll_code="label_changed")
@@ -252,7 +264,7 @@ class ChatsTopLadderTest(unittest.TestCase):
     def test_scrolling_stops_while_a_row_rung_still_fits(self):
         class Slow(ScrolledWa):
             def perform(self, path, action, role, label=None):
-                self.t += 10  # each page is slow
+                self.t += 20  # each page is slow
                 return super().perform(path, action, role, label)
         ops = Slow(down=50, has_row=False)
         st = step(run(ops, rcpt=lid()), "open_chat")

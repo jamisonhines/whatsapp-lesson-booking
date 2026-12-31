@@ -1,8 +1,9 @@
-// File access over <lessonsPath>/bookings. Every id from outside is checked
+// File access over <lessonsPath>/bookings, and instructor-chats/ beside it (see
+// instructor-chat.ts). Every id from outside is checked
 // before a path is built, and every write is a temp file plus rename.
 import { randomUUID } from "node:crypto";
-import { link, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { link, mkdir, readdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import {
   CHANGED_MEANWHILE,
   PATCH_KEYS,
@@ -25,6 +26,8 @@ import type { Rules } from "./rules";
 import { readReplyTo } from "./chat";
 import { CHAT_NOT_ON_BOOKING, DRAFT_CHAT_WENT, bookingChats, currentChat, draftChatGone } from "./chats";
 import { otherClientMention } from "./crosscheck";
+import { NO_CARD, checkChatPatch, instructorChatId, instructorChatText, instructorOf, isInstructorChat } from "./instructor-chat";
+import { parseInstructors, type Instructor } from "./instructors";
 import { draftHash, type DraftSource } from "./draft-by";
 import { slugify } from "./slug";
 import { todayIn } from "./format";
@@ -39,7 +42,7 @@ function isoNow(now: Date): string {
 
 function bookingPath(dir: string, id: string): string {
   if (!isSafeId(id)) throw new Error("Bad booking id");
-  return join(dir, `${id}.md`);
+  return isInstructorChat(id) ? join(dir, "..", "instructor-chats", `${id}.md`) : join(dir, `${id}.md`);
 }
 
 export async function writeAtomic(path: string, content: string): Promise<void> {
@@ -48,13 +51,64 @@ export async function writeAtomic(path: string, content: string): Promise<void> 
   await rename(tmp, path);
 }
 
-async function readText(dir: string, id: string): Promise<string> {
+/** The saved text, or null when there is no such file. */
+async function savedText(path: string): Promise<string | null> {
   try {
-    return await readFile(bookingPath(dir, id), "utf8");
+    return await readFile(path, "utf8");
   } catch (cause) {
-    if ((cause as NodeJS.ErrnoException).code === "ENOENT") throw new Error(`No booking called ${id}`);
+    if ((cause as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw cause;
   }
+}
+
+/** The cards in instructors.md, beside bookings/. */
+const readCardFile = async (dir: string) => parseInstructors((await savedText(join(dir, "..", "instructors.md"))) ?? "");
+const readCards = async (dir: string): Promise<Instructor[]> => (await readCardFile(dir)).book.instructors;
+
+/** One file's text. An instructor's chat needs no file yet, but always their card: its name and number are in the text. */
+async function readText(dir: string, id: string): Promise<string> {
+  const source = await savedText(bookingPath(dir, id));
+  const instructor = instructorOf(id);
+  if (instructor === null) {
+    if (source === null) throw new Error(`No booking called ${id}`);
+    return source;
+  }
+  const { book, problems } = await readCardFile(dir);
+  const card = book.instructors.find((i) => i.id === instructor);
+  // A file with a problem may just not show the card: that is no deleted instructor.
+  if (card === undefined) throw new Error(problems[0] ?? NO_CARD);
+  // A file that can't be read is left as it is: its reader and every write say so.
+  if (source !== null && frontmatterError(source) !== null) return source;
+  return instructorChatText(source, card, isoNow(new Date()));
+}
+
+/** Saves one file; the folder of the instructors' chats is made at the first save. */
+async function writeText(dir: string, id: string, text: string): Promise<void> {
+  const path = bookingPath(dir, id);
+  if (isInstructorChat(id)) await mkdir(dirname(path), { recursive: true });
+  await writeAtomic(path, text);
+}
+
+/** The chat of every instructor with a card, in the cards' order. One that can't be read has a problem and `unreadable`. */
+export async function listInstructorChats(dir: string, rules: Rules): Promise<Booking[]> {
+  const cards = (await readCards(dir)).filter((i) => isSafeId(instructorChatId(i.id)));
+  return Promise.all(
+    cards.map(async (card): Promise<Booking> => {
+      const id = instructorChatId(card.id);
+      let why: string | null;
+      try {
+        const text = await readText(dir, id);
+        why = frontmatterError(text);
+        if (why === null) return parseBooking(id, text, rules);
+      } catch (cause) {
+        why = cause instanceof Error ? cause.message.split("\n")[0] : String(cause);
+      }
+      const b = parseBooking(id, instructorChatText(null, card, isoNow(new Date())), rules);
+      b.problems = [`${id}.md can't be read (${why}). Nothing can be saved here until the file is fixed (ask Claude to fix it).`];
+      b.unreadable = true;
+      return b;
+    }),
+  );
 }
 
 /** Every booking in the folder; `rules` (settings.md's price table) prices them. */
@@ -70,7 +124,10 @@ async function readAll(dir: string, rules: Rules): Promise<Booking[]> {
     names.map(async (name): Promise<Booking> => {
       const id = name.slice(0, -3);
       try {
-        return parseBooking(id, await readFile(join(dir, name), "utf8"), rules);
+        const b = parseBooking(id, await readFile(join(dir, name), "utf8"), rules);
+        if (!isInstructorChat(id)) return b;
+        // Its id opens an instructor's chat, so nothing could be saved in this file.
+        return { ...b, problems: [`${name} has the name of an instructor's chat. Rename the file, with no two dashes in a row (ask Claude to do it).`], unreadable: true };
       } catch (cause) {
         const b = parseBooking(id, "", rules);
         b.problems = [`Can't read ${name}: ${cause instanceof Error ? cause.message.split("\n")[0] : String(cause)}`];
@@ -213,6 +270,7 @@ export async function patchBooking(
   opts: { baseHash?: string; baseDraft?: string | null; now?: Date; keepUpdated?: boolean; by?: DraftSource },
   rules: Rules,
 ): Promise<Booking> {
+  checkChatPatch(id, patch);
   const valid = validatePatch(patch as Record<string, unknown>);
   const { source, current } = await writableSource(dir, id, rules);
   if ("draft" in valid && opts.baseDraft !== undefined && current.draft !== opts.baseDraft) throw new Error(CHANGED_MEANWHILE);
@@ -277,7 +335,7 @@ export async function patchBooking(
   }
   const booking = checked(id, source, next, [...Object.keys(fields), ...Object.keys(stamp)], rules);
   draftChatStaysPut(current, booking, fields);
-  await writeAtomic(bookingPath(dir, id), next);
+  await writeText(dir, id, next);
   return booking;
 }
 
@@ -338,7 +396,7 @@ export async function writeDraftIfUnchanged(
   const saved = parseBooking(id, next, rules).draft;
   next = patchBookingText(next, { draft_by: saved === null ? null : { by, hash: draftHash(saved) } });
   const booking = checked(id, source, next, ["draft", "draft_by", "draft_for", "draft_chat", "updated"], rules);
-  await writeAtomic(bookingPath(dir, id), next);
+  await writeText(dir, id, next);
   return booking;
 }
 
@@ -347,7 +405,7 @@ export async function addBookingNote(dir: string, id: string, note: string, date
   const withNote = appendNote(source, note, date);
   const next = patchBookingText(withNote, { updated: isoNow(now) });
   const booking = checked(id, source, next, ["notes", "updated"], rules);
-  await writeAtomic(bookingPath(dir, id), next);
+  await writeText(dir, id, next);
   return booking;
 }
 
@@ -391,8 +449,12 @@ export async function createBooking(
   if (input.sport !== undefined && !(SPORTS as readonly unknown[]).includes(input.sport)) throw new Error("Sport must be ski or snowboard");
   const whatsapp = input.whatsapp?.trim() || null;
   if (whatsapp !== null && whatsapp.length > NAME_MAX) throw new Error(`whatsapp must be short text, at most ${NAME_MAX} characters`);
+  return createBookingFile(dir, client, newBookingText({ client, sport: input.sport ?? null, whatsapp, now: isoNow(now) }), now, rules, timeZone);
+}
+
+/** Saves a new booking's whole text under an id made from the client's name and the month. */
+export async function createBookingFile(dir: string, client: string, text: string, now: Date, rules: Rules, timeZone: string): Promise<Booking> {
   const base = `${slug(client)}-${todayIn(timeZone, now).slice(0, 7)}`;
-  const text = newBookingText({ client, sport: input.sport ?? null, whatsapp, now: isoNow(now) });
   // Write a temp file, then link it into place: atomic, and it never replaces an existing booking.
   // A taken id (same slug, same month) moves on to -2, -3 and so on.
   const tmp = join(dir, `${base}.md.tmp-${randomUUID().slice(0, 8)}`);

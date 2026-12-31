@@ -1,5 +1,5 @@
 // A calendar held in memory, standing in for Google in the sync's tests.
-import type { CalendarConnector, LessonEvent, OtherEvent } from "../src/connector";
+import type { CalendarConnector, CalendarInfo, LessonEvent, OtherEvent } from "../src/connector";
 import type { EventBody } from "../src/lesson-event";
 
 type Call = { op: string; id?: string; notify?: boolean };
@@ -7,6 +7,8 @@ export type FakeConnector = CalendarConnector & {
   /** What "Google" holds. */
   events_: Map<string, LessonEvent>;
   calls: Call[];
+  /** What calendars() returns. */
+  calendars_: CalendarInfo[];
   /** What events() returns. */
   others: OtherEvent[];
   /** What events() returns for one calendar, in place of `others`. */
@@ -17,9 +19,11 @@ export type FakeConnector = CalendarConnector & {
   hold(op: string): () => void;
 };
 
-export function fakeConnector(): FakeConnector {
+/** `ids`: what the made events' ids start with; two calendars in one test need different ones, as Google gives them. */
+export function fakeConnector(ids = "ev"): FakeConnector {
   const events_ = new Map<string, LessonEvent>();
   const calls: Call[] = [];
+  const calendars_: CalendarInfo[] = [];
   const others: OtherEvent[] = [];
   const byCalendar = new Map<string, OtherEvent[]>();
   const failures = new Map<string, ("before" | "after")[]>();
@@ -49,6 +53,7 @@ export function fakeConnector(): FakeConnector {
   return {
     events_,
     calls,
+    calendars_,
     others,
     byCalendar,
     failNext(op, how) {
@@ -60,12 +65,13 @@ export function fakeConnector(): FakeConnector {
       holds.set(op, [...(holds.get(op) ?? []), wait]);
       return release;
     },
+    calendars: () => doing({ op: "calendars" }, () => calendars_),
     list: (fromUtc, toUtc) => doing({ op: "list" }, () => [...events_.values()].filter((e) => Date.parse(e.endUtc) > Date.parse(fromUtc) && Date.parse(e.startUtc) < Date.parse(toUtc))),
     get: (id) => doing({ op: "get", id }, () => events_.get(id) ?? ("gone" as const)),
     create(e) {
       const call: Call = { op: "create" };
       return doing(call, () => {
-        const id = `ev${++made}`;
+        const id = `${ids}${++made}`;
         const link = `https://calendar.example/${id}`;
         call.id = id;
         events_.set(id, { id, ...fields(e), link, guests: [], invitedAt: null, confirmed: false });
@@ -92,6 +98,6 @@ export function fakeConnector(): FakeConnector {
       doing({ op: "markConfirmed", id }, () => {
         must(id).confirmed = true;
       }),
-    events: (ids) => doing({ op: "events", id: ids.join(",") }, () => byCalendar.get(ids[0]) ?? others),
+    events: (calendarIds) => doing({ op: "events", id: calendarIds.join(",") }, () => byCalendar.get(calendarIds[0]) ?? others),
   };
 }

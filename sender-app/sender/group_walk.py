@@ -59,6 +59,7 @@ import sqlite3
 import unicodedata
 import urllib.parse
 from pathlib import Path
+from types import MappingProxyType
 
 from . import axnative
 
@@ -67,10 +68,15 @@ from . import axnative
 # presses the one result row of the proven picker, step 6 the picker's Next. Step 7 is the back
 # out: the name step's back, the picker's back button (described New chat), then the New chat
 # sheet's close, each only on its own proven sheet (BACKOUT_PRESS). Create is never a rule.
-STEP_PRESS = {2: ("new_chat",), 3: ("new_group",), 5: ("picker_text",), 6: ("next",),
-              7: ("name_back", "picker_back", "picker_cancel", "discard", "sheet_close")}
-BACKOUT_PRESS = {"name": "name_back", "picker": "picker_back", "new_chat": "sheet_close"}
-CONTROLS = {
+# These tables are read-only (MappingProxyType over tuples and strings, repair fix round 3): no
+# other module can change a rule in place.
+STEP_PRESS = MappingProxyType({2: ("new_chat",), 3: ("new_group",), 5: ("picker_text",),
+                               6: ("next",),
+                               7: ("name_back", "picker_back", "picker_cancel", "discard",
+                                   "sheet_close")})
+BACKOUT_PRESS = MappingProxyType({"name": "name_back", "picker": "picker_back",
+                                  "new_chat": "sheet_close"})
+_CONTROLS = {
     "new_chat": {"roles": ("AXButton",),
                  "label": r"new chat|new message|ახალი ჩატი|ახალი შეტყობინება|новый чат"},
     "new_group": {"roles": ("AXButton", "AXCell", "AXRow"),
@@ -103,6 +109,8 @@ CONTROLS = {
     # Pressed only as the single child of the live re-proven row (RealNative.press, row=).
     "picker_text": {"roles": ("AXStaticText",), "label": r".+"},
 }
+CONTROLS = MappingProxyType({rule: MappingProxyType(c) for rule, c in _CONTROLS.items()})
+del _CONTROLS
 # Sheet controls taken from the header only (siblings of the search field, above it).
 HEADER_RULES = ("picker_back", "picker_cancel", "next", "sheet_close")
 HEADER_BAND = 60  # the name step's top band, points under the sheet's top edge
@@ -127,8 +135,8 @@ DENY_STEMS = ("შექმ", "გაგზავ", "გააგზავ", "�
               "начн", "готов")
 # Places a deny word is looked for, by snapshot field: label (AXLabel's slot), title,
 # description, identifier, plus help.
-PLACES = {"label": "name", "title": "title", "description": "desc",
-          "identifier": "identifier", "help": "help"}
+PLACES = MappingProxyType({"label": "name", "title": "title", "description": "desc",
+                           "identifier": "identifier", "help": "help"})
 # The window's own buttons are never pressed (closing WhatsApp's window is not backing out).
 WINDOW_CONTROLS = ("AXCloseButton", "AXMinimizeButton", "AXZoomButton", "AXFullScreenButton")
 

@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, expect, test } from "vitest";
 import { hostContract } from "../src/chat";
-import { issuedTooLongAgo, readCreateResult, readResult, senderFolder, writeCreateJob, writeJob, type NewCreateJob } from "../src/job-files";
-import { createIn, createJobIn, isGroupJid, jobIn, sendIn, type Job } from "../src/send-contract";
+import { issuedTooLongAgo, readCreateResult, readRepairEvidence, readResult, scrubLogLine, senderFolder, writeCreateJob, writeJob, type NewCreateJob } from "../src/job-files";
+import { createIn, createJobIn, isGroupJid, jobIn, sendIn, sendResult, type Job } from "../src/send-contract";
 
 const NOW = new Date("2026-12-20T12:00:00Z");
 const fresh = () => mkdtempSync(join(tmpdir(), "job-home-"));
@@ -29,6 +29,15 @@ describe("writeJob", () => {
     expect(Date.parse(obj.created_at)).toBe(NOW.getTime());
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(readdirSync(join(senderFolder(h), "jobs"))).toEqual(["job-s1abc.json"]);
+  });
+
+  test("writeJob writes trial only when given", async () => {
+    const h = fresh();
+    await writeJob(h, job({ dry: true, trial: true }), NOW);
+    await writeJob(h, job({ send_id: "s2", dry: true }), NOW);
+    const read = (id: string) => JSON.parse(readFileSync(join(senderFolder(h), "jobs", `job-${id}.json`), "utf8"));
+    expect(read("s1abc").trial).toBe(true);
+    expect("trial" in read("s2")).toBe(false);
   });
 
   test("the same send id twice is refused, also once the sender moved the job and wrote a result", async () => {
@@ -87,10 +96,159 @@ describe("readResult", () => {
     expect((await readResult(h, "s1abc")).state).toBe("unknown");
   });
 
+  const resultFrom = async (result: Record<string, unknown>) => {
+    const h = fresh();
+    mkdirSync(join(senderFolder(h), "results"), { recursive: true });
+    writeFileSync(join(senderFolder(h), "results", "s1abc.json"), JSON.stringify(result));
+    return readResult(h, "s1abc");
+  };
+
+  test("a failed result names its first failing step, codes and counts only", async () => {
+    const steps = [
+      { step: "version", ok: true, code: "ok", version: "26.1.2" },
+      { step: "open_chat", ok: false, code: "chat_not_found", tries: 2, title: "Chats with Ann B" },
+      { step: "restore_front", ok: false, code: "failed" },
+    ];
+    const r = await resultFrom({ state: "failed", code: "chat_not_found", pressed: false, steps });
+    expect(r.fail).toEqual({ step: "open_chat", code: "chat_not_found", detail: "tries=2" });
+    expect(sendResult.parse(r)).toEqual(r);
+  });
+
+  test("the failing step's detail keeps numbers, booleans and code-like words, and everything fits the contract", async () => {
+    const step = { step: "s".repeat(50), ok: false, code: "c".repeat(90), seen: false, how: "menu", gone: null, list: [1], note: "two words", long: "a".repeat(61) };
+    const r = await resultFrom({ state: "failed", code: "x", pressed: false, steps: ["junk", null, step] });
+    expect(r.fail).toEqual({ step: "s".repeat(40), code: "c".repeat(80), detail: "seen=false how=menu" });
+    const many = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`count_${i}`, 1000000]));
+    const cut = await resultFrom({ state: "unknown", code: "x", pressed: true, steps: [{ step: "press", ok: false, code: "y", ...many }] });
+    expect(cut.fail?.detail).toHaveLength(300);
+    expect(sendResult.parse(cut)).toEqual(cut);
+    const bare = await resultFrom({ state: "failed", code: "x", pressed: false, steps: [{ step: "press", ok: false, code: "y" }] });
+    expect(bare.fail).toEqual({ step: "press", code: "y", detail: null });
+  });
+
+  test("restore_front is never the failing step", async () => {
+    const r = await resultFrom({ state: "failed", code: "x", pressed: false, steps: [{ step: "restore_front", ok: false, code: "failed" }] });
+    expect(r).not.toHaveProperty("fail");
+  });
+
+  test("a dry_stop result has no fail block", async () => {
+    const r = await resultFrom({ state: "dry", code: "dry_stop", pressed: false, steps: [{ step: "open_chat", ok: false, code: "chat_not_found" }] });
+    expect(r).not.toHaveProperty("fail");
+  });
+
+  test("a result with no steps has no fail block", async () => {
+    for (const steps of [undefined, [], "open_chat", { step: "open_chat", ok: false, code: "x" }]) {
+      expect(await resultFrom({ state: "failed", code: "x", pressed: false, steps })).toEqual({ state: "failed", code: "x", pressed: false });
+    }
+  });
+
+  test("the contract accepts a fail block and refuses extra keys in it", () => {
+    const base = { state: "failed", code: "y", pressed: false };
+    const fail = { step: "x", code: "y", detail: null };
+    expect(sendResult.parse({ ...base, fail })).toEqual({ ...base, fail });
+    expect(() => sendResult.parse({ ...base, fail: { ...fail, extra: 1 } })).toThrow();
+  });
+
   test("a bad send id is refused before any path is built", async () => {
     await expect(readResult(fresh(), "../x")).rejects.toThrow();
     await expect(writeJob(fresh(), job({ send_id: "../x" }), NOW)).rejects.toThrow();
     expect(existsSync(join(tmpdir(), "x"))).toBe(existsSync(join(tmpdir(), "x")));
+  });
+});
+
+describe("the evidence for a repair", () => {
+  const withResult = (result: Record<string, unknown>) => {
+    const h = fresh();
+    mkdirSync(join(senderFolder(h), "results"), { recursive: true });
+    writeFileSync(join(senderFolder(h), "results", "s1abc.json"), JSON.stringify(result));
+    return h;
+  };
+  const measure = { rows: 3, kinds: ["text"] };
+
+  test("readResult keeps the measure only when asked", async () => {
+    const h = withResult({ state: "failed", code: "x", pressed: false, measure });
+    expect(await readResult(h, "s1abc")).toEqual({ state: "failed", code: "x", pressed: false });
+    const r = await readResult(h, "s1abc", true);
+    expect(r.measure).toEqual(measure);
+    expect(sendResult.parse(r)).toEqual(r);
+    for (const odd of [undefined, null, "rows", [1], 3]) {
+      expect(await readResult(withResult({ state: "failed", code: "x", pressed: false, measure: odd }), "s1abc", true)).not.toHaveProperty("measure");
+    }
+  });
+
+  test("a measure over 64 KB is left out", async () => {
+    const sized = (bytes: number) => ({ a: "x".repeat(bytes - 8) });
+    const fits = await readResult(withResult({ state: "sent", code: "ok", pressed: true, measure: sized(65536) }), "s1abc", true);
+    expect(JSON.stringify(fits.measure)).toHaveLength(65536);
+    expect(await readResult(withResult({ state: "sent", code: "ok", pressed: true, measure: sized(65537) }), "s1abc", true)).not.toHaveProperty("measure");
+    // Bytes, not characters: 40000 two-byte letters are over.
+    expect(await readResult(withResult({ state: "sent", code: "ok", pressed: true, measure: { a: "é".repeat(40000) } }), "s1abc", true)).not.toHaveProperty("measure");
+  });
+
+  test("a dry_stop result with a measure keeps it when asked", async () => {
+    const h = withResult({ state: "dry", code: "dry_stop", pressed: false, measure });
+    expect(await readResult(h, "s1abc", true)).toEqual({ state: "dry", code: "dry_stop", pressed: false, measure });
+  });
+
+  test("a failed dry_fence step is the failing step, also after an earlier failed one", async () => {
+    const steps = [
+      { step: "open_chat", ok: false, code: "chat_not_found" },
+      { step: "dry_fence", ok: false, code: "send_refused", count: 2 },
+    ];
+    const r = await readResult(withResult({ state: "failed", code: "press_refused", pressed: false, steps }), "s1abc");
+    expect(r.fail).toEqual({ step: "dry_fence", code: "send_refused", detail: "count=2" });
+    const passed = await readResult(withResult({ state: "failed", code: "x", pressed: false, steps: [steps[0], { step: "dry_fence", ok: true, code: "ok" }] }), "s1abc");
+    expect(passed.fail?.step).toBe("open_chat");
+  });
+
+  test("scrubLogLine keeps codes and counts", () => {
+    const at = "2026-12-30 06:14:02,123";
+    for (const same of [`${at} job s1abc2: restore_front=not_needed`, `${at} step open_chat failed tries=2`]) expect(scrubLogLine(same)).toBe(same);
+    expect(scrubLogLine(`${at} typed into Ann Park chat`)).toBe(`${at} _ _ _ _ _`);
+    expect(scrubLogLine(`${at} Ann: hello`)).toBe(`${at} _ _`);
+    expect(scrubLogLine(`${at} failed. error: ${"a1".repeat(31)} +999555 x@s.whatsapp.net`)).toBe(`${at} failed. error: _ _ _`);
+    // A comma or a semicolon is outside a token's characters, even on a log word or a count.
+    expect(scrubLogLine(`${at} done, ok; 3,`)).toBe(`${at} _ _ _`);
+  });
+
+  test("the sender's own log lines pass whole, and a number in any shape does not (BM1)", () => {
+    const at = "2026-12-30 06:14:02,123";
+    const [send, make] = ["s2345672abcdefghij234", "g7654327abcdefghij234"];
+    for (const [line, out] of [
+      [`job ${send}: state=dry code=dry_stop`],
+      [`job ${send}: restore_front=not_needed`],
+      [`create ${make}: walk=ok stopped_at=bad_code backout=ok presses=0 left_open=False`],
+      ["names census: name_unknown 0, subjectless_groups 5", "_ _ name_unknown _ subjectless_groups 5"],
+    ]) expect(scrubLogLine(`${at} ${line}`)).toBe(`${at} ${out ?? line.replace("create ", "_ ")}`);
+    for (const n of ["99955501", "12345", "999-555-01", "999.55.50", "99:95:55", "n=99955", "a9b9c5d5e5", `${send}x`, "/9/9/9/5/5"]) expect(scrubLogLine(`${at} job ${n}`)).toBe(`${at} job _`);
+    expect(scrubLogLine(`${at} tries=1234`)).toBe(`${at} tries=1234`);
+  });
+
+  test("a line that is not a log line is scrubbed whole", () => {
+    expect(scrubLogLine("Traceback (most recent call last):")).toBe("_ _ _ _ _");
+    expect(scrubLogLine('  File "x.py", line 3')).toBe("_ _ _ _");
+    expect(scrubLogLine("995555123456 job s1")).toBe("_ _ _");
+    expect(scrubLogLine("")).toBe("");
+  });
+
+  test("the log is read from ~/Library/Logs/lessons-sender.log", async () => {
+    const h = fresh();
+    expect(await readRepairEvidence(h, [], 5)).toEqual({ results: [], log: [], status: { written: null } });
+    mkdirSync(join(h, "Library/Logs"), { recursive: true });
+    const line = (i: number) => `2026-12-30 06:14:02,123 job s${i}: state=failed`;
+    // Longer than the tail that is read, so its first piece is a cut line.
+    writeFileSync(join(h, "Library/Logs/lessons-sender.log"), Array.from({ length: 5000 }, (_, i) => line(i)).join("\n") + "\n");
+    expect((await readRepairEvidence(h, [], 2)).log).toEqual([line(4998), line(4999)]);
+    const all = (await readRepairEvidence(h, [], 200)).log;
+    expect(all).toHaveLength(200);
+    expect(all[0]).toBe(line(4800));
+  });
+
+  test("a very long log line is cut", async () => {
+    const h = fresh();
+    mkdirSync(join(h, "Library/Logs"), { recursive: true });
+    writeFileSync(join(h, "Library/Logs/lessons-sender.log"), `2026-12-30 06:14:02,123 ${"n=1 ".repeat(400)}\n`);
+    expect((await readRepairEvidence(h, [], 1)).log[0]).toHaveLength(500);
   });
 });
 
@@ -133,6 +291,12 @@ describe("jobs carry groups, a reply, new_chat and a probe", () => {
     expect(sendIn.safeParse({ ...base, reply, new_chat: true, issued_at: "2026-12-21T10:00:00Z" }).success).toBe(false);
   });
 
+  test("the contract refuses a trial that is not dry", () => {
+    expect(jobIn.safeParse({ ...base, dry: false, trial: true }).success).toBe(false);
+    expect(jobIn.safeParse({ ...base, dry: true, trial: false }).success).toBe(false);
+    expect(sendIn.safeParse({ ...base, dry: true, trial: true, issued_at: "2026-12-21T10:00:00Z" }).success).toBe(true);
+  });
+
   test("group jids are accepted, a malformed one is refused", () => {
     for (const j of ["120363000000000001@g.us", "999599123456-1514391234@g.us"]) {
       expect(jobIn.safeParse({ ...base, chat_jid: j }).success).toBe(true);
@@ -146,6 +310,31 @@ describe("jobs carry groups, a reply, new_chat and a probe", () => {
   test("probe only with dry: true", () => {
     expect(jobIn.safeParse({ ...base, dry: true, probe: "reply" }).success).toBe(true);
     expect(jobIn.safeParse({ ...base, dry: false, probe: "reply" }).success).toBe(false);
+  });
+
+  test("probe search is accepted on a dry job only", () => {
+    expect(jobIn.safeParse({ ...base, dry: true, probe: "search" }).success).toBe(true);
+    expect(jobIn.safeParse({ ...base, dry: false, probe: "search" }).success).toBe(false);
+  });
+
+  test("test switches: dry only, known keys, each exactly true", () => {
+    const all = { no_search: true, no_scroll: true, close_window: true, hard_recovery: true };
+    const withTime = { ...base, issued_at: "2026-12-21T10:00:00Z" };
+    expect(jobIn.safeParse({ ...base, dry: true, test: { no_search: true } }).success).toBe(true);
+    expect(jobIn.safeParse({ ...base, dry: true, test: all }).success).toBe(true);
+    expect(sendIn.safeParse({ ...withTime, dry: true, test: all }).success).toBe(true);
+    expect(jobIn.safeParse({ ...base, dry: false, test: { no_search: true } }).success).toBe(false);
+    expect(sendIn.safeParse({ ...withTime, test: { no_search: true } }).success).toBe(false);
+    expect(jobIn.safeParse({ ...base, dry: true, test: { no_send: true } }).success).toBe(false);
+    expect(jobIn.safeParse({ ...base, dry: true, test: { no_search: false } }).success).toBe(false);
+  });
+
+  test("writeJob writes the test switches into the job file", async () => {
+    const h = fresh();
+    await writeJob(h, job({ send_id: "t1", dry: true, test: { no_scroll: true, close_window: true } }), NOW);
+    const obj = JSON.parse(readFileSync(join(senderFolder(h), "jobs", "job-t1.json"), "utf8"));
+    expect(Object.keys(obj).sort()).toEqual(["chat_jid", "created_at", "dry", "send_id", "test", "text"]);
+    expect(obj.test).toEqual({ no_scroll: true, close_window: true });
   });
 
   test("new_chat only with a phone jid", () => {

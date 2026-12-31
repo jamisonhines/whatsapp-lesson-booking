@@ -9,7 +9,7 @@ import plugin from "../server";
 import type { ChatRead, GroupRead } from "../src/chat";
 import type { MacState, SendResult } from "../src/send-contract";
 import { CHANGED_MEANWHILE } from "../src/booking";
-import { SEND_NEW_CHAT_REPLY, SEND_REPLY_TEXT_ONLY } from "../src/send-words";
+import { SEND_NEW_CHAT_REPLY, SEND_REPLY_TEXT_ONLY, TEST_RUN_CLIENT_ONLY } from "../src/send-words";
 import { newSendId, textHash, type SendRow } from "../src/sends";
 import { testSettings } from "./helpers/rules";
 
@@ -44,11 +44,11 @@ const booking = (id: string, draft: string | null, extra = "") =>
     `---\nformat: 2\nclient: "SNOWBOX.CO"\nwhatsapp: "+999 555 010 559"\nsport: "ski"\nguests: [{"id":"g1","name":"SNOWBOX.CO","whatsapp":"+999 555 010 559","level":null}]\nslots: []\ndraft: ${draft === null ? "null" : JSON.stringify(draft)}\nemail: null\nsample: false\n${extra}created: "2026-12-18T08:00:00Z"\nupdated: "2026-12-18T08:00:00Z"\n---\n\n## Notes\n`,
   );
 
-async function start(): Promise<void> {
+async function start(readMacs = `${AIR}=MacBook Air,${PRO}=MacBook Pro`): Promise<void> {
   fake = createFakePluginHost({
     pluginId: "lessons",
     dataDir: data,
-    settings: { lessonsPath: root, readMacs: `${AIR}=MacBook Air,${PRO}=MacBook Pro` },
+    settings: { lessonsPath: root, readMacs },
     experimental_callHostRpc: async (c: { method: string; hostId: string; input: unknown }) => {
       const m = macs[c.hostId];
       if (m === undefined) throw new Error("not connected");
@@ -321,6 +321,41 @@ describe("bb lessons send-test", () => {
       const r = await cli(...argv);
       expect(r.exitCode).toBe(1);
       expect(r.stderr).toContain('Say which Mac, for example "bb lessons send-test <id> air"');
+    }
+    expect(sends()).toHaveLength(0);
+  });
+  const SWITCH_FLAGS = [
+    ["--no-search", "no_search"],
+    ["--no-scroll", "no_scroll"],
+    ["--close-window", "close_window"],
+    ["--hard-recovery", "hard_recovery"],
+  ];
+  test("each test switch flag goes into the dry job's test", async () => {
+    for (const [flag, key] of SWITCH_FLAGS) {
+      const r = await cli("send-test", "van-2026-12", "air", flag);
+      expect(r.exitCode).toBe(0);
+      expect(sends().at(-1)!.input).toMatchObject({ dry: true, test: { [key]: true } });
+      expect((sends().at(-1)!.input as { test: object }).test).toEqual({ [key]: true });
+    }
+    expect(sends()).toHaveLength(SWITCH_FLAGS.length);
+  });
+  test("switches go together with --probe search, which needs no tag; a plain run has neither", async () => {
+    const r = await cli("send-test", "van-2026-12", "air", "--no-scroll", "--probe", "search", "--close-window");
+    expect(r.exitCode).toBe(0);
+    expect(sends()[0].input).toMatchObject({ dry: true, probe: "search", test: { no_scroll: true, close_window: true } });
+    expect(sends()[0].input).not.toHaveProperty("reply");
+    await cli("send-test", "van-2026-12", "air");
+    expect(sends()[1].input).not.toHaveProperty("test");
+    expect(sends()[1].input).not.toHaveProperty("probe");
+  });
+  test("a flag with no Mac named says which to give; an unknown flag or a probe with no word hands nothing", async () => {
+    for (const flags of [...SWITCH_FLAGS.map(([f]) => [f]), ["--probe", "search"], ["--no-search", "--no-scroll"]]) {
+      const r = await cli("send-test", "van-2026-12", ...flags);
+      expect(r.exitCode).toBe(1);
+      expect(r.stderr).toContain('Say which Mac, for example "bb lessons send-test <id> air"');
+    }
+    for (const flags of [["--no-send"], ["--probe"], ["--no-search", "extra"], ["--probe", "reply", "--probe", "search"]]) {
+      expect((await cli("send-test", "van-2026-12", "air", ...flags)).exitCode).toBe(1);
     }
     expect(sends()).toHaveLength(0);
   });
@@ -632,14 +667,15 @@ describe("a booking with several chats (2f part 1: Send goes to the open private
       expect(readPhones()).toEqual([]);
     });
 
-    test("bb lessons send-test on a group tab is a dry job to the group", async () => {
+    test("bb lessons send-test with a group open goes to the client's own chat, never the group", async () => {
       fam(null, null, 'chat: "c1"\n');
       readsWithChats();
       groupsOn();
       macs[AIR].group = gread();
       const r = await fake.harness.behavior.runCli(["send-test", "fam-2026-12", "air"]);
       expect(r.exitCode).toBe(0);
-      expect(sends()[0].input).toMatchObject({ chat_jid: GJ, dry: true });
+      expect(sends()[0].input).toMatchObject({ chat_jid: JID, dry: true });
+      expect(reads("readGroup")).toEqual([]);
     });
   });
 
@@ -762,12 +798,11 @@ describe("a booking with several chats (2f part 1: Send goes to the open private
     });
 
     test("bb lessons send-test on a new chat is a dry job with new_chat", async () => {
-      fam(null, null, 'chat: "g2"\n');
-      allowLuka();
-      for (const m of [macs[AIR], macs[PRO]]) m.chats = { [LUKA_PHONE]: none() };
+      fam(null, null);
+      for (const m of [macs[AIR], macs[PRO]]) m.chat = none();
       const r = await fake.harness.behavior.runCli(["send-test", "fam-2026-12", "air"]);
       expect(r.exitCode).toBe(0);
-      expect(sends()[0].input).toMatchObject({ chat_jid: LUKA_JID, dry: true, new_chat: true });
+      expect(sends()[0].input).toMatchObject({ chat_jid: JID, dry: true, new_chat: true });
     });
   });
 
@@ -799,12 +834,135 @@ describe("a booking with several chats (2f part 1: Send goes to the open private
     expect(new Set(readPhones())).toEqual(new Set([LUKA_PHONE, ANA_PHONE]));
   });
 
-  test("bb lessons send-test targets the booking's open chat", async () => {
-    fam(null, null, 'chat: "g2"\n');
+  // 2026-12-30: a test booking's open chat had become a past guest, a real person.
+  test("bb lessons send-test goes to the client's own chat, whatever chat is open", async () => {
+    for (const open of ["g2", "g3", "c1", "g9"]) {
+      fam(null, null, `chat: "${open}"\n`);
+      readsWithChats();
+      const r = await fake.harness.behavior.runCli(["send-test", "fam-2026-12", "air"]);
+      expect(r.exitCode).toBe(0);
+      expect(sends().at(-1)!.input).toMatchObject({ chat_jid: JID, dry: true });
+      expect(rows().every((x) => x.chat === "g1" && x.chatJid === JID)).toBe(true);
+    }
+    expect(sends()).toHaveLength(4);
+    expect(new Set(readPhones())).toEqual(new Set(["999555010559"]));
+  });
+
+  test("after a new lead, send-test goes to the booking's own number, now theirs, not to the old lead's open chat", async () => {
+    fam(null, null, 'chat: "g1"\n');
     readsWithChats();
-    const r = await fake.harness.behavior.runCli(["send-test", "fam-2026-12", "air"]);
-    expect(r.exitCode).toBe(0);
+    expect((await fake.harness.behavior.runCli(["lead", "fam-2026-12", "g2"])).exitCode).toBe(0);
+    expect((await fake.harness.behavior.runCli(["send-test", "fam-2026-12", "air"])).exitCode).toBe(0);
     expect(sends()[0].input).toMatchObject({ chat_jid: LUKA_JID, dry: true });
+  });
+
+  test("send-test is refused when the client's own chat can't be told for certain: nothing read or handed", async () => {
+    const CLIENT = "+999 555 010 559";
+    const cases: [string, (md: string) => string, string][] = [
+      ["no number", (md) => md.replaceAll(`"${CLIENT}"`, "null"), "No WhatsApp number with a country code on this booking."],
+      ["a number with no country code", (md) => md.replaceAll(CLIENT, "0555 010 559"), "No WhatsApp number with a country code on this booking."],
+      ["another person first in the list", (md) => md.replace(`whatsapp: "${CLIENT}"`, 'whatsapp: "+999 599 000002"'), "The first person in the list must be the client"],
+      ["a group with the client's id", (md) => md.replaceAll('"id":"g1"', '"id":"c1"'), TEST_RUN_CLIENT_ONLY],
+    ];
+    for (const [name, change, words] of cases) {
+      fam(null, null, 'chat: "g3"\n');
+      writeFileSync(join(root, "bookings", "fam-2026-12.md"), change(famFile()));
+      readsWithChats();
+      const r = await fake.harness.behavior.runCli(["send-test", "fam-2026-12", "air"]);
+      expect([name, r.exitCode]).toEqual([name, 1]);
+      expect(r.stderr).toContain(words);
+    }
+    expect(sends()).toHaveLength(0);
+    expect(readPhones()).toEqual([]);
+    expect(rows()).toHaveLength(0);
+  });
+});
+
+describe("the daily check and Send", () => {
+  const WORDS = "The daily check is running on the MacBook Air. Try again in a minute.";
+  /** The health check's own dry run row on the Air. */
+  const healthRow = (state: "handing" | "handed") => {
+    const id = newSendId();
+    const dir = join(data, "plugins", "lessons", "data", "sends");
+    mkdirSync(dir, { recursive: true });
+    const row = { send_id: id, bookingId: "check-2026-12", hostId: AIR, mac: "MacBook Air", chatJid: JID, text: "Lessons Sender test run. Nothing is sent.", textHash: textHash("Lessons Sender test run. Nothing is sent."), dry: true, health: true, state, code: null, createdAt: new Date().toISOString(), handedAt: state === "handed" ? new Date().toISOString() : null, finishedAt: null };
+    writeFileSync(join(dir, `${id}.json`), JSON.stringify(row));
+  };
+
+  test("the only able Mac busy with the daily check: the Send line says so", async () => {
+    macs[AIR].status = { ...OK, senderBusy: true };
+    healthRow("handed");
+    expect(await call("send_check", { id: "van-2026-12" })).toMatchObject({ available: { kind: "none", reason: WORDS } });
+  });
+
+  test("send_start refuses with the same words and hands nothing", async () => {
+    macs[AIR].status = { ...OK, senderBusy: true };
+    healthRow("handed");
+    await expect(go()).rejects.toThrow(WORDS);
+    expect(sends()).toHaveLength(0);
+  });
+
+  test("a Mac running the check is left out when the other can send", async () => {
+    macs[PRO].status = OK;
+    healthRow("handing");
+    expect(await call("send_check", { id: "van-2026-12" })).toMatchObject({ available: { kind: "send", hostId: PRO } });
+    expect(await go()).toMatchObject({ row: { state: "handed", hostId: PRO } });
+    expect(sends().map((s) => s.hostId)).toEqual([PRO]);
+  });
+
+  test("a group tab: send_check says the check is running", async () => {
+    const group = "120363000000000001@g.us";
+    booking("van-2026-12", DRAFT, `groups: [{"id":"c1","jid":"${group}","name":"Van family"}]\n`);
+    macs[AIR].status = { ...OK, senderBusy: true, groups: true, allowJids: [group] };
+    healthRow("handed");
+    expect(await call("send_check", { id: "van-2026-12", chat: "c1" })).toMatchObject({ available: { kind: "none", reason: WORDS } });
+  });
+
+  test("without a health row the words are today's", async () => {
+    macs[AIR].status = { ...OK, senderBusy: true };
+    const out = (await call("send_check", { id: "van-2026-12" })) as { available: { reason: string } };
+    expect(out.available.reason).toContain("busy sending");
+  });
+
+  /** The check starts while the Air's chat is being read, after the send has read the rows. */
+  const checkStartsDuringRead = () => {
+    let started = false;
+    Object.defineProperty(macs[AIR], "chat", {
+      get: () => {
+        if (!started) healthRow("handing");
+        started = true;
+        return read(JID);
+      },
+    });
+  };
+
+  test("a check that starts while the Macs are read: send_start does not hand the job to that Mac", async () => {
+    checkStartsDuringRead();
+    await expect(go()).rejects.toThrow(WORDS);
+    expect(sends()).toHaveLength(0);
+  });
+
+  test("a check that starts while the Macs are read: send_check says so", async () => {
+    checkStartsDuringRead();
+    expect(await call("send_check", { id: "van-2026-12" })).toMatchObject({ available: { kind: "none", reason: WORDS } });
+  });
+
+  test("a Mac running the check that can't send anyway keeps its own reason", async () => {
+    await fake.harness.lifecycle.dispose();
+    await start(`${AIR}=MacBook Air`);
+    macs[AIR].status = { ...OK, whatsappRunning: false };
+    healthRow("handed");
+    const reason = "MacBook Air WhatsApp closed.";
+    expect(await call("send_check", { id: "van-2026-12" })).toMatchObject({ available: { kind: "none", reason } });
+    await expect(go()).rejects.toThrow(reason);
+    expect(sends()).toHaveLength(0);
+  });
+
+  test("send-test is not held by the check rule", async () => {
+    healthRow("handed");
+    const r = await fake.harness.behavior.runCli(["send-test", "van-2026-12", "air"]);
+    expect(r.exitCode).toBe(0);
+    expect(sends()).toMatchObject([{ hostId: AIR, input: { dry: true } }]);
   });
 });
 

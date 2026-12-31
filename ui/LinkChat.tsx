@@ -30,6 +30,7 @@ export function LinkChat({
   rpc,
   timeZone,
   id,
+  instructor = null,
   onDone,
   onMake,
   off = false,
@@ -38,11 +39,15 @@ export function LinkChat({
   /** settings.md's time zone. */
   timeZone: string;
   id: string;
+  /** The name on an instructor's chat, which is on no booking. */
+  instructor?: string | null;
   onDone: (linked: boolean) => void;
   onMake?: () => void;
   /** No Mac is set to read WhatsApp from: no groups are looked for. */
   off?: boolean;
 }) {
+  const title = instructor === null ? "Add a chat to this booking" : `Add a chat with ${instructor}`;
+  const who = instructor ?? "this booking's people";
   const [load, setLoad] = useState<Load>(off ? { state: "done", groups: [], note: WHATSAPP_OFF } : { state: "loading" });
   const [linking, setLinking] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -77,9 +82,9 @@ export function LinkChat({
   };
 
   return (
-    <section aria-label="Add a chat to this booking" className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-card">
+    <section aria-label={title} className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-card">
       <div className="flex items-center gap-2 border-b border-border py-1 pl-4 pr-1.5">
-        <h2 className="min-w-0 flex-1 text-base font-semibold">Add a chat to this booking</h2>
+        <h2 className="min-w-0 flex-1 text-base font-semibold">{title}</h2>
         <button type="button" aria-label="Close" onClick={() => onDone(false)} className="grid size-10 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-muted">
           <svg aria-hidden viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round">
             <path d="M6 6l12 12M18 6 6 18" />
@@ -93,7 +98,7 @@ export function LinkChat({
             Make a new WhatsApp group
           </button>
         )}
-        <p className="mb-2 text-muted-foreground">WhatsApp groups with this booking's people in them.</p>
+        <p className="mb-2 text-muted-foreground">WhatsApp groups with {who} in them.</p>
         {load.state === "loading" ? <p className="py-2 text-muted-foreground">Looking for groups on the Macs...</p> : null}
         {load.state === "failed" ? <p className="rounded-md bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">Couldn't look for groups: {load.error}</p> : null}
         {load.state === "done" && load.note !== null ? (
@@ -101,7 +106,7 @@ export function LinkChat({
             {load.note}
           </p>
         ) : null}
-        {load.state === "done" && load.groups.length === 0 && !off ? <p className="py-2 text-muted-foreground">No WhatsApp groups with this booking's people yet.</p> : null}
+        {load.state === "done" && load.groups.length === 0 && !off ? <p className="py-2 text-muted-foreground">No WhatsApp groups with {who} yet.</p> : null}
         {error === null ? null : (
           <p role="alert" className="mb-2 rounded-md bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive">
             {error}

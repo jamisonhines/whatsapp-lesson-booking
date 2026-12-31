@@ -3,7 +3,9 @@
 // body for people. Pure: no file access.
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { changesPath } from "./auto/learned";
-import { frontmatter } from "./booking";
+import { frontmatter, isSafeId } from "./booking";
+import { TEST_NUMBER_MISSING, TEST_NUMBER_OTHER } from "./send-words";
+import { whatsappDigits } from "./whatsapp";
 import { WEEKDAYS, type OneDayRule, type Weekday } from "./one-day";
 
 export type ConnectorName = "gws" | "claude" | "off";
@@ -204,6 +206,114 @@ function filesWritten(files: AutoSettings["files"], room: string, problems: stri
     problems.push(`auto_drafts files voice ${files.voice} is a file the learning run writes (teaching, learned or changes.md), so it is left out.`);
     files.voice = null;
   }
+}
+
+/** Reads one settings.md block's values; each problem line starts with `prefix`, the block's name. */
+function blockReader(prefix: string, problems: string[]) {
+  const missing = (value: unknown) => value === undefined || value === null;
+  /** A written value `read` accepts, else the default (with a problem line when it is written but bad). */
+  const field = <T>(value: unknown, read: (v: unknown) => T | null, fallback: T, problem: string): T => {
+    if (missing(value)) return fallback;
+    const out = read(value);
+    if (out === null) problems.push(`${prefix} ${problem}`);
+    return out ?? fallback;
+  };
+  const map = (v: unknown) => (typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+  return { missing, field, map };
+}
+
+/**
+ * The daily test run of sending: on or off, the test chat's booking and its number, the Macs, and the hours it may run.
+ * `number`: digits only; null when it is not there, "" when it is there but bad, which no client's number equals.
+ */
+export type HealthCheck = { on: boolean; booking: string | null; number: string | null; macs: string[]; from: string; until: string };
+export const HEALTH_DEFAULTS: HealthCheck = { on: false, booking: null, number: null, macs: [], from: "06:00", until: "22:00" };
+
+/**
+ * settings.md's health_check block. Never throws; any problem keeps the check off, so `on` always
+ * comes with a booking and Macs. Kept apart from parseSettings, like auto_drafts.
+ */
+export function parseHealthCheck(md: string): { health: HealthCheck; problems: string[]; present: boolean } {
+  const health: HealthCheck = { ...HEALTH_DEFAULTS, macs: [] };
+  const problems: string[] = [];
+  let block: unknown;
+  try {
+    block = md.trim() === "" ? undefined : frontmatter(md).health_check;
+  } catch {
+    // parseSettings reports a file that can't be read
+  }
+  if (block === undefined || block === null) return { health, problems, present: false };
+  const { missing, field, map } = blockReader("health_check", problems);
+  const booking = (v: unknown) => (typeof v === "string" && isSafeId(v) ? v : null);
+  const macs = (v: unknown) => {
+    if (!Array.isArray(v) || v.length < 1 || v.length > 4) return null;
+    const names = v.map((x) => (typeof x === "string" ? x.trim() : ""));
+    return names.every((n) => n.length >= 1 && n.length <= 60) ? names : null;
+  };
+  const time = (v: unknown) => (typeof v === "string" && /^([01]\d|2[0-3]):[0-5]\d$/.test(v) ? v : null);
+
+  const section = field(block, map, {}, "must be a list of settings, one per line.");
+  health.on = field(section.on, (v) => (typeof v === "boolean" ? v : null), health.on, "on must be true or false.");
+  health.booking = field(section.booking, booking, health.booking, "booking must be a booking id, like your-test-booking.");
+  const digits = typeof section.number === "string" ? whatsappDigits(section.number) : null;
+  if (!missing(section.number)) health.number = digits !== null && /^[1-9]\d{6,14}$/.test(digits) ? digits : "";
+  if (health.number === "") problems.push('health_check number must be a WhatsApp number in quotes, with + and the country code, like "+44 7700 900123".');
+  health.macs = field(section.macs, macs, health.macs, "macs must be a list of Mac names, like [air, pro].");
+  const beforeTimes = problems.length;
+  health.from = field(section.from, time, health.from, 'from must be a time in quotes, like "06:00".');
+  health.until = field(section.until, time, health.until, 'until must be a time in quotes, like "22:00".');
+  // A bad time stands at its default, so the order is only judged when both read.
+  if (problems.length === beforeTimes && health.from >= health.until) problems.push("health_check from must be before until.");
+  // A booking or macs that is written but bad already has its own line.
+  if (health.on && (missing(section.booking) || missing(section.macs))) problems.push("health_check on: true needs a booking and macs.");
+  if (problems.length > 0) health.on = false;
+  return { health, problems, present: true };
+}
+
+/** Why a run that starts by itself may not open this client's chat (digits), or null: it is the test number's only. A repair's runs need the number. */
+export function testNumberProblem(own: string | null, client: string | null, needed: boolean): string | null {
+  if (own === null) return needed ? TEST_NUMBER_MISSING : null;
+  return own !== "" && own === client ? null : TEST_NUMBER_OTHER;
+}
+
+/** The repair AI: on or off, the plugin's folder, how many repairs a day, how it tells the owner, and the scan script. */
+export type RepairSettings = { on: boolean; repo: string | null; perDay: number; tell: "push" | "notices"; scan: string | null };
+export const REPAIR_DEFAULTS: RepairSettings = { on: false, repo: null, perDay: 3, tell: "push", scan: null };
+
+/**
+ * settings.md's repair block. Never throws; any problem keeps repair off, so `on` always comes with
+ * a repo. A path that starts with ~/ is under `home`. Kept apart from parseSettings, like health_check.
+ */
+export function parseRepairBlock(md: string, home: string): { repair: RepairSettings; problems: string[]; present: boolean } {
+  const repair: RepairSettings = { ...REPAIR_DEFAULTS };
+  const problems: string[] = [];
+  let block: unknown;
+  try {
+    block = md.trim() === "" ? undefined : frontmatter(md).repair;
+  } catch {
+    // parseSettings reports a file that can't be read
+  }
+  if (block === undefined || block === null) return { repair, problems, present: false };
+  const { missing, field, map } = blockReader("repair", problems);
+  /** A full path once ~/ is `home`, with no quote, backtick, $, backslash or line break. */
+  const path = (v: unknown) => {
+    if (typeof v !== "string") return null;
+    const written = v.trim();
+    const full = written.startsWith("~/") ? join(home, written.slice(2)) : written;
+    return isAbsolute(full) && !/["'`$\\\r\n]/.test(full) ? full : null;
+  };
+
+  const section = field(block, map, {}, "must be a list of settings, one per line.");
+  repair.on = field(section.on, (v) => (typeof v === "boolean" ? v : null), repair.on, "on must be true or false.");
+  // bb names a folder without a slash at its end.
+  repair.repo = field(section.repo, (v) => path(v)?.replace(/(?<=.)\/+$/, "") ?? null, repair.repo, "repo must be the full path of the plugin's folder, like ~/Projects/bb-plugin-lessons.");
+  repair.perDay = field(section.per_day, (v) => (typeof v === "number" && Number.isInteger(v) && v >= 1 && v <= 3 ? v : null), repair.perDay, "per_day must be a whole number from 1 to 3.");
+  repair.tell = field(section.tell, (v) => (v === "push" || v === "notices" ? v : null), repair.tell, "tell must be push or notices.");
+  repair.scan = field(section.scan, path, repair.scan, "scan must be the full path of a scan script, or left out.");
+  // A repo that is written but bad already has its own line.
+  if (repair.on && missing(section.repo)) problems.push("repair on: true needs a repo.");
+  if (problems.length > 0) repair.on = false;
+  return { repair, problems, present: true };
 }
 
 /** A file named in settings.md: an absolute path as written, else under the lessons folder. */

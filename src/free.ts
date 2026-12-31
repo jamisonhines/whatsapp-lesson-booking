@@ -37,7 +37,9 @@ function days(from: string, to: string, max: number | null): string[] {
 /** Why a slot of `length` minutes is blocked (days off and busy times), or null. */
 function awayAt(off: DayOff[], date: string, start: string, length: number): string | null {
   const at = minutes(start);
-  const away = off.filter((d) => d.date === date && (d.from === null || d.to === null || overlaps(minutes(d.from), minutes(d.to), at, at + length)));
+  // An end at midnight or after it reads as earlier than its start: it lasts to the end of the day.
+  const end = (from: string, to: string) => (to <= from ? 24 * 60 : minutes(to));
+  const away = off.filter((d) => d.date === date && (d.from === null || d.to === null || overlaps(minutes(d.from), end(d.from, d.to), at, at + length)));
   return away.length > 0 ? away.map((d) => d.what).join("; ") : null;
 }
 

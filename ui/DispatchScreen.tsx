@@ -1,11 +1,12 @@
-// The Agent window: the instructor talks to the booking's Agent thread here,
-// never in bb's sidebar. Old days come from the Agent's log (dispatch/), today
+// The Agent window: the instructor talks to an Agent thread here, a booking's
+// (DispatchScreen) or the general one (ui/GeneralAgent), never in bb's sidebar. Old days come from the Agent's log (dispatch/), today
 // from the live thread, each day under a divider. The Agent can change bookings and
 // write drafts; it can't send anything, and neither can this window.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Booking, DispatchTurn } from "../server";
 import type { Rpc } from "../app";
 import { shortDate, todayIn } from "../src/format";
+import { isInstructorChat } from "../src/instructor-chat";
 import { CHAT_BG } from "./theme";
 import { cn } from "@/lib/utils";
 
@@ -19,12 +20,36 @@ const dayOf = (at: string, timeZone: string) => {
   return Number.isNaN(d.getTime()) ? "" : todayIn(timeZone, d);
 };
 
-export function DispatchScreen({ row, rpc, timeZone, report, refetch, onBack }: { row: Booking; rpc: Rpc; /** settings.md's time zone: each turn's day. */ timeZone: string; report: (e: unknown) => void; refetch: () => void; onBack: () => void }) {
+/** A chat with a draft to look at; `label`: the words on the button that opens it. */
+export type DraftPlace = { id: string; label: string; open: () => void };
+
+type Shared = { rpc: Rpc; /** settings.md's time zone: each turn's day. */ timeZone: string; report: (e: unknown) => void; refetch: () => void; onBack: () => void };
+
+/** A booking's Agent, or the one on an instructor's chat. */
+export function DispatchScreen({ row, onBack, ...rest }: Shared & { row: Booking }) {
+  const [opened] = useState(row.draft);
+  return (
+    <AgentWindow
+      {...rest}
+      id={row.id}
+      title={`${row.client} · Agent`}
+      hint={
+        isInstructorChat(row.id)
+          ? "Ask about this chat, or tell the Agent to read it and fill in the lessons. It can update bookings, check your free days and write a draft. It never sends anything."
+          : "Ask about this client, or tell the Agent what changed. It can update the booking, check your free days and write a draft. It never sends anything."
+      }
+      backLabel="Back to the chat"
+      onBack={onBack}
+      drafts={row.draft !== null && row.draft !== opened ? [{ id: row.id, label: "See draft in chat", open: onBack }] : []}
+    />
+  );
+}
+
+export function AgentWindow({ id, title, hint, backLabel, drafts, rpc, timeZone, report, refetch, onBack }: Shared & { id: string; title: string; hint: string; backLabel: string; drafts: DraftPlace[] }) {
   const [read, setRead] = useState<Read | null>(null);
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
-  const openedDraft = useRef(row.draft);
   const wasRunning = useRef(false);
   const seq = useRef(0);
   const box = useRef<HTMLDivElement>(null);
@@ -32,7 +57,7 @@ export function DispatchScreen({ row, rpc, timeZone, report, refetch, onBack }: 
   const load = useCallback(async () => {
     const mine = ++seq.current;
     try {
-      const r = (await rpc.call("dispatch_read", { id: row.id })) as Read;
+      const r = (await rpc.call("dispatch_read", { id })) as Read;
       if (mine !== seq.current) return;
       setRead(r);
       // A turn just ended: the Agent may have changed the booking or its draft.
@@ -41,7 +66,7 @@ export function DispatchScreen({ row, rpc, timeZone, report, refetch, onBack }: 
     } catch (cause) {
       if (mine === seq.current) report(cause);
     }
-  }, [rpc, row.id, refetch, report]);
+  }, [rpc, id, refetch, report]);
 
   useEffect(() => {
     void load();
@@ -68,7 +93,7 @@ export function DispatchScreen({ row, rpc, timeZone, report, refetch, onBack }: 
     setSending(true);
     setSendError(null);
     try {
-      await rpc.call("dispatch_send", { id: row.id, text: value });
+      await rpc.call("dispatch_send", { id, text: value });
       setText("");
       wasRunning.current = true;
       await load();
@@ -108,24 +133,23 @@ export function DispatchScreen({ row, rpc, timeZone, report, refetch, onBack }: 
   });
 
   const error = sendError ?? read?.error ?? null;
-  const draftChanged = row.draft !== null && row.draft !== openedDraft.current;
   const busy = running || sending;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className="flex min-h-[60px] shrink-0 items-center gap-1 border-b border-border bg-card px-1.5 py-1.5">
-        <button type="button" aria-label="Back to the chat" onClick={onBack} className="grid size-10 shrink-0 place-items-center rounded-full text-xl hover:bg-muted">
+        <button type="button" aria-label={backLabel} onClick={onBack} className="grid size-10 shrink-0 place-items-center rounded-full text-xl hover:bg-muted">
           <span aria-hidden>&#8592;</span>
         </button>
         <h2 className="min-w-0 flex-1 truncate font-semibold">
-          {row.client} · Agent
+          {title}
         </h2>
       </div>
 
       <div ref={box} className={cn("flex min-h-0 flex-1 flex-col gap-1 overflow-y-auto px-2.5 py-2.5", CHAT_BG)}>
         {read !== null && turns.length === 0 && !running ? (
           <p className="self-center rounded-lg bg-muted px-3 py-2 text-center text-xs text-muted-foreground">
-            Ask about this client, or tell the Agent what changed. It can update the booking, check your free days and write a draft. It never sends anything.
+            {hint}
           </p>
         ) : null}
         <ol aria-label="Agent conversation" className="flex flex-col gap-1">
@@ -140,11 +164,15 @@ export function DispatchScreen({ row, rpc, timeZone, report, refetch, onBack }: 
             {error}
           </p>
         )}
-        {draftChanged ? (
-          <button type="button" onClick={onBack} className="mb-1.5 flex min-h-9 w-full items-center justify-center rounded-md bg-primary/10 px-2.5 text-sm font-medium text-primary">
-            See draft in chat
-          </button>
-        ) : null}
+        {drafts.length === 0 ? null : (
+          <div className="mb-1.5 flex max-h-32 flex-col gap-1.5 overflow-y-auto">
+            {drafts.map((d) => (
+              <button key={d.id} type="button" onClick={d.open} className="flex min-h-9 w-full shrink-0 items-center justify-center rounded-md bg-primary/10 px-2.5 text-sm font-medium text-primary [overflow-wrap:anywhere]">
+                {d.label}
+              </button>
+            ))}
+          </div>
+        )}
         <div className="flex items-end gap-2">
           <div className="flex min-w-0 flex-1 items-end rounded-3xl border border-border bg-background py-1 pl-3 pr-1.5">
             <textarea

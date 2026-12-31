@@ -1,18 +1,38 @@
 // A booking's People tab: the client's number with "Open in WhatsApp", the
-// person cards (tap one to edit it), adding someone by name or number, and the
-// people no longer on the booking, faded.
-import { useState } from "react";
+// person cards (tap one to edit it), adding someone from WhatsApp or by name or
+// number, and the people no longer on the booking, faded.
+import { useRef, useState } from "react";
 import type { Rpc } from "../app";
 import { waLink } from "../src/wa-link";
 import { Avatar } from "./bits";
+import { PeoplePicker } from "./PeoplePicker";
 import { PersonCard } from "./PersonCard";
 import type { BookingEdit } from "./useBookingEdit";
 
+/** The form by hand: a name, or a number whose name WhatsApp gives. */
+function HandPerson({ text, focus, onAdd }: { text: string; focus?: boolean; onAdd: (typed: string) => Promise<void> }) {
+  const [typed, setTyped] = useState(text);
+  return (
+    <form
+      className="pform"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void onAdd(typed);
+      }}
+    >
+      <input autoFocus={focus} value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Name or WhatsApp number" aria-label="Name or WhatsApp number" className="inp dark" />
+      <button type="submit" className="b">
+        Add
+      </button>
+    </form>
+  );
+}
+
 export function PeopleTab({ edit, rpc }: { edit: BookingEdit; rpc: Rpc }) {
-  const { cur, save, addPerson, makeLead, saveEmail } = edit;
+  const { cur, save, addPerson, addPicked, makeLead, saveEmail } = edit;
   const [openPerson, setOpenPerson] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
-  const [newPerson, setNewPerson] = useState("");
+  const plus = useRef<HTMLButtonElement>(null);
   const link = waLink(cur.whatsapp);
 
   return (
@@ -37,26 +57,32 @@ export function PeopleTab({ edit, rpc }: { edit: BookingEdit; rpc: Rpc }) {
       <section aria-label="People" className="tsec">
         <h2 className="sh">
           People
-          <button type="button" className="plus" onClick={() => setAdding((a) => !a)}>
+          <button type="button" className="plus" ref={plus} onClick={() => setAdding((a) => !a)}>
             + Add
           </button>
         </h2>
         {adding ? (
-          <form
-            className="pform"
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (await addPerson(newPerson)) {
-                setNewPerson("");
-                setAdding(false);
-              }
+          <PeoplePicker
+            rpc={rpc}
+            mode="booking"
+            booking={cur.id}
+            onPick={async (p) => {
+              if (await addPicked(p.name, p.whatsapp)) setAdding(false);
             }}
-          >
-            <input value={newPerson} onChange={(e) => setNewPerson(e.target.value)} placeholder="Name or WhatsApp number" aria-label="Name or WhatsApp number" className="inp dark" />
-            <button type="submit" className="b">
-              Add
-            </button>
-          </form>
+            byHand={(text, asked) => (
+              <HandPerson
+                text={text}
+                focus={asked}
+                onAdd={async (typed) => {
+                  if (await addPerson(typed)) setAdding(false);
+                }}
+              />
+            )}
+            onClose={() => {
+              plus.current?.focus();
+              setAdding(false);
+            }}
+          />
         ) : null}
         <div className="cards">
           {cur.guests.map((g, i) => (

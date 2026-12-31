@@ -68,15 +68,19 @@ export function seasonOptions(rows: Booking[], today: string): number[] {
   return [...new Set([now, now + 1, ...rows.flatMap((b) => bookingSeasons(b, today))])].sort((x, y) => x - y);
 }
 
+const WAITING = "Waiting on them";
 /** The next thing to do on a booking, or null. */
 export function nextMove(b: Booking): string | null {
   if (b.draft !== null) return "Send the draft";
   if (b.slots.length === 0) return "Reply";
   if (b.slots.some((s) => s.status === "requested" && s.date === null)) return "Pick a date";
   if (b.status === "new") return "Offer times";
-  if (b.status === "offered") return "Waiting on them";
+  if (b.status === "offered") return WAITING;
   return null;
 }
+
+/** The list's note is about something he has to do, not something he waits for. */
+export const myMove = (b: Booking): boolean => listGroup(b) === "requests" && nextMove(b) !== null && nextMove(b) !== WAITING;
 
 type DatedLesson = Lesson & { date: string };
 

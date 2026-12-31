@@ -1,12 +1,18 @@
 """One send: the proven background flow of the probe's run_send_ax, with the text from the job
 and the recipient from WhatsApp's own DB (promoted from the probe's sender.py).
 
-Order is the safety property: app running, DB baseline, open the chat (the ladder in
-_open_chat: already open, the chat URL, then rungs on the chat-list row, each proven by the
-header rule, never by an AX return code), the box proven empty, the contents check (the open chat's last
-bubbles against the DB's last messages for the recipient, sender.contents; a phone chat left
-scrolled up is reopened by its URL once, _reopen; looked at again after the fill and right
-before the pre-press gate), AX fill, wake (space plus delete to the WhatsApp pid), exact box
+Order is the safety property: app running, DB baseline, open the chat (a stray menu, sheet,
+search left open or sidebar tab closed first, _stray; then the ladder in _open_chat: already open, the chat
+URL, then rungs on the chat-list row, each proven by the header rule, never by an AX return
+code; when the row is not on screen, the chat list's search box is typed with the chat's
+number or name and the row is read from WhatsApp's "Search results" group only), the search
+cleared when one was typed (step search_cleared: proven empty, then a fresh look must still
+show the chat; a clear that fails stops the run search_not_cleared), the box proven empty,
+the contents check (the open chat's last bubbles against the DB's last messages for the
+recipient, sender.contents; a phone chat left
+scrolled up is reopened by its URL once, _reopen, any other chat by Chat > Jump to End and then
+through another chat, _reopen_other; looked at again after the fill and right before the
+pre-press gate), AX fill, wake (space plus delete to the WhatsApp pid), exact box
 equality and the header check, the Send button, the pre-press gate
 (the agent's pressing marker and fence), press, DB confirm. Every failure before the press
 stops there and clears what it typed. After the press, no DB confirm gives `unknown`, never
@@ -17,7 +23,17 @@ Result: {send_id, state, code, pressed, wa_pk, started, finished, steps}. state 
 (a dry job passed every step up to the press, the box was cleared, code dry_stop). A reply
 probe job (dry, `probe: "reply"`) stops right after the first contents check with code
 probe_done and a `probe` block (sender.reply), nothing typed; probe_left_open when the probe
-may have left a quote bar or a menu open (reply.left_open).
+may have left a quote bar or a menu open (reply.left_open). A search probe job (dry,
+`probe: "search"`) stops right after the DB baseline: it measures the chat list's search box,
+opens it, types only the chat's name into it and cancels the search (_search_probe), ending
+probe_done, or probe_left_open when the box could not be proven clear.
+
+On a spare Mac (RealOps.spare, config `spare`: the Air, never the Pro) a first open step that
+ends ax_blind, or on a search press WhatsApp ignored (search_press_ignored), relaunches WhatsApp
+once (_relaunch: any search it typed cleared first, then step `relaunch`), and the open step
+starts again from its top with a fresh DB baseline; never after the fill, never in a create job.
+A job that would pass its age limit within one more open step (STALE_AHEAD) ends `stale`
+before that second open step, and before an other-chat reopen, nothing typed.
 
 A job with `reply` (round 2f part 2) starts a real WhatsApp reply to the tagged message right
 after the first contents check, before anything is typed (reply.start); its looks after that
@@ -36,30 +52,39 @@ from __future__ import annotations
 import subprocess
 import time
 
-from . import ax, common, contents, measure, reply, status
+from . import ax, common, contents, group_walk, measure, reply, status
 
 HEADER_TRIES = 3
 CONFIRM_SECONDS = 30
 OPEN_TRIES = 3
 # The open-chat ladder (_open_chat; Dispatch rulings 2026-10-26). Defaults live here, never in
-# the config: changing the user's config needs a person in that session. The click rung
-# (axnative.click_row) is off (D-2026-10-26-05): it returns with the search-field round, with
-# an aim rule that proves the point is on the visible row. Nothing in the ladder posts an event.
-LADDER_RUNGS = ("already_open", "url", "frontmost", "chats_back", "chats_top", "press",
-                "select", "selected_children")
+# the config: changing the user's config needs a person in that session. The search route is on
+# (D-2026-12-29-01): the search rung types the chat's number or name into the chat list's
+# search box, and it is the only rung that posts events (unicode keys to WhatsApp's pid only,
+# the box proven focused before every key, axnative.type_box). The click rung
+# (axnative.click_row) stays off (D-2026-10-26-05): no mouse event is ever posted.
+LADDER_RUNGS = ("already_open", "url", "frontmost", "chats_back", "chats_top", "search",
+                "chats_down", "press", "select", "selected_children")
 LADDER_LEVELS = (0, 1, 2, 3)  # the press and select rungs, levels up from the row element
 VERIFY_WAIT = 1.5  # seconds after a rung acted, before the one look that decides it
+# The most pages chats_down (below) scrolls; here because chats_top's cap comes from it.
+CHATS_DOWN_PAGES = 20
 # Rung chats_top (2026-12-28): at most this many AXScrollUpByPage on the chat list per send,
 # each followed after CHATS_TOP_WAIT seconds (the wait the live fix on the Air used) by one look.
-CHATS_TOP_PAGES = 6
+# One more than chats_down's pages, so it can always undo what a run's chats_down left behind.
+CHATS_TOP_PAGES = CHATS_DOWN_PAGES + 1
 CHATS_TOP_WAIT = 1.2
 # Why chats_top stopped scrolling: something carrying the header showed (row), the list did not
 # move (top), the page cap (cap), no page plus a row rung fit the budget (budget), the look was
 # not chat_not_open (look), the list was no longer there (no_list), the scroll was refused
 # before acting (refused) or its call failed (failed).
 CHATS_TOP_STOPS = ("row", "top", "cap", "budget", "look", "no_list", "refused", "failed")
-OPEN_BUDGET = 45  # seconds of wall clock for the whole open_chat step
-OPEN_CEILING = 60  # not enforced: the budget is checked only before a rung starts, so a rung
+# Rung chats_down: the same, a page down at a time (AXScrollDownByPage), for a chat older than
+# the ones on screen; "bottom" is the list not moving.
+CHATS_DOWN_WAIT = 1.2
+CHATS_DOWN_STOPS = ("row", "bottom", "cap", "budget", "look", "no_list", "refused", "failed")
+OPEN_BUDGET = 90  # seconds of wall clock for the whole open_chat step
+OPEN_CEILING = 110  # not enforced: the budget is checked only before a rung starts, so a rung
 # already running (an AX call can block up to its 10 s timeout) can take the step past this
 SNAP_EST, ACT_EST = 1.0, 0.5  # first estimates of a snapshot and a rung's AX call, raised
 # to the slowest one seen in the step
@@ -80,14 +105,84 @@ NOT_PRESSED = ("no_process", "no_accessibility", "path_gone", "not_button", "lab
 # A reply run's looks after the fill that also require the quote (_quote_look), and the step
 # each records.
 QUOTE_LOOKS = {"contents_filled": "quote_filled", "contents_press": "quote_press"}
+# The chat-list search box (reach any chat, Task 3b): RealOps.open_search, type_search and
+# cancel_search answer one of SEARCH_CODES (search_failed: no WhatsApp, no grant or an unknown
+# answer); _search_write adds search_field_moved (the latest look no longer shows the box at
+# the path, nothing opened). The clear cancels at most SEARCH_CLEAR_TRIES times, each followed
+# by one look; the search probe records the box's AX actions only from SEARCH_ACTIONS (any other
+# name, a custom one above all, is "other").
+SEARCH_CODES = ax.SEARCH_CODES
+SEARCH_CLEAR_TRIES = 2
+# Rung search (Task 4): seconds after the last typed key before the one look that reads the
+# results (measured: drawn by 1.5 s, the same at 3 s). Its outcome, the open step's `search`:
+# "ok" (one row in "Search results" carries the header: the row rungs press it), an open or
+# type code (SEARCH_CODES), search_field_not_found or search_field_ambiguous (no box in the
+# latest look: nothing done), or one of SEARCH_RESULT_CODES. search_look_stopped: the open
+# and the typing went, but the look after the typing stopped the ladder (blind, or anything
+# but chat_not_open), so no results were read; the caller clears. Every other outcome but
+# "ok" and search_ambiguous clears the search and lets chats_down go on.
+SEARCH_WAIT = 1.5
+# The search rung's typing allowance, seconds per character on top of the rung's AX-call
+# estimate (axnative.post_char: two key events 0.03 s apart, 0.15 s after, the box's focus
+# re-read before each key). chats_top keeps back the whole search rung and one row rung after
+# it when a search will follow (final review I1), so a list left far down never uses up the
+# budget the search needs.
+SEARCH_KEY_EST = 0.3
+SEARCH_RESULT_CODES = ("search_no_results", "search_ambiguous", "search_row_not_found",
+                       "search_look_stopped")
+# The reopen of an @lid chat or a group left scrolled up (Task 5, _reopen_other): first the
+# menu item that jumps to the newest message (measured on WhatsApp 26.49), then the other chat.
+JUMP_TO_END = ("Chat", "Jump to End")
+# A stray screen fixed right before the ladder of every open step (Task 6, _stray), in this
+# order, each only when present, each followed by its own fresh look, at most one of each per
+# send (Run.stray): an open menu, a sheet left open, a search left open (final review M2:
+# else the ladder reads the hidden "List of chats"), the sidebar showing another tab. The step
+# `stray` records `closed` (the last kind closed, or None), `closed_all` when more than one, and
+# its code: ok, stray_ambiguous (something there that cannot be told apart: left alone) or
+# stray_left (still there after its fix, or there again after this send's one fix). The run
+# goes on whatever the code.
+STRAY_KINDS = ("menu", "sheet", "search", "tab")
+STRAY_CODES = ("ok", "stray_ambiguous", "stray_left")
+# A spare Mac's WhatsApp relaunch (Task 7, _relaunch; config `spare`, set only by install.py
+# --spare: the Air, never the Pro). RealOps.relaunch quits WhatsApp by its own menu item, sends
+# SIGTERM to its own pid only after RELAUNCH_QUIT_WAIT seconds (and waits as long again), opens
+# it with `open -b`, then waits up to RELAUNCH_WINDOW_WAIT seconds, a look and a DB read every
+# RELAUNCH_POLL seconds, for a window that reads and is not blind and a DB that reads. Its
+# answer is one of RELAUNCH_CODES.
+RELAUNCH_QUIT_WAIT = 15
+RELAUNCH_WINDOW_WAIT = 30
+RELAUNCH_POLL = 1
+RELAUNCH_CODES = ("ok", "quit_failed", "open_failed", "no_window")
+# The most a relaunch and the open step after it may take (the quit wait twice: the menu item,
+# then SIGTERM). A job that would pass its age limit (job.MAX_AGE) within this is never
+# relaunched (the agent's can_relaunch): it could not be pressed anyway. The open step then
+# records relaunch "too_late" and ends with its own code.
+RELAUNCH_NEEDS = 2 * RELAUNCH_QUIT_WAIT + RELAUNCH_WINDOW_WAIT + OPEN_CEILING
+# A job that would pass its age limit (job.MAX_AGE, the agent's stale callback) within this
+# many seconds is ended `stale`, nothing typed, before an open step that comes after the
+# first: the second open step after a relaunch (step `expiry`) and an other-chat reopen
+# (_reopen_other). One open step's budget: past it the pre-press gate would refuse anyway,
+# and the run would outlast the board's wait and be reported as maybe sent (final review M4).
+STALE_AHEAD = OPEN_BUDGET
+# The test switch close_window acts only on a spare Mac (D-2026-12-29-01): elsewhere its step
+# says not_spare and WhatsApp's window is never touched.
+CLOSE_WINDOW_CODES = ax.CLOSE_WINDOW_CODES + ("not_spare",)
+SEARCH_ACTIONS = ("AXPress", "AXConfirm", "AXCancel", "AXShowMenu", "AXRaise", "AXPick",
+                  "AXIncrement", "AXDecrement", "AXScrollToVisible", "AXShowDefaultUI",
+                  "AXShowAlternateUI")
 
 
 class RealOps:
     """The real side effects. Tests pass a fake with the same methods."""
 
-    def __init__(self, home=None, own_jid=None):
+    def __init__(self, home=None, own_jid=None, spare=False):
         self.home = home
         self.own_jid = own_jid  # the account's own number (config own_jid): no chat URL for it
+        # a spare Mac (config spare, strictly true): the open step may relaunch WhatsApp there
+        self.spare = spare is True
+        # ax.snapshot's soft reopens; a dry run with the test switch hard_recovery turns them
+        # off for that run only (run_send), so the relaunch is what brings the window back
+        self.recover = True
 
     def app_running(self):
         return status.app_running()
@@ -103,6 +198,10 @@ class RealOps:
     def idle(self):
         from . import idle  # loaded here, as the AX calls load axnative
         return idle.read()
+
+    def touched(self):
+        from . import idle
+        return idle.touched()
 
     def db_baseline(self):
         return status.read_db(common.wa_db_path(self.home), status.max_pk,
@@ -149,7 +248,37 @@ class RealOps:
             return False
 
     def ax_snapshot(self):
-        return ax.snapshot()
+        return ax.snapshot(recover=self.recover)
+
+    def close_window(self):
+        return ax.close_window()
+
+    def relaunch(self):
+        """Quit WhatsApp and open it again (a spare Mac only; _relaunch decides when): one of
+        RELAUNCH_CODES. quit_failed: it still runs after its menu item and SIGTERM, nothing
+        opened; open_failed: `open -b` failed; no_window: no look that reads and is not blind,
+        or no DB read, within RELAUNCH_WINDOW_WAIT seconds. Looks without the soft reopens."""
+        from . import axnative
+        pid = axnative.whatsapp_pid()
+        if pid is not None and \
+                axnative.quit_whatsapp(pid, wait=RELAUNCH_QUIT_WAIT) == "quit_failed":
+            return "quit_failed"
+        if not axnative.reopen_front():  # /usr/bin/open -b <bundle id>, a fixed argv
+            return "open_failed"
+        end = self.clock() + RELAUNCH_WINDOW_WAIT
+        while True:
+            if _usable(ax.snapshot(recover=False)) and self._db_reads():
+                return "ok"
+            if self.clock() >= end:
+                return "no_window"
+            self.sleep(RELAUNCH_POLL)
+
+    def _db_reads(self):
+        try:
+            self.db_baseline()
+        except Exception:  # noqa: BLE001
+            return False
+        return True
 
     def press_button(self, path, label):
         return ax.press_button(path, label)
@@ -237,6 +366,18 @@ class RealOps:
     def press_menu_bar(self, menu, item):
         return ax.press_menu_bar(menu, item)
 
+    # the chat-list search box (reach any chat, Task 3b): press, typed keys, cancel, each
+    # after the box's live re-check (axnative.SearchBox); answers in SEARCH_CODES
+
+    def open_search(self, path):
+        return ax.open_search(path)
+
+    def type_search(self, path, text):
+        return ax.type_search(path, text)
+
+    def cancel_search(self, path):
+        return ax.cancel_search(path)
+
 
 class Run:
     def __init__(self, send_id):
@@ -253,6 +394,18 @@ class Run:
         # (ax.chat_view quote=True), the filled and press looks require reply.quote_ok, and
         # every clear closes the quote after the box (_clear). None: exactly today's run.
         self.quote = None
+        # the search rung, from right before its first action on the search box:
+        # {path, typed, cleared}; cleared None while the search may still be active, then the
+        # clear's outcome (_search_cleared). None: no search was typed.
+        self.search = None
+        # the job's test switches (job.TEST_SWITCHES, a dry job's only), for every open step
+        self.test = frozenset()
+        # the stray kinds (STRAY_KINDS) this send already acted on: at most one of each per
+        # send, the reopen's second open step included (_stray)
+        self.stray = set()
+        # stale(ahead): True when the job would pass its age limit `ahead` seconds from now
+        # (run_send's stale, the agent's job.is_stale); never stale by default
+        self.stale = lambda ahead=0: False
 
     def step(self, name, ok, code="ok", **extra):
         rec = {"step": name, "ok": bool(ok), "code": code}
@@ -375,26 +528,151 @@ def _clear_read_back(run, ops, header, digits):
     return run.step("clear", True, "ok", send_button=False)
 
 
-def _open_chat(run, ops, digits, header, url=True):
+def _usable(snap) -> bool:
+    return isinstance(snap, dict) and snap.get("ok") is True and snap.get("blind") is not True
+
+
+def _sheets(snap) -> list:
+    """Every sheet or dialog in the snapshot (group_walk.sheets)."""
+    return group_walk.sheets([e for e in snap.get("elements") or [] if isinstance(e, dict)])
+
+
+def _stray(run, ops):
+    """Step `stray` (Task 6): what a person or an earlier run left on WhatsApp's screen, fixed
+    gently right before the open-chat ladder, in this order, each only when present and at most
+    once per send (run.stray; present again after that: stray_left, nothing done):
+    1. an open menu (ops.menu_titles): ops.cancel_menu, VERIFY_WAIT, then a fresh menu read;
+    2. then one look; a sheet or dialog on screen: when it is the one AXSheet in the window
+       (ax.stray_sheet), AXCancel on it when it offers that (ops.raw_actions), else AXPress on
+       the one close button in its header (ax.sheet_close, role and description re-checked);
+       anything else is left alone (stray_ambiguous). VERIFY_WAIT, then a fresh look;
+    3. a search left open (a "Search results" group on screen, ax.search_results: a person's,
+       or a run's that stopped search_not_cleared): the box (ax.chat_search_field) is cancelled
+       through the search clear (_clear_search: AXCancel after the box's live check, proven
+       empty by its own read and a look); no box in the look: left alone (stray_ambiguous).
+       VERIFY_WAIT, then a fresh look: no results group there is closed;
+    4. no chat list (ax.chats_list) and a Tab Bar on screen (ax.tab_bar, R10): AXPress on its
+       one Chats radio button (ax.chats_tab, role re-checked), else left alone
+       (stray_ambiguous). VERIFY_WAIT, then a fresh look.
+    A press code is never the proof: the fresh look decides (the menu, the sheet or the missing
+    list still there: stray_left). Nothing is typed, the compose box and the conversation pane
+    are never acted on. The step records `closed` (the last kind closed, or None), `closed_all`
+    when more than one, and the action codes (`menu_code`, `sheet_how`, `sheet_code`,
+    `search_code`, `tab_code`), codes and fixed words only. Returns (snapshot, seconds it took): the latest
+    look, which the ladder's first look reuses, so a screen with nothing stray costs no look."""
+    rec, closed, codes = {}, [], set()
+
+    def again(kind):
+        """True (stray_left, nothing done) when this send already acted on this kind."""
+        if kind in run.stray:
+            codes.add("stray_left")
+            return True
+        return False
+
+    def fresh():
+        """The fresh look after a fix: (snapshot, seconds it took)."""
+        ops.sleep(VERIFY_WAIT)
+        t = ops.clock()
+        return ops.ax_snapshot(), ops.clock() - t
+
+    if ops.menu_titles() is not None and not again("menu"):
+        run.stray.add("menu")
+        got = ops.cancel_menu()
+        rec["menu_code"] = got if got in ("ok", "no_menu", "failed") else "failed"
+        ops.sleep(VERIFY_WAIT)
+        if ops.menu_titles() is None:
+            closed.append("menu")
+        else:
+            codes.add("stray_left")
+    t = ops.clock()
+    snap = ops.ax_snapshot()
+    took = ops.clock() - t
+    if _usable(snap) and _sheets(snap) and not again("sheet"):
+        sheet, how = ax.stray_sheet(snap), None
+        close = ax.sheet_close(snap, sheet)[0] if sheet is not None else None
+        if sheet is not None and "AXCancel" in ops.raw_actions(sheet):
+            how = ("cancel", sheet, "AXCancel", "AXSheet", None)
+        elif close is not None:
+            how = ("close", close, "AXPress", "AXButton", ax.desc_label(snap, close))
+        if how is None:
+            codes.add("stray_ambiguous")
+        else:
+            run.stray.add("sheet")
+            rec["sheet_how"], rec["sheet_code"] = how[0], ops.perform(*how[1:])
+            snap, took = fresh()
+            if _usable(snap) and not _sheets(snap):
+                closed.append("sheet")
+            else:
+                codes.add("stray_left")
+    if _usable(snap) and ax.search_results(snap) is not None and not again("search"):
+        box = ax.chat_search_field(snap)[0]
+        if box is None:
+            codes.add("stray_ambiguous")
+        else:
+            run.stray.add("search")
+            cleared, rec["search_code"] = _clear_search(ops, box, None, snap)
+            snap, took = fresh()
+            if cleared and _usable(snap) and ax.search_results(snap) is None:
+                closed.append("search")
+            else:
+                codes.add("stray_left")
+    if _usable(snap) and ax.chats_list(snap) is None and ax.tab_bar(snap) and \
+            not again("tab"):
+        tab = ax.chats_tab(snap)
+        if tab is None:
+            codes.add("stray_ambiguous")
+        else:
+            run.stray.add("tab")
+            rec["tab_code"] = ops.perform(tab, "AXPress", "AXRadioButton",
+                                          ax.desc_label(snap, tab))
+            snap, took = fresh()
+            if _usable(snap) and ax.chats_list(snap) is not None:
+                closed.append("tab")
+            else:
+                codes.add("stray_left")
+    code = next((c for c in reversed(STRAY_CODES) if c in codes), "ok")
+    if len(closed) > 1:
+        rec["closed_all"] = closed
+    run.step("stray", code == "ok", code, closed=closed[-1] if closed else None, **rec)
+    return snap, took
+
+
+def _open_chat(run, ops, digits, header, url=True, search=None, test=frozenset(),
+               relaunch=False):
     """Make the recipient's chat the open conversation, climbing the ladder (LADDER_RUNGS) one rung
     at a time, each at most once, in rising order of how physical it is: already open, the chat
     URL (url: phone chats only, never an @lid chat or a group), WhatsApp made frontmost in its
-    own session, the community view's "Chats" back button (chats_back) and the chat list
-    scrolled to its top (chats_top), each only when the row is not found and each recorded as
-    `chats_back` / `chats_top` too, AXPress on the row levels 0 to 3, AXSelected on the same
-    levels, the row set as its list's selected child. No rung posts an event (the click rung is
-    off, D-2026-10-26-05). An AX return code is not evidence: after every rung that acted, a
+    own session, the community view's "Chats" back button (chats_back), the chat list
+    scrolled to its top (chats_top), the chat list's search box typed with `search` (the
+    search rung, _search_text; skipped with no text or the test switch no_search), then the
+    list scrolled down page by page (chats_down; skipped with the test switch no_scroll), each
+    only when the row is not found and each recorded as `chats_back` / `chats_top` / `search`
+    / `chats_down` too, AXPress on the row levels 0 to 3, AXSelected on the same levels, the
+    row set as its list's selected child. Only the search rung posts events (typed keys into
+    the proven focused search box); the click rung is off (D-2026-10-26-05). While a search is
+    active (run.search), the row is read from the "Search results" group only, and the caller
+    clears the search (_search_cleared) right after this step, whatever its outcome. An AX
+    return code is not evidence: after every rung that acted, a
     fresh look with the same header rule (ax.chat_view) decides, and the first rung it passes
     for wins. The ladder goes on only while that look says chat_not_open; a rung that opens
     another chat is not a send risk, because the header check and the contents checks still
-    stand before the compose box, and no rung types anything. The row is resolved once, before
-    the first ladder rung, and every row rung gets that one path; a row rung answering
-    row_changed or path_gone ends the row phase (no later row rung is asked). The step records
+    stand before the compose box, and no rung types into a compose box (the search rung types
+    only into the chat list's search box). The row is resolved once, before
+    the first ladder rung, and every row rung gets that one path. A row rung answering
+    row_changed or path_gone pressed nothing; the row is then looked for afresh once (rung
+    row_again, 2026-12-30), then through the search if that was not asked yet, and gone once
+    more ends the row phase (row_gone). The step records
     `routes` (one record per rung), `shape` (the AX shape around the row, label-free, whenever
     the ladder climbs past the URL, and when already_open wins) and stays inside OPEN_BUDGET
     seconds: a rung that would cross it is skipped (`budget_hit`). When already_open wins while
     WhatsApp is not in front, the frontmost rung is asked there, once, and a fresh look decides
     (AO1).
+    Before the first look, step `stray` (_stray) closes a menu, a sheet or another sidebar tab
+    left on the screen; its latest look is the already_open look.
+    relaunch (a spare Mac's first open step of a send, _run_send): a search press WhatsApp
+    ignored (search_press_ignored) ends the ladder there, with the step's `search` saying so and
+    the search left for the caller to clear: the caller relaunches WhatsApp (_relaunch) instead
+    of climbing on through rungs whose presses would be ignored too.
     Returns (snap, box) or (None, None)."""
     t0 = ops.clock()
     tries, routes, extra = [], [], {}
@@ -404,19 +682,21 @@ def _open_chat(run, ops, digits, header, url=True):
     # The row target, resolved ONCE before the first ladder rung and handed to every row rung
     # (D-2026-10-26-05): a rung never re-aims at whatever an earlier rung's panel put on the
     # screen. Each row rung's own re-check refuses (row_changed) when the element at the path
-    # is no longer the recipient's row.
+    # is no longer the recipient's row; only row_gone then resolves it again, by the same rule.
     target = {"path": None, "why": "row_not_found", "gone": None}  # gone: the refusing record
+    within = {"path": None}  # the "Search results" group the row is read from, while searching
 
     def ms(t):
         return int(round((ops.clock() - t) * 1000))
 
-    def look(n):
+    def look(n, first=None):
+        """n looks while chat_not_open; first: (snapshot, seconds) already taken, the first."""
         for i in range(n):
             if i:
                 ops.sleep(2)
             t = ops.clock()
-            snap = ops.ax_snapshot()
-            est["snap"] = max(est["snap"], ops.clock() - t)
+            snap, took = first if (first and not i) else (ops.ax_snapshot(), None)
+            est["snap"] = max(est["snap"], ops.clock() - t if took is None else took)
             run.src["open"] = snap
             if snap.get("blind") is True:
                 # still blind after ax.snapshot's recovery: stop here, never read it
@@ -432,13 +712,17 @@ def _open_chat(run, ops, digits, header, url=True):
     def going():
         return not cur["ok"] and cur["code"] == "chat_not_open"
 
-    def rung(name, act, level=None, looks=1, wait=VERIFY_WAIT):
+    def rung(name, act, level=None, looks=1, wait=VERIFY_WAIT, more_cost=0, timed=True):
         """One rung inside the budget. act() gives (code, acted, more): acted when an AX call
-        or an event went to WhatsApp, so a look must decide; more is merged into the record."""
+        or an event went to WhatsApp, so a look must decide; more is merged into the record.
+        more_cost: seconds the rung needs beyond one AX call (the search's typing). timed
+        False: act() is many calls (a chats scroll's pages and looks, the search's keys), so
+        its whole time is never taken as one AX call's estimate (the scroll times its own
+        calls)."""
         rec = {"rung": name}
         if level is not None:
             rec["level"] = level
-        cost = wait + 2 * max(looks - 1, 0) + looks * est["snap"] + est["act"]
+        cost = wait + 2 * max(looks - 1, 0) + looks * est["snap"] + est["act"] + more_cost
         if ops.clock() - t0 + cost > OPEN_BUDGET:
             flags["budget_hit"] = True
             rec.update(code="budget", acted=False, verify=False, ms=0)
@@ -446,10 +730,11 @@ def _open_chat(run, ops, digits, header, url=True):
             return False
         t = ops.clock()
         code, acted, more = act()
-        est["act"] = max(est["act"], ops.clock() - t)
+        if timed:
+            est["act"] = max(est["act"], ops.clock() - t)
         rec.update(more)
         rec.update(code=code, acted=bool(acted))
-        if acted and looks:  # looks 0: the rung took its own looks (chats_top)
+        if acted and looks:  # looks 0: the rung took its own looks (a chats scroll)
             ops.sleep(wait)
             look(looks)
         rec.update(verify=bool(acted and cur["ok"]), ms=ms(t))
@@ -458,7 +743,7 @@ def _open_chat(run, ops, digits, header, url=True):
 
     def row_path():
         run.src["row"] = cur["snap"]
-        row, rcode = ax.chat_row(cur["snap"], header, digits)
+        row, rcode = ax.chat_row(cur["snap"], header, digits, within=within["path"])
         return (row["path"], None) if row is not None else (None, rcode)
 
     def on_row(fn):
@@ -482,8 +767,9 @@ def _open_chat(run, ops, digits, header, url=True):
         code, name, level = ops.select_child(path, header, digits)
         return code, code in ACTED, {"attr": name, "level": level}
 
-    t = ops.clock()
-    look(1)
+    first = _stray(run, ops)
+    t = ops.clock() - first[1]
+    look(1, first)  # the stray step's latest look is the already_open look
     routes.append({"rung": "already_open", "code": cur["code"], "acted": False,
                    "verify": cur["ok"], "ms": ms(t)})
     how = "already_open"
@@ -535,15 +821,16 @@ def _open_chat(run, ops, digits, header, url=True):
         extra["row"] = "ok" if path is not None else why
         # how many candidates were refused (a count, never a label): 0 means none carried the
         # header, so an empty shape `levels` reads one way or the other
-        extra["row_refused"] = ax.row_refused(cur["snap"], header, digits)
+        w = within["path"]
+        extra["row_refused"] = ax.row_refused(cur["snap"], header, digits, within=w)
         # why the row was or was not found: role, frame, depth and the dropping step's code of
         # every row-shaped element and header carrier, with totals; never a label (rowfind)
-        extra["row_census"] = ax.row_census(cur["snap"], header, digits)
+        extra["row_census"] = ax.row_census(cur["snap"], header, digits, within=w)
         # a refused candidate (row_not_in_list, such as the sidebar profile button) is read for
         # the shape only, so the next measurement shows its ancestry; no rung is handed it
         probe = path if path is not None else (
-            ax.row_candidate_path(cur["snap"], header, digits) if why == "row_not_in_list"
-            else None)
+            ax.row_candidate_path(cur["snap"], header, digits, within=w)
+            if why == "row_not_in_list" else None)
         extra["shape"] = ops.ax_shape(cur["snap"], probe)
 
     def back_out():
@@ -563,32 +850,45 @@ def _open_chat(run, ops, digits, header, url=True):
             return code, code in ACTED, {}
         return act
 
-    def scroll_top():
-        """Rung chats_top (2026-12-28): WhatsApp's chat list left scrolled down does not render
-        the newer chats, so the row cannot be found. Only then, and only when the latest look
-        holds exactly one "List of chats" group (ax.chats_list) that offers AXScrollUpByPage,
-        that group is scrolled up one page at a time (ops.perform, which re-reads its role and
-        description first), each page followed by one fresh look, until something carrying the
-        header shows, the list stops moving (its top), or CHATS_TOP_PAGES or the budget (a
-        page plus one row rung must still fit) is reached. The rung presses, selects and types
-        nothing; the row is looked for again in its last look and the row rungs go on as
-        before. Skipped (no record) when either does not hold. The record gains `pages` (how
-        many scrolls may have acted) and `stop` (CHATS_TOP_STOPS)."""
+    def row_cost():
+        """One row rung's budget cost (rung, looks 1, VERIFY_WAIT)."""
+        return VERIFY_WAIT + est["snap"] + est["act"]
+
+    def typing():
+        return SEARCH_KEY_EST * len(search) if search else 0
+
+    def search_follows():
+        """The search rung will be asked after chats_top: a search text, no test switch
+        no_search, and a search box in the latest look."""
+        return bool(search) and "no_search" not in test and \
+            ax.chat_search_field(cur["snap"])[0] is not None
+
+    def keep_for_search():
+        """What chats_top keeps back beyond one row rung (final review I1): the search rung
+        (SEARCH_WAIT, its look, its AX call, the typing) when a search will follow, else 0."""
+        if not search_follows():
+            return 0
+        return SEARCH_WAIT + est["snap"] + est["act"] + typing()
+
+    def scroll_chats(action, pages, pause, end, keep=lambda: 0):
+        """The body of chats_top and chats_down: WhatsApp's chat list scrolled by `action`, at
+        most `pages` times, `pause` seconds before each page's look; `end` is the stop reason
+        when the list no longer moves. A page is scrolled only while it, one row rung and
+        keep() more seconds still fit the budget."""
         if target["path"] is not None or target["why"] != "row_not_found":
             return None
         path = ax.chats_list(cur["snap"])
-        if path is None or ax.SCROLL_UP not in ops.raw_actions(path):
+        if path is None or action not in ops.raw_actions(path):
             return None
         info = {"pages": 0, "stop": "cap"}
 
         def fits():
-            page = CHATS_TOP_WAIT + est["snap"] + est["act"]
-            after = VERIFY_WAIT + est["snap"] + est["act"]
-            return ops.clock() - t0 + page + after <= OPEN_BUDGET
+            page = pause + est["snap"] + est["act"]
+            return ops.clock() - t0 + page + row_cost() + keep() <= OPEN_BUDGET
 
         def act():
             code, here = "ok", path
-            for _ in range(CHATS_TOP_PAGES):
+            for _ in range(pages):
                 if not fits():
                     flags["budget_hit"] = True
                     info["stop"] = "budget"
@@ -597,13 +897,13 @@ def _open_chat(run, ops, digits, header, url=True):
                     break
                 before = ax.list_view(cur["snap"], here)
                 t = ops.clock()
-                got = ops.perform(here, ax.SCROLL_UP, "AXGroup", ax.CHATS_LIST)
+                got = ops.perform(here, action, "AXGroup", ax.CHATS_LIST)
                 est["act"] = max(est["act"], ops.clock() - t)
                 if got not in ("ok", "failed"):  # refused before acting: nothing was done
                     code, info["stop"] = got, "refused"
                     break
                 info["pages"] += 1
-                ops.sleep(CHATS_TOP_WAIT)
+                ops.sleep(pause)
                 look(1)
                 if got != "ok":  # the call failed but may have scrolled: looked at, then stop
                     code, info["stop"] = got, "failed"
@@ -619,22 +919,147 @@ def _open_chat(run, ops, digits, header, url=True):
                     info["stop"] = "no_list"
                     break
                 if now == here and ax.list_view(cur["snap"], here) == before:
-                    info["stop"] = "top"
+                    info["stop"] = end
                     break
                 here = now
             return code, info["pages"] > 0, dict(info)
         return act
 
+    def scroll_top():
+        """Rung chats_top (2026-12-28): WhatsApp's chat list left scrolled down does not render
+        the newer chats, so the row cannot be found. Only then, and only when the latest look
+        holds exactly one "List of chats" group (ax.chats_list) that offers AXScrollUpByPage,
+        that group is scrolled up one page at a time (ops.perform, which re-reads its role and
+        description first), each page followed by one fresh look, until something carrying the
+        header shows, the list stops moving (its top), or CHATS_TOP_PAGES or the budget (a
+        page plus one row rung must still fit, and the search rung too when a search will
+        follow, keep_for_search) is reached. The rung presses, selects and types
+        nothing; the row is looked for again in its last look and the row rungs go on as
+        before. Skipped (no record) when either does not hold. The record gains `pages` (how
+        many scrolls may have acted) and `stop` (CHATS_TOP_STOPS)."""
+        return scroll_chats(ax.SCROLL_UP, CHATS_TOP_PAGES, CHATS_TOP_WAIT, "top",
+                            keep=keep_for_search)
+
+    def scroll_down():
+        """Rung chats_down: an older chat is not rendered until the list is scrolled to it.
+        chats_top's contract, downwards (AXScrollDownByPage), up to CHATS_DOWN_PAGES or the
+        list's bottom; `stop` is one of CHATS_DOWN_STOPS."""
+        return scroll_chats(ax.SCROLL_DOWN, CHATS_DOWN_PAGES, CHATS_DOWN_WAIT, "bottom")
+
+    def search_act():
+        """Rung search (Task 4): the row is not on screen after chats_top. The latest look must
+        hold exactly one chat-list search box (ax.chat_search_field), else the rung is skipped
+        (no record; the step's `search` says why). Then run.search is set, before anything is
+        done, and _search_write presses the box and types the text (focus re-proven before
+        every key); the rung waits SEARCH_WAIT and takes one look. The record gains `open` and
+        `type` (codes; type None when the box never opened)."""
+        if target["path"] is not None or target["why"] != "row_not_found":
+            return None
+        path, fcode = ax.chat_search_field(cur["snap"])
+        if path is None:
+            extra["search"] = fcode
+            return None
+
+        def act():
+            run.search = {"path": path, "typed": search, "cleared": None}
+            opened, typed = _search_write(ops, path, search, cur["snap"])
+            if opened == "search_field_moved":  # the gate refused: nothing was done
+                run.search = None
+            code = opened if opened != "ok" else typed
+            return code, run.search is not None, {"open": opened, "type": typed}
+        return act
+
+    def searched():
+        """After the search rung acted: read the one "Search results" group in its look. One
+        row there carrying the header is the row target (resolve, within that group only);
+        two or more end the row phase, search_ambiguous; anything else clears the search here
+        (_search_cleared, so chats_down scrolls the real list again, from a fresh look). A
+        look after the typing that stopped the ladder reads no results: search_look_stopped,
+        and the caller clears. Returns False when the ladder must stop (ambiguous, or a clear
+        that failed)."""
+        rec = routes[-1]
+        code = rec["code"]
+        if not rec["acted"]:  # the gate refused before the box was touched: nothing to clear
+            extra["search"] = code
+            return True
+        if code == "ok" and not going():
+            # the look after the typing stopped the ladder: no results were read
+            code = rec["results"] = "search_look_stopped"
+        elif code == "ok":
+            res = ax.search_results(cur["snap"])
+            if res is None:
+                code = "search_no_results"
+            else:
+                rec["rows"], rec["header_rows"] = ax.list_rows(cur["snap"], res, header, digits)
+                found, rcode = ax.chat_row(cur["snap"], header, digits, within=res)
+                code = ("ok" if found is not None else
+                        "search_ambiguous" if rcode == "row_ambiguous" else
+                        "search_row_not_found")
+                if found is not None:
+                    within["path"] = res
+                    resolve()
+            rec["results"] = code
+        extra["search"] = code
+        if code == "ok" or not going():
+            return True  # the caller clears: after the row phase, or after a look that stopped
+        stop = _search_cleared(run, ops, header, digits, cur["snap"])[0]
+        if stop or code == "search_ambiguous":
+            return False
+        look(1)  # the list as it is after the clear: chats_down's starting look
+        if going():
+            resolve()
+        return True
+
+    def row_gone(rows):
+        """A row rung found another element at the row's path (TARGET_GONE) and pressed nothing.
+        Measured on the Pro (2026-12-30, 13:51, WhatsApp 26.49.75): the row was found, WhatsApp
+        came to the front, and the look just before the press saw another element there; the
+        step ended although the chat list had only moved. The rungs to go on with: the first
+        time, one fresh look (rung row_again) in which the row is resolved again by the same
+        rule, then `rows` (the refused rung and those after it) on that path; no row there, the
+        search, then chats_down. A row gone again goes to the search, once per step. Two rows
+        carrying the header, a budget that is spent, or no search left: none, the row phase
+        ends."""
+        asked = [x["rung"] for x in routes]
+        every = [x for x in ladder if x[0] in ROW_LADDER]
+        search_on = [x for x in ladder if x[0] == "search"] if run.search is None else []
+        if "row_again" not in asked:
+            def act():
+                look(1)
+                if going():
+                    resolve()
+                return (target["why"] or "ok") if going() else cur["code"], False, {}
+            rung("row_again", act, looks=0, wait=0, more_cost=est["snap"], timed=False)
+            if routes[-1]["code"] == "budget":
+                return []
+            if cur["ok"]:
+                # the chat opened by itself meanwhile: the record says nothing about the row
+                target["gone"], flags["row_tried"] = None, False
+                return []
+            if target["path"] is not None:
+                return rows
+            if target["why"] != "row_not_found" or run.search is not None:
+                return []
+            return search_on + [x for x in ladder if x[0] == "chats_down"] + every
+        if "search" in asked or not search_on or not search_follows():
+            return []
+        target.update(path=None, why="row_not_found")  # what the search rung asks for
+        return search_on + every
+
     if going():
         resolve()
         ladder = [] if raised else [("frontmost", front, None)]
         ladder += [("chats_back", None, None), ("chats_top", None, None)]
+        if search and "no_search" not in test:
+            ladder += [("search", None, None)]
+        if "no_scroll" not in test:
+            ladder += [("chats_down", None, None)]
         ladder += [("press", row_level("press", lv), lv) for lv in LADDER_LEVELS]
         ladder += [("select", row_level("select", lv), lv) for lv in LADDER_LEVELS]
         ladder += [("selected_children", on_row(select_child), None)]
-        for name, act, level in ladder:
-            if not going():
-                break
+        todo = list(ladder)
+        while todo and going():
+            name, act, level = todo.pop(0)
             if name == "chats_back":
                 act = back_out()
                 if act is None:
@@ -646,24 +1071,38 @@ def _open_chat(run, ops, digits, header, url=True):
                     if going():
                         resolve()  # the fresh look after the press decides the row
                 continue
-            if name == "chats_top":
-                act = scroll_top()
+            if name == "search":
+                act = search_act()
                 if act is None:
                     continue
-                rung(name, act, looks=0, wait=0)  # its own looks, one after each page
-                extra["chats_top"] = routes[-1]["code"]
+                rung(name, act, wait=SEARCH_WAIT, more_cost=typing(), timed=False)
+                if routes[-1]["acted"]:
+                    how = name
+                if relaunch and going() and routes[-1].get("open") == "search_press_ignored":
+                    extra["search"] = "search_press_ignored"
+                    break  # the caller clears the search and relaunches WhatsApp (_relaunch)
+                if routes[-1]["code"] != "budget" and not searched():
+                    break
+                continue
+            if name in ("chats_top", "chats_down"):
+                act = scroll_top() if name == "chats_top" else scroll_down()
+                if act is None:
+                    continue
+                rung(name, act, looks=0, wait=0, timed=False)  # its own looks and calls
+                extra[name] = routes[-1]["code"]
                 if routes[-1]["acted"]:
                     how = name
                     if going():
                         resolve()  # the last look after the scrolling decides the row
                 continue
-            if name in ROW_LADDER and target["gone"]:
-                continue  # the pinned row is gone: no later row rung asks for its path
             rung(name, act, level)
             if routes[-1]["acted"]:
                 how = name
             if name in ROW_LADDER and routes[-1]["code"] in TARGET_GONE:
                 target["gone"] = routes[-1]
+                todo = row_gone([(name, act, level)] + todo)
+            elif name in ROW_LADDER and routes[-1]["acted"]:
+                target["gone"] = None  # a later look found the row and it was acted on
         acted = [r for r in routes if r["rung"] in ("press", "select") and r["acted"]]
         if target["gone"]:
             # the row phase ended because the pinned row was gone: say so, with the rung that
@@ -752,7 +1191,9 @@ def _look(run, ops, name, rcpt, snap=None, scroll=False):
     WhatsApp's scroll-to-newest button once and decide on one new snapshot (_scroll,
     D-2026-10-27-03 and -04); the later looks never press. When the verdict is still
     not_at_newest after that, a phone chat is reopened by its URL once and ONE new look decides
-    (_reopen, 2026-12-21); the later looks never reopen.
+    (_reopen, 2026-12-21); an @lid chat or a group gets Chat > Jump to End and, still not a
+    match, another chat and its own chat again (_reopen_other, Task 5); the later looks never
+    reopen.
     A new chat (rcpt["new"], status.new_recipient) has no messages to compare: _look_new."""
     if rcpt.get("new") is True:
         return _look_new(run, ops, name, rcpt, snap)
@@ -945,10 +1386,11 @@ def _reopen(run, ops, rcpt, rows):
     when nothing was looked at (the look's own refusal stands), else the new check's. Only a
     match lets the run go on (never a names-only pass after a reopen). Step fields: `reopen`
     (none, url), `reopen_open` (the open's code) and `reopen_check` (the header code when that
-    check failed, else the new check's code), codes only."""
+    check failed, else the new check's code), codes only.
+    Any other chat (an @lid chat, a group: no link) is reopened by _reopen_other (Task 5)."""
     header, digits = rcpt["header_name"], rcpt["digits"]
     if rcpt.get("url") is not True or rcpt.get("group") is True:
-        return None, None, {"reopen": "none"}
+        return _reopen_other(run, ops, rcpt, rows)
     try:
         link = chat_url(digits)
     except common.ConfigError:
@@ -986,6 +1428,122 @@ def _reopen(run, ops, rcpt, rows):
     if v["result"] == "match":
         run.view = (snap, box)
     return None, v, more
+
+
+def _reopen_other(run, ops, rcpt, rows):
+    """The one reopen of an @lid chat or a group (no link) left scrolled up a run may make
+    (Task 5), asked as _reopen is: the run's first look, before anything is typed, its verdict
+    still not_at_newest after _scroll. At most one menu press and one other chat per send.
+    1. The menu item Chat > Jump to End (JUMP_TO_END, ops.press_menu_bar, ruling R7). A code
+       that proves nothing was pressed (reply.BAR_UNPRESSED) gets no look; any other, after
+       VERIFY_WAIT, ONE look (_reopen_look): the code is never the proof. A match goes on.
+    2. Else the other chat: the topmost read row of the chat list that is not the recipient's
+       (ax.other_row from the latest contents look, ruling R8; none: reopen_no_other_row, the
+       run stops) is opened by the row rungs (_leave). Nothing is typed while it is open.
+       Leaving failed: the refusal stands (other_not_open). Then _open_chat for the recipient
+       (no URL, the search rung allowed, cleared right after, _open_done; it fails: the run
+       stops with its code and the other chat stays open), and ONE new look decides.
+    Returns (stop, verdict, contents step fields) as _reopen: `reopen` (jump_to_end,
+    other_chat: the route that decided) and `reopen_check`. Records step `reopen` (ok on a
+    match; code the reopen_check) with `how`, `jump` (the menu's code), `jump_check`, `other`
+    (ok, reopen_no_other_row, other_not_open, ax_blind, a row rung's code), `other_how`,
+    `other_level` and `open` (ok or the open's stop code), codes only.
+    A job that would pass its age limit within STALE_AHEAD seconds (run.stale) ends here
+    `stale`, before the menu press (how "none"): any search left is cleared, nothing typed."""
+    header, digits = rcpt["header_name"], rcpt["digits"]
+    rec = {"how": "jump_to_end"}
+
+    def done(stop, v, code):
+        run.step("reopen", v is not None and v["result"] == "match", code, **rec)
+        return stop, v, {"reopen": rec["how"], "reopen_check": code}
+
+    if run.stale(STALE_AHEAD):
+        _clear_left_search(run, ops, header, digits)
+        rec["how"] = "none"
+        return done("stale", None, "stale")
+
+    got = ops.press_menu_bar(*JUMP_TO_END)
+    rec["jump"] = got if got in ax.MENU_BAR_CODES else "failed"
+    if rec["jump"] not in reply.BAR_UNPRESSED:
+        ops.sleep(VERIFY_WAIT)
+        stop, v, code = _reopen_look(run, ops, header, digits, rows)
+        rec["jump_check"] = code
+        if stop or v["result"] == "match":
+            return done(stop, v, code)
+    rec["how"] = "other_chat"
+    path, label = ax.other_row(run.src.get("contents"), header, digits)
+    if path is None:
+        rec["other"] = "reopen_no_other_row"
+        return done("reopen_no_other_row", None, "reopen_no_other_row")
+    rec["other"], rec["other_how"], rec["other_level"] = _leave(ops, path, label, header,
+                                                                 digits)
+    if rec["other"] == "ax_blind":
+        return done("ax_blind", None, "ax_blind")
+    if rec["other"] != "ok":
+        return done(None, None, rec["other"])
+    try:
+        snap, box = _open_chat(run, ops, digits, header, url=False, search=_search_text(rcpt),
+                               test=run.test)
+        stop, snap, box = _open_done(run, ops, header, digits, snap, box)
+    except Exception:
+        # _contents turns this into internal_error, so run_send's own clear never sees it
+        _clear_left_search(run, ops, header, digits)
+        raise
+    rec["open"] = stop or "ok"
+    if stop:
+        return done(stop, None, stop)
+    return done(*_reopen_look(run, ops, header, digits, rows))
+
+
+def _reopen_look(run, ops, header, digits, rows):
+    """ONE new look of a reopen (_reopen_other): one snapshot checked against the first look's
+    DB rows. Returns (stop, verdict, code): stop "ax_blind" for a blind look (never read), else
+    None; the verdict a mismatch (chat_changed) when the recipient's header is not above a
+    compose box; code the verdict's result on a match, else its reason. A match is the view the
+    fill uses (run.view)."""
+    snap = ops.ax_snapshot()
+    run.src["contents"] = snap
+    if snap.get("blind") is True:
+        return "ax_blind", None, "ax_blind"
+    ok, _, box = ax.chat_view(snap, header, digits)
+    v = contents.check(rows, snap, box, header, digits) if ok else {
+        "result": "mismatch", "reason": "chat_changed", "expected": 0, "observed": 0,
+        "matched": 0}
+    if v["result"] == "match":
+        run.view = (snap, box)
+    return None, v, v["result"] if v["result"] == "match" else v["reason"]
+
+
+def _leave(ops, path, label, header, digits):
+    """Open the other chat at path (_reopen_other) by the row rungs: AXPress on LADDER_LEVELS,
+    AXSelected on the same, then the selected child, each re-checked live against the row's
+    own `label` (as the ladder holds the recipient's row to its header). After a rung that
+    acted, VERIFY_WAIT, then one look decides: the recipient's chat is no longer the open one
+    (ax.chat_view chat_not_open). That is a weak proof when the recipient's chat was already
+    not open (the jump look was chat_changed): the first rung that acts then reads "ok" whether
+    or not the other chat opened. Still safe: nothing is typed, and the recipient's chat must
+    be opened again and fully matched by the reopen's last look. Returns (code, how, level):
+    "ok" with the rung that left,
+    "ax_blind" (a blind look: stop), the rung's code when the row is gone (TARGET_GONE), else
+    "other_not_open" (no rung left the recipient's chat). Nothing is typed."""
+    rungs = [("press", lv) for lv in LADDER_LEVELS] + [("select", lv) for lv in LADDER_LEVELS]
+    for how, level in rungs + [("selected_children", None)]:
+        if how == "selected_children":
+            code, _, level = ops.select_child(path, label, None)
+        else:
+            code = ops.row_act(path, label, None, how, level)
+        if code in TARGET_GONE:
+            return code, how, level
+        if code not in ACTED:
+            continue
+        ops.sleep(VERIFY_WAIT)
+        snap = ops.ax_snapshot()
+        if snap.get("blind") is True:
+            return "ax_blind", how, level
+        ok, vcode, _ = ax.chat_view(snap, header, digits)
+        if not ok and vcode == "chat_not_open":
+            return "ok", how, level
+    return "other_not_open", None, None
 
 
 def _after_typed_stop(run, ops, header, digits, chat_pk, baseline, jid=None):
@@ -1090,20 +1648,247 @@ def _press_and_confirm(run, ops, text, header, digits, chat_pk, baseline, snap, 
     return run.done("unknown", code)
 
 
-def run_send(job: dict, rcpt: dict, ops, before_press=lambda: "ok") -> dict:
+def _search_chain(snap, path) -> list:
+    """The search field's role and its ancestors' roles, nearest first, up to the window
+    (ax._ax_role: a role outside ax.AX_ROLES, or an ancestor the snapshot lacks, is "other")."""
+    roles = {}
+    for e in snap.get("elements", []):
+        p = ax._index_path(e.get("path")) if isinstance(e, dict) else None
+        if p is not None:
+            roles.setdefault(p, e.get("role"))
+    p = tuple(path)
+    return [ax._ax_role(roles.get(p[:n])) for n in range(len(p), 0, -1)][:ax.SHAPE_CHAIN]
+
+
+def _search_empty(snap, path) -> bool:
+    """A fresh look shows the chat-list search box at path empty: it is still the one search
+    box (ax.chat_search_field) and its value is none or exactly "" (a space, even a no-break
+    one, is text)."""
+    if not isinstance(snap, dict) or snap.get("blind") is True:
+        return False
+    if ax.chat_search_field(snap)[0] != list(path):
+        return False
+    el = next((e for e in snap.get("elements", []) if isinstance(e, dict)
+               and ax._index_path(e.get("path")) == tuple(path)), None)
+    return el is not None and (el.get("value") is None or el.get("value") == "")
+
+
+def _search_code(code) -> str:
+    return code if code in SEARCH_CODES else ax.SEARCH_FAIL
+
+
+def _search_write(ops, path, text, snap) -> tuple:
+    """Search for text in the chat-list search box at path: (open code, type code). Only when
+    `snap`, the latest look, still shows the box at path (ax.chat_search_field); else nothing
+    is done, ("search_field_moved", None): the path alone is never proof, a shifted sidebar
+    puts another element at it. Then ops.open_search (press, the box proven focused) and, only
+    when that is "ok", ops.type_search (one key per character, focus re-proven before each, the
+    box then holding exactly text); type code None when not reached. Codes in SEARCH_CODES. A
+    caller clears with _clear_search from the first open on, whatever the codes."""
+    if ax.chat_search_field(snap)[0] != list(path):
+        return "search_field_moved", None
+    opened = _search_code(ops.open_search(path))
+    if opened != "ok":
+        return opened, None
+    return opened, _search_code(ops.type_search(path, text))
+
+
+def _clear_search(ops, path, typed, snap=None) -> tuple:
+    """(cleared, code): clear the chat-list search box found at path, which may hold `typed`.
+    Each try starts from the latest look (`snap`, else a new one) and re-finds the box there
+    (ax.chat_search_field with `typed`: any path it gives). When that look cannot place the box
+    at all (search mode: the results list replaces the chat list, or the box's description goes
+    while it holds text), the cancel still goes to the last known path: the native live check
+    (role AXStaticText, subrole AXSearchField at the path) decides whether anything is done.
+    ops.cancel_search sends AXCancel and proves the box empty and unfocused by its own fresh
+    read; then one look, which is also the next try's latest look; at most SEARCH_CLEAR_TRIES
+    cancels. Cleared only when the cancel said "ok" and that look (not blind) does not
+    contradict it: the box it places is empty (_search_empty), or it places no box. Codes: "ok",
+    search_field_changed (the element at the path is not the box: stopped at once, nothing
+    done), search_not_cleared (the tries ran out)."""
+    path = list(path)
+    for _ in range(SEARCH_CLEAR_TRIES):
+        if snap is None:
+            snap = ops.ax_snapshot()
+        path = ax.chat_search_field(snap, typed)[0] or path
+        code = _search_code(ops.cancel_search(path))
+        if code == "search_field_changed":
+            return False, code
+        ops.sleep(CLEAR_SETTLE)
+        snap = ops.ax_snapshot()
+        if code == "ok" and snap.get("blind") is not True:
+            now = ax.chat_search_field(snap)[0]
+            if now is None or _search_empty(snap, now):
+                return True, "ok"
+    return False, "search_not_cleared"
+
+
+def _search_text(rcpt):
+    """What the search rung types: the chat's number for a phone chat (url exactly True and not
+    a group, as the URL rung), else its header name (an @lid chat, a group). None, no search,
+    when that is not a non-empty string."""
+    phone = rcpt.get("url") is True and not rcpt.get("group")
+    text = rcpt.get("digits") if phone else rcpt.get("header_name")
+    return text if isinstance(text, str) and text else None
+
+
+def _search_cleared(run, ops, header, digits, snap=None, view=False):
+    """Clear the search the open step typed (run.search) and record step search_cleared, once
+    per search (the run's open step, and the open step of an other-chat reopen, _reopen_other):
+    _clear_search from `snap` (the latest look, else a new one). Not cleared: step
+    code search_not_cleared (`cancel`: the clear's own code), stop search_not_cleared, and
+    nothing is typed after it. view (the chat opened through the search): whether cancelling
+    the search changes the open chat is not measured, so one fresh look after the clear must
+    still show the recipient's chat (ax.chat_view, recorded as `view`); when it does not, the
+    step's code is that look's and the stop is chat_not_open (ax_blind for a blind look).
+    Returns (stop, snap, box): stop None when the run may go on; snap and box are the fresh
+    look's when view, else None."""
+    s = run.search
+    cleared, code = _clear_search(ops, s["path"], s["typed"], snap)
+    s["cleared"] = cleared
+    if not cleared:
+        run.step("search_cleared", False, "search_not_cleared", cleared=False, cancel=code)
+        return "search_not_cleared", None, None
+    if not view:
+        run.step("search_cleared", True, "ok", cleared=True, cancel=code)
+        return None, None, None
+    snap = ops.ax_snapshot()
+    run.src["open"] = snap
+    box = None
+    if snap.get("blind") is True:
+        vcode = "ax_blind"
+    else:
+        ok, vcode, box = ax.chat_view(snap, header, digits)
+        box = box if ok else None
+    run.step("search_cleared", box is not None, "ok" if box is not None else vcode,
+             cleared=True, cancel=code, view=vcode)
+    if box is None:
+        return ("ax_blind" if vcode == "ax_blind" else "chat_not_open"), None, None
+    return None, snap, box
+
+
+def _clear_left_search(run, ops, header, digits):
+    """After an exception: a search an open step typed and nobody cleared yet is cleared
+    (_search_cleared), as at every stop. Never raises: it never masks the first error."""
+    if run.search is not None and run.search["cleared"] is None:
+        try:
+            _search_cleared(run, ops, header, digits)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def _open_done(run, ops, header, digits, snap, box):
+    """Right after an _open_chat step (the run's, or an other-chat reopen's) gave (snap, box):
+    a search it left active is cleared here, before anything is read or typed; when the chat
+    opened through it, the fresh look after the clear decides from here on (_search_cleared,
+    view). Returns (stop, snap, box): stop search_not_cleared (a clear that failed, here or in
+    the step), search_ambiguous (the step ended on it), ax_blind or chat_not_open when the chat
+    is not open, else None with the look to go on from."""
+    opened = run.result["steps"][-1]
+    if run.search is not None and run.search["cleared"] is None:
+        stop, now, now_box = _search_cleared(run, ops, header, digits,
+                                             snap if box is not None else None,
+                                             view=box is not None)
+        if stop:
+            return stop, None, None
+        if box is not None:
+            snap, box = now, now_box
+    elif run.search is not None and run.search["cleared"] is False:
+        return "search_not_cleared", None, None
+    if box is None:
+        if opened.get("search") == "search_ambiguous":
+            return "search_ambiguous", None, None
+        return ("ax_blind" if opened.get("code") == "ax_blind" else "chat_not_open"), None, None
+    return None, snap, box
+
+
+def _search_probe(run, ops, header, digits):
+    """The search probe (reach any chat, Tasks 3 and 3b; a dry job with probe "search", right
+    after the DB baseline): measures WhatsApp's chat-list search box on this Mac for the search
+    rung. WhatsApp is made frontmost first when the look reads it behind (the frontmost rung's
+    own call, ops.make_frontmost, then a fresh look; the agent's restore_front puts the app that
+    was in front back after the run). It finds the box (ax.chat_search_field), reads its role
+    chain and its AX actions (SEARCH_ACTIONS), counts the list's rows (ax.list_rows), opens the
+    box and types the chat's header name only (never the compose box, never the message; from
+    the look that found it, _search_write), counts the rows and those carrying the header again
+    in the "Search results" group (ax.search_results; the chat list when none is drawn), then
+    clears the box from that later look (_clear_search). The clear and the step run also
+    after an exception, which still propagates; a clear that raises is cleared false, never a
+    second error. The block run.result["probe"] holds codes, counts and booleans only: open and
+    type (codes; type "skipped" when the box never opened), typed (every key went), value_matches
+    (the box then held exactly the name), cancel (the clear's code). Ends dry probe_done, or
+    probe_left_open when the box could not be proven clear."""
+    blk = {"field": "ax_blind", "cleared": True}
+    run.result["probe"] = blk
+    snap = ops.ax_snapshot()
+    if snap.get("frontmost") is not True:
+        ops.make_frontmost()
+        snap = ops.ax_snapshot()
+    blk["frontmost"] = snap.get("frontmost") is True
+    path, after = None, None
+    if snap.get("blind") is not True:
+        path, blk["field"] = ax.chat_search_field(snap)
+    try:
+        if path is not None:
+            names = [n for n in ops.raw_actions(path) if isinstance(n, str)]
+            blk.update(chain=_search_chain(snap, path),
+                       actions=list(dict.fromkeys(n if n in SEARCH_ACTIONS else "other"
+                                                  for n in names))[:len(SEARCH_ACTIONS) + 1],
+                       rows_before=ax.list_rows(snap, ax.chats_list(snap), header, digits)[0],
+                       rows_after=0, header_rows=0, open="skipped", type="skipped",
+                       typed=False, value_matches=False)
+            blk["cleared"] = False  # from the open on, the box may hold the name
+            blk["open"], typed = _search_write(ops, path, header, snap)
+            if typed is not None:
+                blk.update(type=typed, typed=typed in ("ok", "search_text_mismatch"),
+                           value_matches=typed == "ok")
+            ops.sleep(VERIFY_WAIT)
+            after = ops.ax_snapshot()
+            now = ax.search_results(after) or ax.chats_list(after)
+            if now is not None:
+                blk["rows_after"], blk["header_rows"] = ax.list_rows(after, now, header, digits)
+    finally:
+        if path is not None:
+            try:
+                blk["cleared"], blk["cancel"] = _clear_search(ops, path, header, after)
+            except Exception:  # noqa: BLE001  never masks the first error, never skips the step
+                blk["cleared"], blk["cancel"] = False, ax.SEARCH_FAIL
+        bad = blk["cleared"] is not True
+        run.step("probe", not bad, "probe_left_open" if bad else "ok")
+    return run.done("dry", "probe_left_open" if bad else "probe_done")
+
+
+def run_send(job: dict, rcpt: dict, ops, before_press=lambda: "ok",
+             relaunched=lambda: True, can_relaunch=lambda: True,
+             stale=lambda ahead=0: False) -> dict:
     """Background-safe send of job["text"] to the chat rcpt describes (status.lookup_chat:
     chat_pk, header_name, digits, url, all from WhatsApp's DB; url must be exactly True for
     the chat URL to be used). before_press() runs after every
     check and right before the press; anything but "ok" stops the run there (its code is the
-    result's code) and clears the box."""
+    result's code) and clears the box. relaunched() runs right after this run relaunched
+    WhatsApp itself (_relaunch, a spare Mac): the agent's version guard reads the reopened
+    process there, and False (another version, or unreadable) stops the run version_changed at
+    once. can_relaunch() is asked before a relaunch: False (the job would pass its age limit
+    within RELAUNCH_NEEDS seconds) means no relaunch. stale(ahead) is True when the job
+    would pass its age limit `ahead` seconds from now: asked with STALE_AHEAD before the second
+    open step after a relaunch and before an other-chat reopen, True ends the run `stale` with
+    nothing typed. The test switch hard_recovery (a dry job's only) turns ops.recover off for
+    this run (RealOps.ax_snapshot: no soft reopens), and back on after it."""
     run = Run(job["send_id"])
+    hard = "hard_recovery" in (job.get("test") or ())
+    if hard:
+        ops.recover = False
     try:
-        return _run_send(run, job, rcpt, ops, before_press)
+        run.stale = stale
+        return _run_send(run, job, rcpt, ops, before_press, relaunched, can_relaunch)
     except Exception:
+        _clear_left_search(run, ops, rcpt.get("header_name"), rcpt.get("digits"))
         if _quoted(run):
             _rescue(run, ops, job, rcpt)  # the box cleared, then the quote closed
         raise
     finally:
+        if hard:
+            ops.recover = True
         _measure(run, ops, rcpt)
 
 
@@ -1144,18 +1929,92 @@ def _find_new(ops, baseline, text, pks):
     return False, None, all(r[2] for r in out)
 
 
-def _run_send(run, job, rcpt, ops, before_press):
+def _wants_relaunch(run) -> bool:
+    """The open step just recorded ended ax_blind, or on a search press WhatsApp ignored."""
+    st = run.result["steps"][-1]
+    return st.get("step") == "open_chat" and not st.get("ok") and (
+        st.get("code") == "ax_blind" or st.get("search") == "search_press_ignored")
+
+
+def _relaunch(run, ops, header, digits):
+    """A spare Mac's relaunch (Task 7, R11), right after the send's first open step ended
+    ax_blind or on search_press_ignored, before anything is typed into a compose box; once per
+    send (the caller's second open step never asks again). A search the step typed and nobody
+    cleared is cleared first (_search_cleared, step search_cleared); a clear that fails is no
+    stop here, since a relaunch empties WhatsApp's search. Then ops.relaunch (RELAUNCH_CODES),
+    step `relaunch` with its code and `ms`, codes and counts only. On "ok" the send's stray
+    memory is emptied, once, so _stray may press the Chats tab again (the relaunched WhatsApp
+    opened on the Updates tab on the Air), and no search is active. Returns None when the open
+    step may start again, else the stop code: ax_blind after no_window, app_not_running after
+    open_failed; after quit_failed (WhatsApp still runs as before) search_not_cleared when the
+    search could not be cleared, else the code the open step ended with (ax_blind or
+    chat_not_open)."""
+    opened = run.result["steps"][-1]
+    if run.search is not None and run.search["cleared"] is None:
+        _search_cleared(run, ops, header, digits)
+    t = ops.clock()
+    code = ops.relaunch()
+    run.step("relaunch", code == "ok", code, ms=int(round((ops.clock() - t) * 1000)))
+    if code == "ok":
+        run.stray = set()
+        run.search = None
+        return None
+    if code == "no_window":
+        return "ax_blind"
+    if code == "open_failed":
+        return "app_not_running"
+    if run.search is not None and run.search["cleared"] is False:
+        return "search_not_cleared"
+    return "ax_blind" if opened.get("code") == "ax_blind" else "chat_not_open"
+
+
+def _run_send(run, job, rcpt, ops, before_press, relaunched=lambda: True,
+              can_relaunch=lambda: True):
     text = job["text"]
     digits, header, chat_pk = rcpt["digits"], rcpt["header_name"], rcpt["chat_pk"]
 
     baseline = _start(run, ops)
     if baseline is None:
         return run.result
+    if job.get("probe") == "search" and job.get("dry") is True:
+        return _search_probe(run, ops, header, digits)
 
-    snap, box = _open_chat(run, ops, digits, header, url=rcpt.get("url") is True)
-    if box is None:
-        blind = run.result["steps"][-1].get("code") == "ax_blind"
-        return run.done("failed", "ax_blind" if blind else "chat_not_open")
+    run.test = job.get("test") or frozenset()
+    # A spare Mac (RealOps.spare strictly true; the Pro never is) may relaunch WhatsApp once,
+    # inside this open step only (_relaunch): never after the fill, never in a create job.
+    spare = getattr(ops, "spare", False) is True
+    if "close_window" in run.test:
+        # a dry run's test switch, on a spare Mac only: WhatsApp's main window closed by AX
+        # before the open step (CLOSE_WINDOW_CODES)
+        code = ops.close_window() if spare else "not_spare"
+        run.step("close_window", code == "ok", code)
+        if code == "ok":
+            ops.sleep(VERIFY_WAIT)
+
+    def open_step(relaunch):
+        return _open_chat(run, ops, digits, header, url=rcpt.get("url") is True,
+                          search=_search_text(rcpt), test=run.test, relaunch=relaunch)
+    snap, box = open_step(spare)
+    if spare and _wants_relaunch(run) and not can_relaunch():
+        run.result["steps"][-1]["relaunch"] = "too_late"  # the open step's own code stands
+    elif spare and _wants_relaunch(run):
+        stop = _relaunch(run, ops, header, digits)
+        if stop:
+            return run.done("failed", stop)
+        if relaunched() is False:
+            return run.done("failed", "version_changed")  # it could not be pressed anyway
+        if run.stale(STALE_AHEAD):
+            # one more open step would take the job past its age limit: stop before it
+            _clear_left_search(run, ops, header, digits)
+            run.step("expiry", False, "stale")
+            return run.done("failed", "stale")
+        baseline = _start(run, ops)  # the open step again from its top, a fresh baseline
+        if baseline is None:
+            return run.result
+        snap, box = open_step(False)
+    stop, snap, box = _open_done(run, ops, header, digits, snap, box)
+    if stop:
+        return run.done("failed", stop)
     if ax.quote_parts(snap)[0] is not None or ax.quote_near(snap, box):
         # A quote bar already open (or something shaped like one: quote_near) (left by an earlier run or by hand) would turn this message
         # into a reply to whatever it quotes: refuse before anything is typed or pressed, and
@@ -1171,7 +2030,8 @@ def _run_send(run, job, rcpt, ops, before_press):
         # Never overwrite a draft someone typed, nor a box whose emptiness is not proven.
         code = "box_unreadable" if state == "unreadable" else "box_not_empty"
         run.step("fill", False, code, compose=diag(snap, box))
-        return run.done("failed", "box_not_empty")
+        # A dry run's code says which: only a draft is a person's to clear (src/repair.ts).
+        return run.done("failed", code if job.get("dry") is True else "box_not_empty")
 
     stop = _contents(run, ops, "contents", rcpt, snap, scroll=True)
     if stop:

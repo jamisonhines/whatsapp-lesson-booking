@@ -12,7 +12,9 @@ import { Composer } from "./Composer";
 import { replyToFrom, type ChatMessage } from "../src/chat";
 import { isSafeId } from "../src/booking";
 import { bookingChats, currentChat } from "../src/chats";
+import { isInstructorChat } from "../src/instructor-chat";
 import { ChatTabs } from "./ChatTabs";
+import type { Special } from "./Requests";
 import { LinkChat } from "./LinkChat";
 import { MakeGroup } from "./MakeGroup";
 import { CREATE_WAIT_MS, isRunning, useCreate } from "./useCreate";
@@ -28,6 +30,7 @@ export function ChatScreen({
   refetch,
   onOpenDispatch,
   whatsapp = "on",
+  special,
 }: {
   row: Booking;
   rpc: Rpc;
@@ -39,6 +42,8 @@ export function ChatScreen({
   onOpenDispatch?: () => void;
   /** off: no Mac is set to read WhatsApp from (bookings_list). */
   whatsapp?: "on" | "off";
+  /** Lesson requests in an instructor's private chat (never in a group). */
+  special?: Special;
 }) {
   const off = whatsapp === "off";
   const tabs = useMemo(() => bookingChats(row), [row]);
@@ -52,7 +57,9 @@ export function ChatScreen({
   const showTabs = !row.sample && !row.legacy && isSafeId(row.id);
   const [adding, setAdding] = useState(false);
   const [making, setMaking] = useState(false);
-  const create = useCreate(rpc, row.id, refetch, showTabs && !off);
+  // A group is made on a booking only.
+  const instructor = isInstructorChat(row.id);
+  const create = useCreate(rpc, row.id, refetch, showTabs && !off && !instructor);
   const cr = create.row;
   // This tap's group was made: the sheet closes (the server opened the group's tab); a Maybe made closes it too, to show the lock.
   useEffect(() => {
@@ -78,6 +85,10 @@ export function ChatScreen({
   // Whether a Mac can send on the open tab (the box's send_check): only then does an empty chat promise that Send starts it.
   const [sendable, setSendable] = useState<{ key: string | undefined; ok: boolean } | null>(null);
   const canSendHere = sendable !== null && sendable.key === current?.key && sendable.ok;
+
+  // A message that was sent shows in the chat, and what the page knows from the chat moves on.
+  const readAgain = useRef<(() => void) | null>(null);
+  const onSent = useCallback(() => readAgain.current?.(), []);
 
   // The other tabs' counts, read again after each read of the open chat.
   const [counts, setCounts] = useState<Record<string, number>>({});
@@ -199,8 +210,9 @@ export function ChatScreen({
           rpc={rpc}
           timeZone={place.timeZone}
           id={row.id}
+          instructor={instructor ? row.client : null}
           off={off}
-          onMake={off || cr?.state === "unknown" ? undefined : () => setMaking(true)}
+          onMake={off || instructor || cr?.state === "unknown" ? undefined : () => setMaking(true)}
           onDone={(linked) => {
             setAdding(false);
             if (linked) refetch();
@@ -216,11 +228,14 @@ export function ChatScreen({
             id={row.id}
             chat={current?.key}
             group={current?.kind === "group"}
+            them={!instructor ? undefined : current?.kind === "group" ? "Someone" : row.client}
             startsChat={canSendHere}
             madeAt={madeAt}
             onReply={row.legacy ? undefined : (m) => void reply(m)}
             onAiReply={canAiReply ? (m) => void aiReply(m) : undefined}
             onView={onView}
+            special={current?.kind === "group" ? undefined : special}
+            readAgain={readAgain}
           />
           <Composer
             key={`box-${current?.key ?? "none"}`}
@@ -238,6 +253,8 @@ export function ChatScreen({
             onSendable={(ok) => setSendable({ key: current?.key, ok })}
             onPick={(key) => void pick(key)}
             saveFirst={saveFirst}
+            onSent={onSent}
+            messages={shown?.messages}
           />
         </>
       )}

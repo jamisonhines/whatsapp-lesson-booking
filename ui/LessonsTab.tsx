@@ -1,15 +1,18 @@
 // A booking's Lessons tab: "Needs a look" when the file has problems, Money
-// (a card that opens downward), the lesson cards in date order, then
-// "+ Add a lesson". Which lesson is open, and whether Money is, belong to the
-// booking, so the facts column can open them too.
+// (a card that opens downward), the lesson cards in a block per day, then
+// "+ Add a lesson". A day's heading has its date, hours and number of lessons,
+// cancelled ones left out of the last two ("cancelled" when all are). Which
+// lesson is open, and whether Money is, belong to the booking, so the facts
+// column can open them too.
 import { useEffect, type Dispatch, type SetStateAction } from "react";
 import type { Rpc } from "../app";
 import type { CalendarView } from "../src/calsync";
 import type { InstructorBook } from "../src/instructors";
+import { dayHead, daySpan, lessonDays } from "../src/days";
 import { addLesson, type Part } from "../src/lessons";
 import { markerOf } from "../src/lesson-event";
-import { sortKey } from "../src/price";
 import type { PlaceSettings } from "../src/settings";
+import type { ShareState } from "../src/share-rpc";
 import { CalendarButtons } from "./CalendarButtons";
 import { HeadsUp } from "./HeadsUp";
 import { LessonCard } from "./LessonCard";
@@ -27,6 +30,7 @@ export function LessonsTab({
   scrollTo,
   onScrolled,
   book,
+  share,
   today,
   onAddInstructor,
   place,
@@ -47,6 +51,8 @@ export function LessonsTab({
   onScrolled: () => void;
   /** The instructors, for who teaches each lesson. */
   book: InstructorBook;
+  /** When they look open, for the list of who to hand a lesson to. */
+  share: ShareState | null;
   /** yyyy-mm-dd, for Mark received and Mark paid. */
   today: string;
   onAddInstructor: AddInstructor;
@@ -75,7 +81,8 @@ export function LessonsTab({
     else onPick(id);
   };
 
-  const order = cur.slots.map((s, i) => ({ s, m: cur.money.lessons[i] })).sort((a, b) => sortKey(a.s).localeCompare(sortKey(b.s)));
+  const pairs = cur.slots.map((s, i) => ({ s, m: cur.money.lessons[i] }));
+  const days = lessonDays(pairs, (x) => x.s);
 
   return (
     <div className="tabp">
@@ -94,24 +101,43 @@ export function LessonsTab({
 
       <section aria-label="Lessons" className="tsec">
         <h2 className="sh">Lessons</h2>
-        {order.length === 0 ? <p className="quiet">No lessons yet.</p> : null}
+        {days.length === 0 ? <p className="quiet">No lessons yet.</p> : null}
+        {/* Headings and cards share one list, so a card whose date changes moves without being drawn anew. */}
         <div className="cards">
-          {order.map(({ s, m }) => (
-            <LessonCard
-              key={s.id}
-              lesson={s}
-              money={m}
-              row={cur}
-              rules={rules}
-              open={openLesson === s.id}
-              onToggle={() => onOpenLesson((o) => (o === s.id ? null : s.id))}
-              save={save}
-              addPerson={addPerson}
-              onAdded={opened}
-              underPrice={<TeachBox row={cur} lesson={s} book={book} save={save} onAddInstructor={onAddInstructor} today={today} currency={rules.currency} />}
-              underMeet={<CalendarButtons row={cur} lesson={s} place={place} calendar={calendar} rpc={rpc} today={today} minutes={rules.lessonMinutes} />}
-            />
-          ))}
+          {days.flatMap(({ date, items }) => {
+            // No spaces: aria-describedby is a space-separated list, and a stored date can be any text.
+            const dayId = `day-${encodeURIComponent(date ?? "none")}`;
+            const live = items.filter((x) => x.s.status !== "cancelled");
+            const span = daySpan(
+              live.map((x) => x.s.start),
+              rules.lessonMinutes,
+            );
+            return [
+              <h3 key={dayId} id={dayId} className="ldh">
+                <b>{dayHead(date)}</b>
+                {span === null ? null : <span>{span}</span>}
+                <span>{live.length === 0 ? "cancelled" : live.length === 1 ? "1 lesson" : `${live.length} lessons`}</span>
+              </h3>,
+              ...items.map(({ s, m }) => (
+                <LessonCard
+                  key={s.id}
+                  lesson={s}
+                  money={m}
+                  inDay
+                  describedBy={dayId}
+                  row={cur}
+                  rules={rules}
+                  open={openLesson === s.id}
+                  onToggle={() => onOpenLesson((o) => (o === s.id ? null : s.id))}
+                  save={save}
+                  addPerson={addPerson}
+                  onAdded={opened}
+                  underPrice={<TeachBox row={cur} lesson={s} book={book} share={share} save={save} onAddInstructor={onAddInstructor} today={today} currency={rules.currency} />}
+                  underMeet={<CalendarButtons row={cur} lesson={s} place={place} calendar={calendar} rpc={rpc} today={today} minutes={rules.lessonMinutes} />}
+                />
+              )),
+            ];
+          })}
         </div>
         <button
           type="button"

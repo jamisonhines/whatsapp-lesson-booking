@@ -33,6 +33,13 @@ export function lengthText(minutes: number): string {
   return minutes === 60 ? "1 hour" : `${minutes / 60} hours`;
 }
 
+/** The same in hours and minutes, as the Settings tab picks and says it: 75 as "1 hour 15 min". */
+export function hoursText(minutes: number): string {
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return [...(hours === 0 ? [] : [hours === 1 ? "1 hour" : `${hours} hours`]), ...(rest === 0 ? [] : [`${rest} min`])].join(" ");
+}
+
 /** The start times in plain words: ["10:00", "12:30", "14:30"] as "10:00, 12:30 or 14:30". */
 export function startsText(starts: string[]): string {
   return starts.length <= 1 ? (starts[0] ?? "") : `${starts.slice(0, -1).join(", ")} or ${starts[starts.length - 1]}`;

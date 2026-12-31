@@ -22,6 +22,10 @@ export type SendRow = {
   dry: boolean;
   /** The job carried the booking's tag as `reply` (a WhatsApp reply). Older rows have none: not a reply. */
   reply?: boolean;
+  /** A daily health check's dry run (src/health.ts). Other rows have none. */
+  health?: boolean;
+  /** A repair's trial (src/repair-server.ts): that repair's id. Always a dry run, never the daily check's. */
+  repair?: string;
   createdAt: string;
   handedAt: string | null;
   state: SendState;

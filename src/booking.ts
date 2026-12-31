@@ -443,7 +443,14 @@ function readGuests(raw: Record<string, unknown>, b: Booking): void {
   }
 }
 
+/** The part problem of a file with a lesson the reader had to drop: `slots` does not show all there is. */
+export const LESSONS_LEFT_OUT = "Some lessons could not be read and are left out. A lesson needs an id.";
+
+/** The part problem of a format 2 file whose slots line is gone: its lessons are lost, not none. */
+export const LESSONS_MISSING = "The lessons are missing: the file has no slots line.";
+
 function readSlots(raw: Record<string, unknown>, b: Booking, rules: Rules): void {
+  if (raw.slots === undefined) partProblem(b, LESSONS_MISSING);
   const items = asList(raw.slots);
   const known = new Set([...b.guests.map((g) => g.id), ...b.past_guests.map((g) => g.id)]);
   let dropped = 0;
@@ -476,7 +483,9 @@ function readSlots(raw: Record<string, unknown>, b: Booking, rules: Rules): void
       start = null;
     }
     // A warning only (not a part problem): the lesson stays editable, so it can be moved to one of the starts in settings.md.
-    if (start !== null && !rules.starts.includes(start)) b.problems.push(`${at}: start ${start} is not ${startsText(rules.starts)}.`);
+    // Not for a lesson that is over or cancelled: it happened at that time, and there is nothing to move.
+    const coming = status === "requested" || status === "offered" || status === "booked";
+    if (coming && start !== null && !rules.starts.includes(start)) b.problems.push(`${at}: start ${start} is not ${startsText(rules.starts)}.`);
     if (date === null && status !== "requested") partProblem(b, `${at}: a ${status} lesson has no date. Only a requested lesson may have no date.`);
 
     const named = asList(rec.guests).map(text).filter((g): g is string => g !== null);
@@ -502,7 +511,7 @@ function readSlots(raw: Record<string, unknown>, b: Booking, rules: Rules): void
     }
     b.slots.push(lesson);
   }
-  if (dropped > 0) partProblem(b, "Some lessons could not be read and are left out. A lesson needs an id.");
+  if (dropped > 0) partProblem(b, LESSONS_LEFT_OUT);
   if (b.slots.length > MAX_LESSONS) partProblem(b, `There are ${b.slots.length} lessons; ${MAX_LESSONS} is the most per booking.`);
 }
 

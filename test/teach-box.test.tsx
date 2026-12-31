@@ -11,6 +11,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { installTestPluginRuntime } from "@get-bb/plugin-sdk/testing/app";
 import { type Guest, type Lesson } from "../src/booking";
 import type { InstructorBook } from "../src/instructors";
+import type { ShareState } from "../src/share-rpc";
 import { BookingList } from "../ui/BookingList";
 import { forgetPhotos } from "../ui/usePhoto";
 import { CSS } from "../ui/style";
@@ -28,8 +29,8 @@ const TODAY = "2026-12-23";
 const BOOK: InstructorBook = {
   default_percent: 20,
   instructors: [
-    { id: "giorgi", name: "Giorgi", percent: null, sample: true },
-    { id: "nika", name: "Nika", percent: 25, sample: true },
+    { id: "giorgi", name: "Giorgi", percent: null, sample: true, whatsapp: null, google: null, their_calendar: null },
+    { id: "nika", name: "Nika", percent: 25, sample: true, whatsapp: null, google: null, their_calendar: null },
   ],
 };
 const TOM: Guest[] = [
@@ -327,6 +328,56 @@ describe("the pencil: who teaches", () => {
   });
 });
 
+describe("who looks open, in the list of who to hand it to", () => {
+  const D = ["2027-01-14", "2027-01-15"];
+  const share = (giorgi: string[], nika: string[], to = "2027-02-28"): ShareState => {
+    const theirs = (open: string[]) => ({ state: "ok" as const, open: open.map((date) => ({ date, start: "10:00" })), from: TODAY, to });
+    return { people: {}, others: [], old: null, needsOk: false, me: null, starts: ["10:00", "12:00", "15:00"], theirs: { giorgi: theirs(giorgi), nika: theirs(nika) }, offers: {}, calendar: null };
+  };
+  const names = (s: ShareState | undefined, slots = tomSlots({ handoff: undefined }), way = /I hand it to another instructor/) => {
+    setup({ guests: TOM, slots, instructors: BOOK, today: TODAY, share: s });
+    const g = openCard("Thu 14 Jan");
+    fireEvent.click(within(box(g)).getByRole("button", { name: "Change who teaches" }));
+    fireEvent.click(screen.getByRole("radio", { name: way }));
+    return () => Array.from((screen.getByRole("combobox", { name: "Instructor" }) as HTMLSelectElement).options).slice(1, 3).map((o) => o.textContent);
+  };
+  const untick = () => fireEvent.click(screen.getByRole("checkbox", { name: "Same for this booking's other lessons" }));
+
+  test("open only when all the lessons are, taken when any is; unticked, this lesson alone", () => {
+    const now = names(share(D, [D[0]]));
+    expect(now()).toEqual(["Giorgi, looks open", "Nika, taken"]);
+    untick();
+    expect(now()).toEqual(["Giorgi, looks open", "Nika, looks open"]);
+  });
+
+  test("one of them outside the days read: just the name, unless another is taken", () => {
+    const now = names(share([D[0]], [], D[0]));
+    expect(now()).toEqual(["Giorgi", "Nika, taken"]);
+    untick();
+    expect(now()).toEqual(["Giorgi, looks open", "Nika, taken"]);
+  });
+
+  test("no time, a time that is no lesson start, or nothing known: just the name", () => {
+    for (const start of [null, "11:15"]) {
+      expect(names(share(D, []), [{ ...tomSlots()[0], start }])()).toEqual(["Giorgi", "Nika"]);
+      cleanup();
+    }
+    expect(names(undefined)()).toEqual(["Giorgi", "Nika"]);
+    cleanup();
+    const unasked = share(D, D);
+    unasked.theirs = { giorgi: { state: "unchecked", open: [], from: TODAY, to: "2027-02-28" } };
+    expect(names(unasked)()).toEqual(["Giorgi", "Nika"]);
+  });
+
+  test("a lesson that stays with someone else is left out of it", () => {
+    expect(names(share([D[0]], [D[0]]), tomSlots())()).toEqual(["Giorgi, looks open", "Nika, looks open"]);
+  });
+
+  test("someone who sent the client: names only", () => {
+    expect(names(share(D, []), undefined, /Someone sent me this client/)()).toEqual(["Giorgi", "Nika"]);
+  });
+});
+
 test("a new lesson has no handoff: your own client", async () => {
   const { last } = tom();
   fireEvent.click(screen.getByRole("button", { name: "+ Add a lesson" }));
@@ -422,16 +473,15 @@ describe("steps", () => {
     expect(document.querySelectorAll(".stp .md.c")).toHaveLength(0);
   });
 
-  test("the commission colors: lime owed to you, orange you owe, the step square", () => {
-    expect(CSS).toContain(".lessons .cl.to{");
-    expect(CSS).toMatch(/\.lessons \.cl\.to\{[^}]*var\(--go-row\)/);
-    expect(CSS).toMatch(/\.lessons \.cl\.from\{[^}]*var\(--warm-row\)/);
+  test("the commission colors: a purple border either way, green owed to you, the step square", () => {
+    expect(CSS).toMatch(/\.lessons \.cl\.to,\.lessons \.cl\.from\{box-shadow:[^}]*var\(--pur\)/);
+    expect(CSS).toContain(".lessons .owed{color:var(--go-ink)}");
     expect(CSS).toContain(".lessons .steps li.cm i{border-radius:3px}");
   });
 });
 
 describe("list chips", () => {
-  test("1 to Giorgi (lime) and from Nika (orange)", () => {
+  test("1 to Giorgi and from Nika", () => {
     const file = (id: string, guests: Guest[], slots: Lesson[]) =>
       pb(id, `---\nformat: 2\nclient: ${JSON.stringify(guests[0].name)}\nwhatsapp: ${JSON.stringify(guests[0].whatsapp)}\nsport: "ski"\nguests: ${JSON.stringify(guests)}\nslots: ${JSON.stringify(slots)}\ncreated: "2026-12-18T08:00:00Z"\n---\n\n## Notes\n`);
     const rows = [file("tom-brandt-2027-01", TOM, tomSlots()), file("sara-kim-2027-01", SARA, saraSlots()), file("olga-2027-01", [{ ...SARA[0], name: "Olga Own" }], tomSlots({ handoff: undefined }).map((s) => ({ ...s, guests: ["g1"] })))];

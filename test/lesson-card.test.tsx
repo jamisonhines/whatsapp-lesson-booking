@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // One lesson's card on the Lessons tab (the approved mockup's section 5).
-// Closed: status dot, "Wed 6 Jan", the start time, a person icon per person,
-// the sport. Open, stacked: status and sport, date and time, who is on it,
+// Closed, in its day block on the Lessons tab: status dot, the time range, a
+// person icon per person, the sport. Open, stacked: status and sport, date and time, who is on it,
 // the price (a pencil opens one box for the whole lesson), the meeting point (a
 // pencil opens a box), another lesson the same day, delete (two taps). Every
 // edit still saves through `save` with the same Part. Most cases are reached
@@ -18,7 +18,7 @@ import { FRIEND_RULES, TEST_RULES } from "./helpers/rules";
 import { forgetPhotos } from "../ui/usePhoto";
 import { LessonCard } from "../ui/LessonCard";
 import { CSS } from "../ui/style";
-import { GUESTS, SLOTS, build, card, openCard, setup } from "./booking-tabs-harness";
+import { GUESTS, SLOTS, build, card, dayCards, openCard, setup } from "./booking-tabs-harness";
 
 installTestPluginRuntime();
 afterEach(() => {
@@ -30,7 +30,7 @@ afterEach(() => {
 const TAILWIND = /^(text|bg|flex-|grid-|p[xytrbl]?-|m[xytrbl]?-|rounded|border-|size-|w-|h-|min-|max-|gap-|items-|justify-|shrink|truncate|sr-only|font-|tracking|leading|dark:|hover:)/;
 
 describe("closed", () => {
-  test("the row: status dot, weekday date, start time only, a person icon per person, the sport, and no $ amount", () => {
+  test("the row: status dot, the time range under its day, a person icon per person, the sport, and no $ amount", () => {
     setup();
     const lessons = screen.getByRole("region", { name: "Lessons" });
     const heads = within(lessons).getAllByRole("button", { expanded: false });
@@ -38,10 +38,10 @@ describe("closed", () => {
     expect(heads[0].className).toBe("lch");
     expect(heads[0].querySelector(".sd")?.getAttribute("data-st")).toBe("paid");
     expect(heads[1].querySelector(".sd")?.getAttribute("data-st")).toBe("booked");
-    expect(within(heads[0]).getByText("Tue 5 Jan").tagName).toBe("B");
+    expect(heads[0].closest(".lc")).toBe(dayCards("Tue 5 Jan")[0]);
     const time = heads[0].querySelector(".tm")!;
-    expect(time.textContent).toBe("10:00");
-    expect(heads[0].textContent).not.toContain("12:00");
+    expect(time.textContent).toBe("10:00 to 12:00");
+    expect(heads[0].textContent).not.toContain("Tue 5 Jan");
     expect(within(heads[0]).getByRole("img", { name: "2 people" }).querySelectorAll("svg")).toHaveLength(2);
     expect(within(heads[0]).getByText("SNB").className).toBe("chip");
     expect(heads[1].textContent).toContain("SKI");
@@ -49,22 +49,41 @@ describe("closed", () => {
     expect(lessons.textContent).not.toMatch(/\$\d/);
   });
 
-  test("a requested lesson with no date or time says so", () => {
-    setup({ slots: [{ id: "l1", date: null, start: null, status: "requested", sport: "ski", guests: ["g1"] }] });
-    expect(screen.getByRole("button", { name: /date not set/ }).textContent).toContain("time not set");
+  test("inside a day the closed card shows the time range, not the date", () => {
+    const row = build(GUESTS, SLOTS);
+    const draw = (start: string | null, inDay: boolean) => {
+      cleanup();
+      render(<LessonCard lesson={{ ...row.slots[0], start }} money={row.money.lessons[0]} row={row as never} rules={TEST_RULES} open={false} inDay={inDay} onToggle={vi.fn()} save={vi.fn()} addPerson={vi.fn()} onAdded={vi.fn()} />);
+      return document.querySelector(".lch") as HTMLElement;
+    };
+    let head = draw("10:00", true);
+    expect(head.querySelector(".tm")!.textContent).toBe("10:00 to 12:00");
+    expect(head.textContent).not.toContain("Tue 5 Jan");
+    expect(head.querySelector("b")).toBeNull();
+    expect(draw(null, true).querySelector(".tm")!.textContent).toBe("time not set");
+    head = draw("10:00", false);
+    expect(within(head).getByText("Tue 5 Jan").tagName).toBe("B");
+    expect(head.querySelector(".tm")!.textContent).toBe("10:00");
+    // without the date the header has one column fewer
+    expect(CSS).toContain(".lessons .lc.inday .lch{grid-template-columns:11px minmax(0,1fr) auto auto}");
   });
 
-  test("a cancelled lesson's date and time are struck", () => {
+  test("a requested lesson with no date or time says so", () => {
+    setup({ slots: [{ id: "l1", date: null, start: null, status: "requested", sport: "ski", guests: ["g1"] }] });
+    expect(card("date not set").textContent).toContain("time not set");
+    expect(screen.getByRole("heading", { level: 3, name: /No date yet/ })).toBeTruthy();
+  });
+
+  test("a cancelled lesson's time is struck", () => {
     setup({ slots: [{ ...SLOTS[1], status: "cancelled" }] });
     const head = card("Wed 6 Jan");
-    expect(within(head).getByText("Wed 6 Jan").className).toContain("struck");
     expect(head.querySelector(".tm")!.className).toContain("struck");
     expect(head.querySelector(".sd")?.getAttribute("data-st")).toBe("cancelled");
   });
 
-  test("each status keeps its dot color: grey, amber, blue, teal, green, red", () => {
-    const want = { requested: "#a1a1aa", offered: "#f59e0b", booked: "#3b82f6", done: "#14b8a6", paid: "#22c55e", cancelled: "#ef4444" };
-    for (const [st, hex] of Object.entries(want)) expect(CSS).toContain(`.lessons .sd[data-st=${st}]{background:${hex}}`);
+  test("each status has its dot: orange ring, orange, green, dull green, dull green ring, gray", () => {
+    const want = { requested: "border:2.5px solid var(--org)", offered: "background:var(--org)", booked: "background:var(--go)", done: "background:var(--done)", paid: "border:2.5px solid var(--done)", cancelled: "background:var(--off)" };
+    for (const [st, look] of Object.entries(want)) expect(CSS).toContain(`.lessons .sd[data-st=${st}]{${look}`);
   });
 
   test("the card is styled by the stylesheet, not Tailwind classes", () => {
@@ -321,13 +340,11 @@ describe("price", () => {
     await waitFor(() => expect(last().patch.slots?.find((s) => s.id === "l2")).not.toHaveProperty("price"));
   });
 
-  test("an old file's base price shows as your own price, amber; a new price replaces it", async () => {
+  test("an old file's base price shows as your own price; a new price replaces it", async () => {
     const { last } = setup();
     const body = openCard("Thu 7 Jan");
     expect(row(body).classList.contains("own")).toBe(true);
     expect(row(body).textContent).toBe("This lessonyour own price$150");
-    expect(CSS).toMatch(/\.lessons \.price\.own \.amt\{color:var\(--warm-ink\)\}/);
-    expect(CSS).toMatch(/\.lessons \.pin\.own\{[^}]*border-color:var\(--warm-ink\)/);
     fireEvent.click(within(body).getByRole("button", { name: "Change price" }));
     type(body, "140");
     await waitFor(() => expect(last().patch.slots?.find((s) => s.id === "l3")).toMatchObject({ price: 140 }));

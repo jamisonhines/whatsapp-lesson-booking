@@ -10,8 +10,9 @@ import { testSettings, TEST_RULES } from "./helpers/rules";
 let root: string;
 let host: ReturnType<typeof createFakePluginHost>;
 
+// Each host gets a data folder of its own: the fake host's default is one folder every run and test file shares.
 const make = async (lessonsPath: string) => {
-  const h = createFakePluginHost({ pluginId: "lessons", settings: { lessonsPath } } as unknown as Parameters<typeof createFakePluginHost>[0]);
+  const h = createFakePluginHost({ pluginId: "lessons", dataDir: mkdtempSync(join(tmpdir(), "lessons-data-")), settings: { lessonsPath } } as unknown as Parameters<typeof createFakePluginHost>[0]);
   await plugin(h.bb);
   return h;
 };
@@ -137,6 +138,7 @@ describe("name lookup", () => {
     names = {};
     fake = createFakePluginHost({
       pluginId: "lessons",
+      dataDir: mkdtempSync(join(tmpdir(), "lessons-data-")),
       settings: { lessonsPath: root, readMacs: "host_air1=MacBook Air,host_pro1=MacBook Pro" },
       experimental_callHostRpc: async (c: { method: string; hostId: string; input: { phone: string } }) => {
         if (c.method !== "lookupName") throw new Error(`unexpected ${c.method}`);
@@ -646,7 +648,7 @@ describe("a fresh install: every plugin setting empty", () => {
   beforeEach(async () => {
     spawned = 0;
     const threads = { spawn: () => ((spawned += 1), { id: "thr_x" }) };
-    fresh = createFakePluginHost({ pluginId: "lessons", sdk: { threads } } as unknown as Parameters<typeof createFakePluginHost>[0]);
+    fresh = createFakePluginHost({ pluginId: "lessons", dataDir: mkdtempSync(join(tmpdir(), "lessons-data-")), sdk: { threads } } as unknown as Parameters<typeof createFakePluginHost>[0]);
     await plugin(fresh.bb);
   });
   afterEach(async () => {

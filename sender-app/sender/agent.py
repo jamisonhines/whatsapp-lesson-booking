@@ -34,6 +34,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
 from . import axnative, common, create_job, fence, group_create, group_walk, job, sender, status
@@ -59,6 +60,152 @@ IDLE_STEP = 0.5
 CREATE_CODE = re.compile(r"^[a-z][a-z0-9_]{0,79}$")
 
 log = logging.getLogger("lessons-sender")
+
+# The dry fence (repair fix round, C1). sender.py is mostly a repair's to edit, so a dry or trial
+# run never trusts it to stop before Send: run_send gets ops whose Send press is refused, not
+# pressed, and logged. Refused: press_button (ax's press, which only ever presses the Send
+# button), an action on a path a look of this run showed as the Send button, and an action whose
+# label, menu title or menu item is a Send word. The Send words and the identifier are kept here,
+# in this protected file, as ax.find_send_button matches them (ax.SEND_LABELS, ax.SEND_ID), so an
+# edit of ax.py cannot open the fence. A refusal makes the run `failed`/`press_refused`, whatever
+# the run itself reports, so a trial never passes on a run that asked to press.
+# Everything else is a fixed list too (final review BI3): the operations and the `perform` actions
+# the dry path uses today. Any other (a new way to post a key, AXConfirm on the message box) is not
+# done, and the run is `failed`/`act_refused`.
+FENCE_SEND_WORDS = ("Send", "Send message")
+FENCE_SEND_ID = "ChatBar_SendButton"
+FENCE_REFUSED = "not_button"  # one of sender.NOT_PRESSED: read as "the press never ran"
+# ops methods that only read: passed through untouched. Every other method is checked.
+FENCE_READS = frozenset({
+    "app_running", "wa_version", "wa_process", "idle", "db_baseline", "lookup_chat", "lookup_new",
+    "new_sessions", "recent_tail", "measure_tail", "find_sent", "outbound_since", "reply_row",
+    "clock", "sleep", "ax_shape", "raw_actions", "menu_titles", "menu_bar_items", "front_app",
+    "app_runs"})
+
+
+# ops methods that act and that a dry run uses. Any name in neither list is refused.
+FENCE_ACTS = frozenset({
+    "ax_snapshot", "open_url", "close_window", "relaunch", "make_frontmost", "row_act",
+    "press_back", "select_child", "press_scroll", "set_text", "wake", "perform", "press_menu_item",
+    "press_menu_bar", "cancel_menu", "open_search", "type_search", "cancel_search"})
+FENCE_ACTIONS = frozenset({"AXPress", "AXCancel", "AXShowMenu", "AXScrollUpByPage",
+                           "AXScrollDownByPage"})
+FENCE_CUSTOM = "Name:Reply"  # the first line of a bubble's own Reply action (reply.action_word)
+FENCE_VALUES = frozenset({"spare", "recover"})  # what the sender reads that is not a method
+
+
+def _fence_action_ok(a, k) -> bool:
+    """perform's action: one of FENCE_ACTIONS, or the bubble's Reply."""
+    action = k.get("action", a[1] if len(a) > 1 else None)
+    return isinstance(action, str) and (
+        action in FENCE_ACTIONS or action.split("\n", 1)[0] == FENCE_CUSTOM)
+
+
+def _fence_norm(s) -> str:
+    """ax._norm, kept here: NFKC, format characters (WhatsApp's U+200E) dropped, spaces folded."""
+    if not isinstance(s, str):
+        return ""
+    s = unicodedata.normalize("NFKC", s)
+    s = "".join(" " if unicodedata.category(c) == "Zs" else c for c in s
+                if unicodedata.category(c) != "Cf")
+    return " ".join(s.split())
+
+
+def _fence_path(v):
+    """An index path (a list or tuple of non-negative ints), or an element's, else None."""
+    if isinstance(v, dict):
+        v = v.get("path")
+    if isinstance(v, (list, tuple)) and v and all(
+            isinstance(i, int) and not isinstance(i, bool) and i >= 0 for i in v):
+        return tuple(v)
+    return None
+
+
+def _fence_is_send(e) -> bool:
+    """A snapshot element that is the Send button: an AXButton with Send's identifier or a Send word."""
+    return isinstance(e, dict) and e.get("role") == "AXButton" and (
+        e.get("identifier") == FENCE_SEND_ID
+        or _fence_norm(e.get("desc")) in FENCE_SEND_WORDS
+        or _fence_norm(e.get("title")) in FENCE_SEND_WORDS)
+
+
+def _fence_words(name, a, k):
+    """The label-like arguments of an action: perform's label, a menu item's title, a menu bar item."""
+    if name == "perform":
+        return [k.get("label"), a[3] if len(a) > 3 else None]
+    if name == "press_menu_item":
+        return [k.get("title"), a[0] if a else None]
+    if name == "press_menu_bar":
+        return [k.get("item"), a[1] if len(a) > 1 else None, k.get("menu"), a[0] if a else None]
+    return []
+
+
+def _dry_ops(inner, sid):
+    """(ops for a dry or trial run, what was refused: "send" for a press of Send, "act" for
+    anything else outside the fixed lists). The real ops stay in this closure, never an attribute
+    of the wrapper."""
+    refused = []
+    send_paths = set()
+
+    def refuse(name):
+        refused.append("send")
+        log.error("job %s: a dry run asked to press Send (%s); refused, nothing pressed", sid, name)
+        return FENCE_REFUSED
+
+    def refuse_act(name):
+        refused.append("act")
+        log.error("job %s: a dry run asked for %s; refused, nothing done", sid, name)
+        return FENCE_REFUSED
+
+    def look(snap):
+        if isinstance(snap, dict) and isinstance(snap.get("elements"), list):
+            for e in snap["elements"]:
+                p = _fence_path(e.get("path")) if _fence_is_send(e) else None
+                if p is not None:
+                    send_paths.add(p)
+        return snap
+
+    def checked(name, method):
+        def act(*a, **k):
+            if name == "press_button":
+                return refuse(name)
+            if any(_fence_path(v) in send_paths for v in list(a) + list(k.values())
+                   if _fence_path(v) is not None):
+                return refuse(name)
+            if any(_fence_norm(w) in FENCE_SEND_WORDS for w in _fence_words(name, a, k)):
+                return refuse(name)
+            if name == "perform" and not _fence_action_ok(a, k):
+                return refuse_act(name)
+            return method(*a, **k)
+        return act
+
+    class DryOps:
+        __slots__ = ()
+
+        def __getattr__(self, name):
+            if name.startswith("__"):
+                raise AttributeError(name)  # no __dict__ or other way through to the real ops
+            value = getattr(inner, name)
+            if name == "ax_snapshot":
+                return lambda *a, **k: look(value(*a, **k))
+            if not callable(value):
+                if name not in FENCE_VALUES:
+                    raise AttributeError(name)
+                return value
+            if name in FENCE_READS:
+                return value
+            if name != "press_button" and name not in FENCE_ACTS:
+                return lambda *a, **k: refuse_act(name)
+            return checked(name, value)
+
+        def __setattr__(self, name, value):
+            # run_send turns ops.recover off and on; nothing else may be set on the real ops (an
+            # `ops.idle = ...` would replace the agent's own idle read)
+            if name != "recover":
+                raise AttributeError(name)
+            setattr(inner, name, value)
+
+    return DryOps(), refused
 
 
 def _result_path(home, sid):
@@ -173,6 +320,15 @@ def _input_ages(reading):
     return (key, click) if all(math.isfinite(v) and v >= 0 for v in (key, click)) else None
 
 
+def _person_since(ops, since) -> bool:
+    """A person touched the Mac less than `since` seconds ago. False when it cannot be told."""
+    try:
+        age = float(ops.touched())
+    except Exception:  # noqa: BLE001
+        return False
+    return math.isfinite(age) and 0 <= age < since
+
+
 def _wait_idle(j, ops, now, sleep):
     """Wait until the Mac has had no input for IDLE_MIN seconds. Returns (code, waited_ms):
     "ok", "user_active" (the cap or the job's deadline came first) or "idle_unreadable" (a
@@ -237,7 +393,7 @@ def _restore_front(ops, front) -> dict:
 def _send(j: dict, cfg: dict, ops, home, now, sleep, rng) -> dict:
     """_gated, with WhatsApp's version read first (vguard): its `version` step leads every
     result's steps, and a dry run that ends at its dry stop with every step ok, that step
-    included, records the version as proven. The reading is the version and the running
+    included, records the version as proven (never for a `trial` job). The reading is the version and the running
     process (vguard.snapshot); before_press reads it again (fix round I-1), and a dry run
     proves only if its end reading still matches its start."""
     sp = common.state_path(home)
@@ -267,10 +423,13 @@ def _send(j: dict, cfg: dict, ops, home, now, sleep, rng) -> dict:
     if res.get("state") == "dry" and res.get("code") == "dry_stop" and all(
             st.get("ok") is True for st in steps if st.get("step") != "restore_front"
     ) and vguard.snapshot(ops) == snap:
-        try:
-            vguard.prove(sp, version, j["send_id"], common.now_iso())
-        except Exception as e:  # noqa: BLE001  the dry result stands, nothing is proven
-            log.error("job %s: proof not recorded: %s", j["send_id"], type(e).__name__)
+        if j["trial"] is True:
+            log.info("job %s: trial, version not proven", j["send_id"])
+        else:
+            try:
+                vguard.prove(sp, version, j["send_id"], common.now_iso())
+            except Exception as e:  # noqa: BLE001  the dry result stands, nothing is proven
+                log.error("job %s: proof not recorded: %s", j["send_id"], type(e).__name__)
     return res
 
 
@@ -345,6 +504,24 @@ def _gated(j: dict, cfg: dict, ops, home, now, sleep, rng, snap, proven, seen) -
         return _with_idle(_refuse(sid, "recipient", "db_unreadable", error=type(e).__name__),
                           idle_step)
 
+    ref = {"snap": snap}  # the guard's reading before_press compares with
+
+    def relaunched():
+        # The sender itself quit and reopened WhatsApp (sender._relaunch, a spare Mac only):
+        # the reopened process becomes the reading before_press compares with, only when it
+        # runs the same version (True). Another version or none: False, and the run stops
+        # version_changed. Any restart the sender did not make stays version_changed too.
+        again = vguard.snapshot(ops)
+        if again["version"] is None or again["version"] != version:
+            return False
+        ref["snap"] = again
+        return True
+
+    def can_relaunch():
+        # no quit for a run that could not be pressed anyway: the job would pass its age
+        # limit before the relaunch and the open step after it could end
+        return not job.is_stale(j, now() + sender.RELAUNCH_NEEDS)
+
     def before_press():
         # A key or a click since the idle wait passed is the person's: no press, so what they
         # typed never lands in a client's chat (round 2b). `any` is not used: the sender's own
@@ -361,7 +538,7 @@ def _gated(j: dict, cfg: dict, ops, home, now, sleep, rng, snap, proven, seen) -
         # update or relaunch since then, or a proof gone, means no press. A dry run need not
         # be on a proven version, but it too stops on a change: it then proves nothing.
         again = vguard.snapshot(ops)
-        if again != snap or (j.get("dry") is not True
+        if again != ref["snap"] or (j.get("dry") is not True
                              and not vguard.is_proven(sp, again["version"])):
             return "version_changed"
         if j.get("dry"):
@@ -384,7 +561,29 @@ def _gated(j: dict, cfg: dict, ops, home, now, sleep, rng, snap, proven, seen) -
             log.error("job %s: pre-press write failed: %s", sid, type(e).__name__)
             return "marker_failed"
         return "ok"
-    return _with_idle(sender.run_send(j, rcpt, ops, before_press=before_press), idle_step)
+    def stale(ahead=0):
+        # the job's age rule, `ahead` seconds from now: the sender ends a run `stale` before
+        # an open step it could not finish in time (sender.STALE_AHEAD)
+        return job.is_stale(j, now() + ahead)
+    fenced = j.get("dry") is True or j.get("trial") is True
+    run_ops, refused = _dry_ops(ops, sid) if fenced else (ops, [])
+    res = sender.run_send(j, rcpt, run_ops, before_press=before_press, relaunched=relaunched,
+                          can_relaunch=can_relaunch, stale=stale)
+    if refused:
+        # The fence held: nothing of it was done through ops, and the run is not a dry stop.
+        send = "send" in refused
+        res["steps"].append({"step": "dry_fence", "ok": False,
+                             "code": "send_refused" if send else "act_refused",
+                             "count": refused.count("send") if send else len(refused)})
+        res["state"], res["code"] = "failed", "press_refused" if send else "act_refused"
+    elif (j.get("dry") is True and res["state"] == "failed"
+          and _person_since(ops, now() - t_idle)):
+        # The person came back during a dry run: what it found then says nothing about the
+        # sender. `user_active` is interrupted, not failed (src/health.ts). A real send keeps its
+        # code.
+        res["steps"].append({"step": "person_back", "ok": False, "code": res["code"]})
+        res["code"] = "user_active"
+    return _with_idle(res, idle_step)
 
 
 def handle(path: Path, cfg: dict, ops, home=None, now=time.time, sleep=time.sleep,
@@ -915,8 +1114,8 @@ def main(home=None, loops=None, native=axnative, snap=status.snapshot) -> int:
                 native.ask_trust()  # macOS's own prompt; only shows while the session is on screen
         except Exception as e:  # noqa: BLE001
             log.error("trust prompt failed: %s", type(e).__name__)
-    serve(cfg, sender.RealOps(home, own_jid=cfg.get("own_jid")), home=home, native=native,
-          snap=snap, loops=loops)
+    serve(cfg, sender.RealOps(home, own_jid=cfg.get("own_jid"), spare=cfg.get("spare") is True),
+          home=home, native=native, snap=snap, loops=loops)
     return 0
 
 

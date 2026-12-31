@@ -2,8 +2,9 @@
 
 Promoted from the probe's request.py: the file-opening rules are kept, the schema is new.
 A job is exactly {send_id, chat_jid, text, created_at}, plus the optional
-`dry` (a strict boolean), `reply` (the message replied to), `new_chat` (true) and `probe`
-("reply", dry runs only). It cannot name the header, the digits
+`dry` (a strict boolean), `reply` (the message replied to), `new_chat` (true), `probe`
+("reply" or "search", dry runs only), `test` (the test switches, dry runs only) and `trial` (true,
+dry runs only). It cannot name the header, the digits
 or anything else about the recipient: the sender derives those from WhatsApp's own DB for the
 job's JID (status.lookup_chat). Error codes are fixed strings, safe to write to a result.
 
@@ -28,7 +29,10 @@ MAX_TEXT = 4000
 NAME = re.compile(r"^job-([A-Za-z0-9_-]{1,40})\.json$")
 ID = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 KEYS = {"send_id", "chat_jid", "text", "created_at"}
-OPTIONAL = {"dry", "reply", "new_chat", "probe"}  # dry: a strict boolean, default false (every step up to the press)
+# trial: true only, with dry: a repair's test run, which never proves a version (agent._send)
+OPTIONAL = {"dry", "reply", "new_chat", "probe", "test", "trial"}  # dry: a strict boolean, default false (every step up to the press)
+PROBES = ("reply", "search")
+TEST_SWITCHES = {"no_search", "no_scroll", "close_window", "hard_recovery"}  # send-contract.ts
 MAX_REPLY_TEXT = 200
 OTHER_CHAT = re.compile(r"@(g\.us|broadcast|newsletter)$")
 
@@ -90,9 +94,17 @@ def parse(data: bytes, file_id: str, groups=False) -> dict:
             raise JobError("bad_new_chat")
         out["new_chat"] = True
     if "probe" in obj:
-        if obj["probe"] != "reply" or not isinstance(obj["probe"], str) or dry is not True:
+        if not isinstance(obj["probe"], str) or obj["probe"] not in PROBES or dry is not True:
             raise JobError("bad_probe")
-        out["probe"] = "reply"
+        out["probe"] = obj["probe"]
+    switches = obj.get("test", {})
+    if "test" in obj and (dry is not True or not isinstance(switches, dict) or set(switches) - TEST_SWITCHES
+                          or any(v is not True for v in switches.values())):
+        raise JobError("bad_test")
+    out["test"] = frozenset(switches)  # always set, so later code can ask `"no_search" in job["test"]`
+    if "trial" in obj and (obj["trial"] is not True or dry is not True):
+        raise JobError("bad_trial")
+    out["trial"] = "trial" in obj  # always set
     return out
 
 

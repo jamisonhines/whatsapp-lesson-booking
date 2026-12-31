@@ -24,7 +24,7 @@ def code(body, file_id="41", raw=None):
 
 class ParseTest(unittest.TestCase):
     def test_good_job_is_accepted_as_is(self):
-        self.assertEqual(job.parse(json.dumps(ph.job()).encode(), "41"), dict(ph.job(), dry=False))
+        self.assertEqual(job.parse(json.dumps(ph.job()).encode(), "41"), dict(ph.job(), dry=False, test=frozenset(), trial=False))
 
     def test_keys_are_exactly_the_four(self):
         self.assertEqual(code(dict(ph.job(), header_name="Someone Else")), "unknown_keys")
@@ -110,7 +110,7 @@ class ReadFileTest(unittest.TestCase):
         return "accepted"
 
     def test_good_file(self):
-        self.assertEqual(job.read_file(self.put(), os.getuid()), dict(ph.job(), dry=False))
+        self.assertEqual(job.read_file(self.put(), os.getuid()), dict(ph.job(), dry=False, test=frozenset(), trial=False))
 
     def test_name_must_be_job_id_json(self):
         for name in ("req-41.json", "job-41.txt", "job-.json", "job-a b.json", "41.json"):
@@ -194,6 +194,67 @@ class ReplyNewChatProbeTest(unittest.TestCase):
             self.assertEqual(code2(dict(ph.job(), dry=True, probe=v)), "bad_probe", v)
         self.assertEqual(code2(dict(ph.job(), probe="reply")), "bad_probe")
         self.assertEqual(code2(dict(ph.job(), dry=False, probe="reply")), "bad_probe")
+
+    def test_probe_search_accepted_on_dry(self):
+        j = job.parse(json.dumps(dict(ph.job(), dry=True, probe="search")).encode(), "41")
+        self.assertEqual(j["probe"], "search")
+        self.assertEqual(code2(dict(ph.job(), probe="search")), "bad_probe")
+        self.assertEqual(code2(dict(ph.job(), dry=False, probe="search")), "bad_probe")
+
+
+SWITCHES = ("no_search", "no_scroll", "close_window", "hard_recovery")
+
+
+class TestSwitchTest(unittest.TestCase):
+    def parsed(self, **over):
+        return job.parse(json.dumps(dict(ph.job(), **over)).encode(), "41")
+
+    def test_switches_reach_the_parsed_job_as_a_frozenset(self):
+        for k in SWITCHES:
+            self.assertEqual(self.parsed(dry=True, test={k: True})["test"], frozenset({k}), k)
+        j = self.parsed(dry=True, test={k: True for k in SWITCHES})
+        self.assertIsInstance(j["test"], frozenset)
+        self.assertEqual(j["test"], frozenset(SWITCHES))
+
+    def test_a_job_without_the_key_has_no_switches(self):
+        for j in (self.parsed(), self.parsed(dry=True)):
+            self.assertEqual(j["test"], frozenset())
+            self.assertIsInstance(j["test"], frozenset)
+
+    def test_test_switches_need_dry(self):
+        for body in ({"test": {"no_search": True}}, {"dry": False, "test": {"no_search": True}},
+                     {"dry": False, "test": {}}):
+            self.assertEqual(code2(dict(ph.job(), **body)), "bad_test", body)
+
+    def test_unknown_switch_refused(self):
+        for t in ({"no_send": True}, {"no_search": True, "extra": True}, ["no_search"], "no_search", True, None):
+            self.assertEqual(code2(dict(ph.job(), dry=True, test=t)), "bad_test", t)
+
+    def test_switch_must_be_true(self):
+        for v in (False, 1, "true", None, {}):
+            self.assertEqual(code2(dict(ph.job(), dry=True, test={"no_scroll": v})), "bad_test", v)
+
+
+class TrialTest(unittest.TestCase):
+    def parsed(self, **over):
+        return job.parse(json.dumps(dict(ph.job(), **over)).encode(), "41")
+
+    def test_trial_true_with_dry_is_kept(self):
+        self.assertIs(self.parsed(dry=True, trial=True)["trial"], True)
+
+    def test_trial_absent_is_false(self):
+        for j in (self.parsed(), self.parsed(dry=True)):
+            self.assertIs(j["trial"], False)
+
+    def test_trial_needs_dry(self):
+        self.assertEqual(code2(dict(ph.job(), dry=False, trial=True)), "bad_trial")
+        body = dict(ph.job(), trial=True)
+        body.pop("dry", None)
+        self.assertEqual(code2(body), "bad_trial")
+
+    def test_trial_is_true_or_nothing(self):
+        for v in (1, "true", False, None, {}):
+            self.assertEqual(code2(dict(ph.job(), dry=True, trial=v)), "bad_trial", v)
 
 
 if __name__ == "__main__":

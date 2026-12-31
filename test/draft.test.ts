@@ -180,7 +180,7 @@ describe("runClaude", () => {
   }, 150_000);
 
   test("an abort (plugin reload) stops the run", async () => {
-    const bin = fakeClaude(`cat > /dev/null; sleep 5`);
+    const bin = fakeClaude(`cat > /dev/null; exec sleep 5`);
     const ctl = new AbortController();
     const run = runClaude(bin, "sonnet", "x", { signal: ctl.signal, killGraceMs: 200 });
     setTimeout(() => ctl.abort(), 100);

@@ -26,6 +26,12 @@ EVT_LEFT_DOWN = 1         # kCGEventLeftMouseDown = NX_LMOUSEDOWN, CGEventTypes.
 # The call: CGEventSourceSecondsSinceLastEventType(CGEventSourceStateID, CGEventType) returns
 # CFTimeInterval (double), CGEventSource.h:141.
 READINGS = (("any", EVT_ANY), ("key", EVT_KEY_DOWN), ("click", EVT_LEFT_DOWN))
+# What only a person makes, each on its own clock (touched). Keys and clicks the sender posts
+# to WhatsApp's pid reset `any` and none of these (measured 2026-12-30, macOS 26). CGEventTypes.h
+# has them all but the gesture (a trackpad swipe): NSEventTypeGesture, 29, NSEvent.h.
+EVT_RIGHT_DOWN, EVT_MOVED, EVT_DRAGGED, EVT_SCROLL, EVT_GESTURE = 3, 5, 6, 22, 29
+PERSON = (EVT_KEY_DOWN, EVT_LEFT_DOWN, EVT_RIGHT_DOWN, EVT_MOVED, EVT_DRAGGED, EVT_SCROLL,
+          EVT_GESTURE)
 
 
 def _cg_function():
@@ -48,5 +54,16 @@ def read(cg=None):
                 return None
             out[name] = v
         return out
+    except Exception:  # noqa: BLE001  any failure is "cannot tell"
+        return None
+
+
+def touched(cg=None):
+    """Seconds since a person last did anything at this Mac (the youngest of PERSON), or None
+    when any of them cannot be read. `cg` as in read()."""
+    try:
+        fn = _cg_function() if cg is None else cg
+        ages = [float(fn(STATE_HID, evt)) for evt in PERSON]
+        return min(ages) if all(math.isfinite(v) and v >= 0 for v in ages) else None
     except Exception:  # noqa: BLE001  any failure is "cannot tell"
         return None

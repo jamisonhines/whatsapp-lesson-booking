@@ -1108,6 +1108,18 @@ describe("what the page is told", () => {
   const thanks = () => fakeClaude(bins, [answer({ no_reply_reason: "They only said thanks." })]);
   const noReply = { state: "no-reply", lines: [], leftForYou: null, reason: "They only said thanks." };
   const signals = () => fake.harness.inspection.realtimeSignals.filter((s) => s.channel === "lessons-changed").length;
+  /**
+   * Waits until no page signal has come for 500 ms. macOS can report the test's own file writes made just
+   * before the plugin began watching, and the watcher's signal then lands 300 ms later.
+   */
+  const settled = async () => {
+    let count = signals();
+    let since = Date.now();
+    while (Date.now() - since < 500) {
+      await sleep(20);
+      if (signals() !== count) [count, since] = [signals(), Date.now()];
+    }
+  };
 
   test("no reply needed is hidden while auto drafts are off: nothing would notice a newer message", async () => {
     await start({ on: true, claude: thanks() });
@@ -1131,12 +1143,13 @@ describe("what the page is told", () => {
     await start({ on: true, claude: thanks() });
     macs[AIR] = { chats: { [CARA]: { at: ago(3), fromMe: false } } };
     await cli("auto", "run", "cara-2026-12");
+    await settled();
     const before = signals();
     await cli("auto", "due");
     expect(signals()).toBe(before);
     macs[AIR] = { chats: { [CARA]: { at: new Date(Date.now() + 200).toISOString(), fromMe: true } } };
     await cli("auto", "due");
-    expect(signals()).toBe(before + 1);
+    await until(() => signals() === before + 1);
     await cli("auto", "due");
     expect(signals()).toBe(before + 1);
     expect(await autoOf()).toBeNull();

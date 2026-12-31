@@ -41,7 +41,12 @@ LABEL_COLUMNS = ("digits", "whole_time", "lines", "fields")  # fields: [field, l
 HOLDER_COLUMNS = ("el", "field", "start", "len", "field_len", "before_len", "before_sep",
                   "before_times", "time", "between_len", "between_sep", "minute_eq",
                   "after_len", "words", "ticks", "other_words",
+                  "before_commas",  # [how many comma spaces before the text, the first offsets]
                   "in_column")  # words: counts in WORDS order
+COMMAS_MAX = 8  # offsets listed per holder (the count is always whole)
+# A holder of a message with a link preview (_preview_holder): parts [name, offset, length] and
+# gaps [length, separator that starts it], both in label order
+PREVIEW_COLUMNS = ("el", "parts", "gaps", "left")
 
 # A time-shaped token anywhere in a label: the reader's own (contents.TIME_TOKEN). Counted
 # only; its minute is read by contents.minute_of.
@@ -201,7 +206,7 @@ def _read_row(row):
     """(from_me, kind, text, local minute or None) of one status.recent_tail row, else
     TailUnreadable."""
     try:
-        from_me, ts, kind, text = row
+        from_me, ts, kind, text, *_ = row  # a fifth field: its link preview (grammar)
         minute = None
         if isinstance(ts, (int, float)) and not isinstance(ts, bool):
             d = datetime.fromtimestamp(ts)
@@ -216,19 +221,22 @@ def _holder(e_index, field, raw, want, minute):
     (HOLDER_COLUMNS), or None when the field does not hold it. Offsets and lengths are counted
     in the field normalised the same way but keeping its line breaks (_lines), case-folded:
     `before_*` is what precedes the text (its length, the separator that ends it, its time
-    tokens); then the first time-shaped token after the text: the characters between (length,
-    the separator that starts them), whether its minute (contents.minute_of) equals the DB
-    row's local minute, the length of what follows it to the end of the field, and that rest
-    as counts of each WORDS word, of tick characters and of any other word."""
+    tokens, and how many comma spaces it holds and where, which shows the prefix's parts); then
+    the first time-shaped token after the text: the characters between (length, the separator that
+    starts them), whether its minute (contents.minute_of) equals the DB row's local minute, the
+    length of what follows it to the end of the field, and that rest as counts of each WORDS word,
+    of tick characters and of any other word."""
     f = _lines(raw).casefold()
     start = f.replace("\n", " ").find(want)
     if start < 0:
         return None
     end = start + len(want)
     before, rest = f[:start], f[end:]
+    commas = [m.start() for m in re.finditer(re.escape(contents.SEP), before.replace("\n", " "))]
     row = [_clamp(e_index, INDEX_MAX), field, _clamp(start), _clamp(len(want)), _clamp(len(f)),
            _clamp(len(before)), _sep_end(before), _clamp(len(TIME_TOKEN.findall(before))),
-           False, None, None, None, None, [0] * len(WORDS), 0, 0, False]
+           False, None, None, None, None, [0] * len(WORDS), 0, 0,
+           [_clamp(len(commas)), [_clamp(c) for c in commas[:COMMAS_MAX]]], False]
     m = TIME_TOKEN.search(rest)
     if m is None:
         return row
@@ -243,6 +251,38 @@ def _holder(e_index, field, raw, want, minute):
     return row
 
 
+def _preview_holder(e_index, raw, want, preview):
+    """What stands between the text `want` and the time in the field `raw`, for a message with a
+    link preview (title, summary), as a row (PREVIEW_COLUMNS), 2026-12-30: which of the two are
+    found there whole (the summary looked for past the title first), each one's offset from the
+    text's end and its length; the gaps before, between and after them up to the first
+    time-shaped token past the last part (or the field's end); and `left`, how many characters
+    the parts do not explain. contents._preview_text's make-up, sent today, reads: title,
+    summary, three gaps of 2 comma_space, left 6."""
+    f = _lines(raw).casefold()
+    rest = f[f.replace("\n", " ").find(want) + len(want):]
+    flat = rest.replace("\n", " ")
+    title, summary = (ax._norm(p).casefold() if isinstance(p, str) else "" for p in preview)
+    parts, at = [], flat.find(title) if title else -1
+    if at >= 0:
+        parts.append(["title", at, len(title)])
+    past = at + len(title) if at >= 0 else 0
+    s = flat.find(summary, past) if summary else -1
+    if s < 0 and summary and at >= 0:
+        s = flat.find(summary, 0, at)
+    if s >= 0:
+        parts.append(["summary", s, len(summary)])
+    parts.sort(key=lambda p: p[1])
+    last = parts[-1][1] + parts[-1][2] if parts else 0
+    m = TIME_TOKEN.search(rest, last)
+    gaps, here = [], 0
+    for start, end in [(p[1], p[1] + p[2]) for p in parts] + [(m.start() if m else len(rest),) * 2]:
+        gaps.append([_clamp(start - here), _sep_start(rest[here:start])])
+        here = end
+    return [_clamp(e_index, INDEX_MAX), [[n, _clamp(a), _clamp(k)] for n, a, k in parts], gaps,
+            _clamp(sum(g[0] for g in gaps))]
+
+
 def grammar(els, box, rows):
     """The grammar block: for each of the last TAIL_N rows of status.recent_tail (newest
     first), its position, from_me, whether it is a text row, and the outline elements whose
@@ -251,7 +291,9 @@ def grammar(els, box, rows):
     compose box's column: whether every such holder element's help string is identical and
     its length, and per side of the pane how many holders had characters before their text.
     `outside_column` counts the holders outside it (a chat-list preview, say), so every holder
-    found is in a side or there. A row it cannot read raises TailUnreadable."""
+    found is in a side or there. A message with a link preview also has `preview`: its title's
+    and summary's lengths and what its recorded holders show after the text (_preview_holder).
+    A row it cannot read raises TailUnreadable."""
     msgs, holder_els, col_els, outside = [], {}, {}, 0
     sides = {s: {"holders": 0, "prefixed": 0} for s in ("in", "out", "unknown")}
     pane = contents._pane(els, box)
@@ -286,6 +328,13 @@ def grammar(els, box, rows):
                    # in-column holders first, inside the cap, so the newest bubbles' shape
                    # shows even when chat-list previews precede them in the tree (v1-today)
                    holders=sorted(holders, key=lambda h: not h[-1])[:HOLDERS_MAX])
+        if len(row) > 4 and row[4]:
+            rec["preview"] = {
+                "columns": list(PREVIEW_COLUMNS),
+                **{k + "_len": _clamp(len(ax._norm(p))) if isinstance(p, str) else None
+                   for k, p in zip(("title", "summary"), row[4])},
+                "holders": [_preview_holder(h[0], els[h[0]][h[1]], want, row[4])
+                            for h in rec["holders"]]}
         msgs.append(rec)
     helps = [ax._norm(e["help"]) for e in col_els.values()
              if isinstance(e.get("help"), str) and ax._visible(e["help"])]

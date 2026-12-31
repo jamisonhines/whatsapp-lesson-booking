@@ -1,5 +1,5 @@
 // The row of a booking's chats under the Money strip: groups, people, past
-// people (faded), then "+ Chat". The open tab is lime; other tabs show how many
+// people (faded), then "+ Chat". The open tab is green; other tabs show how many
 // messages came in after the instructor's last one there. The row scrolls sideways
 // inside itself. On an open group, "..." at the row's end offers Unlink,
 // confirmed here on the page.
@@ -72,7 +72,8 @@ export function ChatTabs({
   };
 
   return (
-    <div className="relative shrink-0 border-b border-border bg-card/60">
+    // navi: the strip folds away with the booking's header (ui/useHideNav); the Unlink question holds it shown.
+    <div className="ctabs navi relative shrink-0 border-b border-border bg-card/60" data-keepnav={confirm === null ? undefined : ""}>
       <div className="flex items-center">
         <div ref={row} className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto px-2.5 py-[5.5px] [scrollbar-width:none]">
           <div role="tablist" aria-label="Chats" className="flex shrink-0 items-center gap-1.5">

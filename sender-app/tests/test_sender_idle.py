@@ -8,7 +8,10 @@ CoreGraphics call is always a fake here: no test reads the real clock of the key
 
 Round 2b (PressCheckTest): right before the press, `before_press` reads the idle ages again and
 refuses `user_input_during_send` when a key or a left click is younger than the time since the
-wait passed (`key` and `click` only, never `any`)."""
+wait passed (`key` and `click` only, never `any`).
+
+The person came back (TouchedTest, CameBackTest): a dry run that failed before the fill, with any
+input a person makes (a trackpad gesture too) younger than the passed wait, is `user_active`."""
 from __future__ import annotations
 
 import ast
@@ -81,7 +84,49 @@ class ReaderTest(unittest.TestCase):
         self.assertEqual(idle.read(cg), {"any": 0.0, "key": 0.0, "click": 0.0})
 
 
+AGES = {10: 40.0, 1: 41.0, 3: 42.0, 5: 43.0, 6: 44.0, 22: 45.0, 29: 46.0}
+
+
+class TouchedTest(unittest.TestCase):
+    def age(self, **over):
+        values = {**AGES, **{int(k[1:]): v for k, v in over.items()}}
+        self.asked = []
+
+        def cg(state, evt):
+            self.asked.append((state, evt))
+            return values[evt]
+        return idle.touched(cg)
+
+    def test_the_youngest_of_every_kind_of_input_a_person_makes(self):
+        self.assertEqual(self.age(), 40.0)
+        self.assertEqual(sorted(self.asked), [(1, e) for e in sorted(AGES)])
+        for evt in AGES:  # each kind on its own; `any` (the sender's own keys reset it) is not asked
+            with self.subTest(evt=evt):
+                self.assertEqual(self.age(**{f"e{evt}": 0.5}), 0.5)
+
+    def test_one_that_cannot_be_read_is_none(self):
+        for bad in (math.nan, math.inf, -0.5, None, "soon"):
+            for evt in AGES:
+                with self.subTest(bad=bad, evt=evt):
+                    self.assertIsNone(self.age(**{f"e{evt}": bad}))
+
+        def boom(state, evt):
+            raise OSError("no CoreGraphics")
+        self.assertIsNone(idle.touched(boom))
+
+    def test_the_default_function_is_loaded_through_the_ctypes_seam(self):
+        with mock.patch.object(idle, "_cg_function", return_value=lambda s, e: AGES[e]):
+            self.assertEqual(idle.touched(), 40.0)
+        with mock.patch.object(idle, "_cg_function", side_effect=AttributeError("symbol")):
+            self.assertIsNone(idle.touched())
+
+
 class OpsSeamTest(unittest.TestCase):
+    def test_real_ops_touched_returns_what_idle_touched_returns(self):
+        with mock.patch.object(idle, "touched", return_value=4.5) as touched:
+            self.assertEqual(sender_mod.RealOps(Path("/nonexistent")).touched(), 4.5)
+        self.assertEqual(touched.call_count, 1)
+
     def test_real_ops_idle_returns_what_idle_read_returns(self):
         sentinel = {"any": 4.0, "key": 5.0, "click": 6.0}
         with mock.patch.object(idle, "read", return_value=sentinel) as read:
@@ -459,6 +504,112 @@ class PressCheckTest(PressCase):
     def test_the_press_reads_idle_once_more_after_the_wait(self):
         ops, res = self.at_press(press_at(key=555.0, click=666.0))
         self.assertEqual(ops.idle_reads, 2)
+
+
+class Blind(AgentOps):
+    """WhatsApp on a desktop not shown: the raise works, Accessibility lists no window."""
+
+    def ax_snapshot(self):
+        return blind_tree(super().ax_snapshot())
+
+
+class LateBlind(AgentOps):
+    """The window goes away once the text has been set."""
+    gone = False
+
+    def set_text(self, *a, **k):
+        rc = super().set_text(*a, **k)
+        self.gone = True
+        return rc
+
+    def ax_snapshot(self):
+        snap = super().ax_snapshot()
+        return blind_tree(snap) if self.gone else snap
+
+
+class CameBackTest(PressCase):
+    """The run of 2026-12-30 22:39: someone touched the trackpad 6 s into the dry run, WhatsApp's
+    window was then on a desktop not shown, and the run ended `ax_blind`, a failed check."""
+
+    DRY = dict(ph.job(), dry=True)
+
+    def blind(self, age, body=None, base=Blind, **kw):
+        ops = self.ops(readings=ALL, base=base, **kw)
+        ops.touched_age = age
+        return ops, self.run_job(ops, body or self.DRY)
+
+    def test_input_since_the_wait_makes_the_failed_dry_run_interrupted(self):
+        ops, res = self.blind(LAG - 0.001)
+        self.assertEqual((res["state"], res["code"], res["pressed"]), ("failed", "user_active", False))
+        self.assertEqual(self.result(), res)
+        self.assertNotIn("fill", steps(res))
+        # the code it had is kept, after the run's own steps
+        self.assertEqual(res["steps"][-2:], [
+            {"step": "person_back", "ok": False, "code": "ax_blind"},
+            {"step": "restore_front", "ok": True, "code": "not_needed"}])
+        self.assertEqual(ops.touched_reads, 1)
+
+    def test_a_trial_too(self):
+        _, res = self.blind(1.0, dict(self.DRY, trial=True))
+        self.assertEqual((res["state"], res["code"]), ("failed", "user_active"))
+
+    def test_nobody_there_or_only_before_the_wait_passed_stays_failed(self):
+        # since is exactly LAG: an input as old as that, or older, came before the run
+        for age in (LAG, LAG + 3, 999.0):
+            with self.subTest(age=age):
+                self.tearDown(); self.setUp(); self.events = []
+                _, res = self.blind(age)
+                self.assertEqual((res["state"], res["code"]), ("failed", "ax_blind"))
+                self.assertNotIn("person_back", steps(res))
+
+    def test_unreadable_stays_failed(self):
+        for age in (None, math.nan, -1.0, "soon", RuntimeError("no reading")):
+            with self.subTest(age=age):
+                self.tearDown(); self.setUp(); self.events = []
+                _, res = self.blind(age)
+                self.assertEqual((res["state"], res["code"]), ("failed", "ax_blind"))
+
+    def test_a_real_send_is_never_changed_and_never_asked(self):
+        ops, res = self.blind(0.1, ph.job())
+        self.assertEqual((res["state"], res["code"]), ("failed", "ax_blind"))
+        self.assertEqual((ops.touched_reads, "person_back" in steps(res)), (0, False))
+
+    def test_a_touch_while_the_text_is_typed_is_interrupted_too(self):
+        # before_press is never reached when the window goes away at the fill
+        for age, code in ((0.5, "user_active"), (999.0, "ax_blind")):
+            with self.subTest(age=age):
+                self.tearDown(); self.setUp(); self.events = []
+                _, res = self.blind(age, base=LateBlind)
+                self.assertIn("fill", steps(res))
+                self.assertEqual((res["state"], res["code"], res["pressed"]), ("failed", code, False))
+
+    def test_a_real_send_that_fails_at_the_fill_keeps_its_code(self):
+        ops, res = self.blind(0.5, ph.job(), base=LateBlind)
+        self.assertEqual((res["state"], res["code"]), ("failed", "ax_blind"))
+        self.assertEqual(ops.touched_reads, 0)
+
+    def test_a_key_seen_at_the_press_is_interrupted_with_its_code_kept(self):
+        ops = self.ops(readings=[ALL, press_at(key=1.0)])
+        ops.touched_age = 1.0
+        res = self.run_job(ops, self.DRY)
+        self.assertEqual((res["state"], res["code"]), ("failed", "user_active"))
+        self.assertIn({"step": "person_back", "ok": False, "code": "user_input_during_send"}, res["steps"])
+
+    def test_a_dry_run_that_got_to_its_stop_passes_whoever_is_there(self):
+        ops = self.ops(readings=ALL)
+        ops.touched_age = 0.1
+        res = self.run_job(ops, self.DRY)
+        self.assertEqual((res["state"], res["code"]), ("dry", "dry_stop"))
+        self.assertEqual(ops.touched_reads, 0)
+
+    def test_a_run_the_dry_fence_refused_stays_refused(self):
+        def run_send(j, rcpt, ops, **kw):
+            ops.press_button([0, 1, 6], "Send")
+            return sender_mod.Run(j["send_id"]).done("failed", "ax_blind")
+        with mock.patch.object(agent.sender, "run_send", run_send):
+            ops, res = self.blind(0.1)
+        self.assertEqual((res["state"], res["code"]), ("failed", "press_refused"))
+        self.assertEqual(ops.touched_reads, 0)
 
 
 class PressUnreadableTest(PressCase):

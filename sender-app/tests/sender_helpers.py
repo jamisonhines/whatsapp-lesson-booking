@@ -230,6 +230,10 @@ class FakeOps:
         # test the wait is unchanged. A list is consumed one reading per call (the last repeats).
         self.idle_readings = {"any": 999.0, "key": 999.0, "click": 999.0}
         self.idle_reads = 0
+        # sender.idle.touched's age, read once when a dry run failed: long ago by default. None is
+        # unreadable, an Exception is raised.
+        self.touched_age = 999.0
+        self.touched_reads = 0
         # the outgoing-row reads after a typed stop (RealOps.outbound_since): False, True, an
         # Exception to raise, a list consumed one per read (the last repeats), or a function of
         # (baseline, chat_pk) that decides from the baseline it is given
@@ -285,6 +289,15 @@ class FakeOps:
         if isinstance(r, list):
             r = r[min(self.idle_reads, len(r)) - 1]
         return r
+
+    def touched(self):
+        self.touched_reads += 1  # not in calls, as idle
+        if isinstance(self.touched_age, Exception):
+            raise self.touched_age
+        return self.touched_age
+
+    def menu_titles(self):
+        return None  # no menu open (the stray step's read, sender._stray); not a call either
 
     def wa_version(self):
         return self.version  # not a call: flows assert their exact calls

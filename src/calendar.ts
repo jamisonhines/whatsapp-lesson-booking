@@ -26,23 +26,21 @@ export function googleDayUrl(date: string): string {
  * with a real lesson that is not cancelled, but never past a year either way:
  * a mistyped year (2072 for 2027) must not draw hundreds of months. Lessons
  * after the last day show in the strip (farLessons); older ones are history.
+ * `more`: other days that need a month, such as a lesson he is asked about.
  */
-export function calendarRange(today: string, bookings: Booking[]): { from: string; to: string } {
+export function calendarRange(today: string, bookings: Booking[], more: string[] = []): { from: string; to: string } {
   const t = at(today);
   let from = monthStart(t.getUTCFullYear(), t.getUTCMonth() - 1);
   let to = monthEnd(t.getUTCFullYear(), t.getUTCMonth() + 3);
   const earliest = monthStart(t.getUTCFullYear(), t.getUTCMonth() - 12);
   const latest = monthEnd(t.getUTCFullYear(), t.getUTCMonth() + 12);
-  for (const b of bookings) {
-    if (b.sample) continue;
-    for (const s of b.slots) {
-      if (s.status === "cancelled" || s.date === null) continue;
-      const d = at(s.date);
-      const first = monthStart(d.getUTCFullYear(), d.getUTCMonth());
-      const last = monthEnd(d.getUTCFullYear(), d.getUTCMonth());
-      if (first < from) from = first < earliest ? earliest : first;
-      if (last > to) to = last > latest ? latest : last;
-    }
+  const dates = bookings.flatMap((b) => (b.sample ? [] : b.slots.flatMap((s) => (s.status === "cancelled" || s.date === null ? [] : [s.date]))));
+  for (const date of [...dates, ...more]) {
+    const d = at(date);
+    const first = monthStart(d.getUTCFullYear(), d.getUTCMonth());
+    const last = monthEnd(d.getUTCFullYear(), d.getUTCMonth());
+    if (first < from) from = first < earliest ? earliest : first;
+    if (last > to) to = last > latest ? latest : last;
   }
   return { from, to };
 }
@@ -79,8 +77,8 @@ function runLabel(from: string, to: string): string {
   return `${start} to ${dayText(to)}: all free`;
 }
 
-/** Day cards in order; a run of days with nothing in them folds into one line. Today, and the day opened from the Calendar, always get a card. */
-export function timelineItems(days: CalDay[], today: string, focus: string | null = null): TimelineItem[] {
+/** Day cards in order; a run of days with nothing in them folds into one line. Today, the day opened from the Calendar, and the days in `asked` always get a card. */
+export function timelineItems(days: CalDay[], today: string, focus: string | null = null, asked: ReadonlySet<string> = new Set()): TimelineItem[] {
   const out: TimelineItem[] = [];
   let run: string[] = [];
   const flush = () => {
@@ -91,7 +89,7 @@ export function timelineItems(days: CalDay[], today: string, focus: string | nul
     run = [];
   };
   for (const day of days) {
-    if (empty(day) && day.date !== today && day.date !== focus) {
+    if (empty(day) && day.date !== today && day.date !== focus && !asked.has(day.date)) {
       run.push(day.date);
       continue;
     }
@@ -104,8 +102,12 @@ export function timelineItems(days: CalDay[], today: string, focus: string | nul
 
 const n = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** A day card's header: "2 lessons, 1 free", "1 offered, 2 free", "day off". */
-export function slotCounts(day: CalDay): string {
+/** A day card's header: "2 lessons, 1 free", "1 offered, 2 free", "day off", and ", 1 to answer" when he is asked about that day. */
+export function slotCounts(day: CalDay, asked = 0): string {
+  const own = ownCounts(day);
+  return asked === 0 ? own : `${own}, ${asked} to answer`;
+}
+function ownCounts(day: CalDay): string {
   const colors = day.slots.map((s) => s.color);
   const count = (...c: string[]) => colors.filter((x) => c.includes(x)).length;
   const lessons = count("booked", "done", "paid");

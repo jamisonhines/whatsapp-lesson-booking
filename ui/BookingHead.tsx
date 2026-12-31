@@ -20,7 +20,7 @@ export function BookingHead({ row, currency, book, photo, onBack, onAgent }: { r
   const about = [row.people > 0 ? peopleText(row.people) : "", row.sports.map((s) => SPORT[s]).join(" + ")].filter((t) => t !== "").join(" · ");
   return (
     <>
-      <div className="bline">
+      <div className="bline navi">
         {onBack === undefined ? null : <BackArrow onClick={onBack} />}
         <span className="av" aria-hidden>
           {photo === null ? initials(row.client) : <img src={photo} alt="" style={{ width: "100%", height: "100%", borderRadius: "50%", objectFit: "cover" }} />}

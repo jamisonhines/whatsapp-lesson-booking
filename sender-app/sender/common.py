@@ -100,14 +100,21 @@ def validate_config(raw) -> dict:
     own_jid (optional, null or a phone JID): the WhatsApp account's own number. Its chat is
     never opened by the chat URL, which opens Settings for it (status.recipient_header).
     create (optional, a strict boolean, absent is off): create jobs (making a WhatsApp group) are
-    taken only while it is true (install.py allow-create)."""
+    taken only while it is true (install.py allow-create).
+    spare (optional, a strict boolean, absent is off): this Mac is a spare one, used only for
+    remote tasks (the Air), so a send's open step may quit and reopen WhatsApp there
+    (sender._relaunch); set only by install.py --spare. Never on a Mac someone works on."""
     if not isinstance(raw, dict):
         raise ConfigError("config is not an object")
     if "allow_jids" not in raw or set(raw) - {"allow_jids", "groups", "own_jid", "allow_groups",
-                                              "create"}:
+                                              "create", "spare"}:
         raise ConfigError("config keys must be allow_jids and, optionally, groups, own_jid,"
-                          " allow_groups and create")
+                          " allow_groups, create and spare")
     out = {}
+    if "spare" in raw:
+        if not isinstance(raw["spare"], bool):
+            raise ConfigError("spare must be true or false")
+        out["spare"] = raw["spare"]
     if "create" in raw:
         if not isinstance(raw["create"], bool):
             raise ConfigError("create must be true or false")

@@ -24,8 +24,8 @@ from test_sender_reply_probe import ProbeWa, acted, tag
 QUOTE_PATH = [0, 1, 10]
 QCLOSE_PATH = [0, 1, 11]
 REMOVE = "Remove quoted message"
-REPLY_FLOW = ["app_running", "db_baseline", "open_chat", "contents", "reply", "fill", "wake",
-              "header_check", "contents_filled", "quote_filled", "contents_press", "quote_press",
+REPLY_FLOW = ["app_running", "db_baseline", "stray", "open_chat", "contents", "reply", "fill",
+              "wake", "header_check", "contents_filled", "quote_filled", "contents_press", "quote_press",
               "pre_press", "send", "db_confirm"]
 
 
@@ -334,7 +334,8 @@ class ReplySendTest(unittest.TestCase):
         ops = ReplyWa(menu_delay=2)
         res = go(ops, M[2])
         self.assertEqual(res["code"], "ok", res)
-        self.assertEqual(len([c for c in ops.calls if c == ("menu_titles",)]), 3)
+        # the first read is the stray step's, before the ladder (sender._stray)
+        self.assertEqual(len([c for c in ops.calls if c == ("menu_titles",)]), 1 + 3)
 
     def test_a_group_reply_presses_reply_never_reply_privately(self):
         ops = ReplyWa(menu=("Reply privately", LRM + "Reply privately", "Forward",
@@ -425,7 +426,8 @@ class ReplyStopTest(unittest.TestCase):
         ops = ReplyWa(menu=None)
         before = ops.t
         go(ops, M[2])
-        reads = [c for c in ops.calls if c == ("menu_titles",)]
+        # the first read is the stray step's, before the ladder (sender._stray)
+        reads = [c for c in ops.calls if c == ("menu_titles",)][1:]
         self.assertEqual(len(reads), 3)
         self.assertLessEqual(reply.MENU_WAIT * len(reads), 1.5)
         self.assertGreater(ops.t, before)
@@ -743,6 +745,8 @@ class ReplyMinorTest(unittest.TestCase):
     def test_an_exception_reading_the_menu_cancels_it_and_is_raised(self):
         class Boom(ReplyWa):
             def menu_titles(self):
+                if not self.menu_open:  # the stray step's read, before the ladder
+                    return super().menu_titles()
                 raise RuntimeError("the AX read failed")
         ops = Boom()
         with self.assertRaises(RuntimeError):
@@ -846,7 +850,10 @@ class OldJobTest(unittest.TestCase):
         self.assertEqual(steps(res_today), FLOW)
         self.assertEqual(steps(res), FLOW)
         self.assertEqual(res["steps"], res_today["steps"])
-        self.assertEqual(ops.calls, today.calls)
+        # the one extra call is the stray step's menu read (sender._stray; BubbleWa does not
+        # record it)
+        self.assertEqual(ops.calls[2], ("menu_titles",))
+        self.assertEqual(ops.calls[:2] + ops.calls[3:], today.calls)
         self.assertNotIn("reply", res)
         for key in ("state", "code", "pressed", "wa_pk"):
             self.assertEqual(res[key], res_today[key])
@@ -857,7 +864,8 @@ class OldJobTest(unittest.TestCase):
         ops = ReplyWa()
         res = sender.run_send(dict(ph.job(), dry=True), ph.rcpt(), ops)
         self.assertEqual(res["steps"], res_today["steps"])
-        self.assertEqual(ops.calls, today.calls)
+        self.assertEqual(ops.calls[2], ("menu_titles",))  # the stray step's read
+        self.assertEqual(ops.calls[:2] + ops.calls[3:], today.calls)
         self.assertEqual(steps(res)[-2:], ["clear", "dry_stop"])
 
 

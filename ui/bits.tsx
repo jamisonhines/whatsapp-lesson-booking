@@ -5,14 +5,7 @@ import { cn } from "@/lib/utils";
 
 export function SportTag({ sport }: { sport: Sport }) {
   return (
-    <span
-      className={cn(
-        "inline-block shrink-0 rounded-full px-1.5 py-px text-[11px] font-bold tracking-wide",
-        sport === "ski" ? "bg-sky-500/15 text-sky-700 dark:text-sky-300" : "bg-violet-500/15 text-violet-700 dark:text-violet-300",
-      )}
-    >
-      {sport === "ski" ? "SKI" : "SNB"}
-    </span>
+    <span className="inline-block shrink-0 rounded-full bg-secondary px-1.5 py-px text-[11px] font-bold tracking-wide">{sport === "ski" ? "SKI" : "SNB"}</span>
   );
 }
 
@@ -42,7 +35,7 @@ export function Avatar({ name, size = "md", src }: { name: string; size?: "sm" |
 }
 
 export function ProblemDot() {
-  return <span role="img" aria-label="Needs a look" title="Needs a look" className="size-2.5 shrink-0 rounded-full bg-amber-500" />;
+  return <span role="img" aria-label="Needs a look" title="Needs a look" className="size-2.5 shrink-0 rounded-full bg-[var(--org)]" />;
 }
 
 /** The Agent's robot: a head with an antenna, two eyes and a mouth. */

@@ -134,6 +134,99 @@ class Install(unittest.TestCase):
         install.set_allow(self.home, None, uid=ME, launchctl=FakeLaunchctl(loaded=True))
         self.assertEqual(self.cfg(), {"allow_jids": None, "create": True})
 
+    def run_spare(self, spare, loaded=True):
+        lc = FakeLaunchctl(loaded=loaded)
+        rep = install.install(SRC, self.home, allow_jids=[SNOWBOX], uid=ME, launchctl=lc,
+                              spare=spare)
+        return rep, lc
+
+    def test_spare_on_a_first_install_writes_the_key(self):
+        rep, _ = self.run_spare(True, loaded=False)
+        self.assertEqual(rep["config"], "written")
+        self.assertEqual(self.cfg(), {"allow_jids": [SNOWBOX], "spare": True})
+
+    def test_spare_on_a_reinstall_adds_the_key_keeps_the_rest_and_restarts(self):
+        self.run_install()
+        install.set_create(self.home, True, uid=ME, launchctl=FakeLaunchctl(loaded=True))
+        rep, lc = self.run_spare(True)
+        self.assertEqual(rep["config"], "changed")
+        self.assertEqual(self.cfg(), {"allow_jids": [SNOWBOX], "create": True, "spare": True})
+        self.assertIn(["kickstart", "-k", f"gui/{ME}/ge.jamisonhines.lessons-sender"], lc.calls)
+        rep, lc = self.run_spare(True)  # already spare: nothing to change, no restart
+        self.assertEqual(rep["config"], "kept")
+        self.assertFalse([c for c in lc.calls if c[0] != "print"])
+
+    def test_a_plain_reinstall_keeps_spare(self):
+        self.run_spare(True, loaded=False)
+        rep, lc = self.run_install(launchctl=FakeLaunchctl(loaded=True))
+        self.assertEqual(rep["config"], "kept")
+        self.assertEqual(self.cfg(), {"allow_jids": [SNOWBOX], "spare": True})
+        install.set_allow(self.home, None, uid=ME, launchctl=FakeLaunchctl(loaded=True))
+        self.assertEqual(self.cfg(), {"allow_jids": None, "spare": True})
+
+    def test_no_spare_removes_the_key_and_restarts(self):
+        self.run_spare(True, loaded=False)
+        rep, lc = self.run_spare(False)
+        self.assertEqual(rep["config"], "changed")
+        self.assertEqual(self.cfg(), {"allow_jids": [SNOWBOX]})
+        self.assertIn(["kickstart", "-k", f"gui/{ME}/ge.jamisonhines.lessons-sender"], lc.calls)
+        rep, _ = self.run_spare(False)
+        self.assertEqual(rep["config"], "kept")
+        rep, _ = self.run_spare(False, loaded=False)  # on a first install: no key either
+        self.assertEqual(self.cfg(), {"allow_jids": [SNOWBOX]})
+
+    def test_a_bad_existing_config_refuses_before_anything_is_installed(self):
+        sup = self.home / "Library/Application Support/lessons-sender"
+        sup.mkdir(parents=True, mode=0o700)
+        for body, spare in (('{"allow_jids": "everyone"}', True),
+                            ('{"allow_jids": "everyone"}', None),
+                            ('{"allow_jids": null, "spare": "yes"}', None),
+                            ("not json", True), ("[]", None)):
+            with self.subTest(body=body, spare=spare):
+                (sup / "config.json").write_text(body)
+                with self.assertRaises(install.InstallError):
+                    self.run_spare(spare, loaded=False)
+                self.assertFalse((self.home / "Applications").exists())
+                self.assertFalse((sup / "code").exists())
+                self.assertEqual((sup / "config.json").read_text(), body)
+        # --no-spare takes a bad spare value out, so that config installs, and so does --spare
+        (sup / "config.json").write_text('{"allow_jids": null, "spare": "yes"}')
+        rep, _ = self.run_spare(False, loaded=False)
+        self.assertEqual((rep["config"], self.cfg()), ("changed", {"allow_jids": None}))
+        (sup / "config.json").write_text('{"allow_jids": null, "spare": "yes"}')
+        rep, _ = self.run_spare(True)
+        self.assertEqual((rep["config"], self.cfg()), ("changed", {"allow_jids": None,
+                                                                   "spare": True}))
+
+    def test_validate_config_takes_only_a_strict_boolean_spare(self):
+        from sender.common import ConfigError, validate_config
+        self.assertEqual(validate_config({"allow_jids": None, "spare": True}),
+                         {"allow_jids": None, "spare": True})
+        self.assertEqual(validate_config({"allow_jids": None, "spare": False}),
+                         {"allow_jids": None, "spare": False})
+        self.assertEqual(validate_config({"allow_jids": None}), {"allow_jids": None})
+        for bad in ("yes", "true", 1, 0, None, [True]):
+            with self.subTest(bad=bad), self.assertRaises(ConfigError):
+                validate_config({"allow_jids": None, "spare": bad})
+
+    def test_main_wires_spare_and_no_spare_to_the_install_only(self):
+        from unittest import mock
+        rep = {"app": "kept", "code": "unchanged", "config": "kept", "plist": "unchanged",
+               "launchctl": [], "failed": []}
+        for argv, want in ((["--allow", SNOWBOX, "--spare"], True),
+                           (["--allow", SNOWBOX, "--no-spare"], False),
+                           (["--allow", SNOWBOX], None)):
+            with self.subTest(argv=argv), \
+                    mock.patch.object(install, "install", return_value=rep) as inst, \
+                    mock.patch("builtins.print"):
+                self.assertEqual(install.main(argv), 0)
+                self.assertIs(inst.call_args.kwargs["spare"], want)
+        with mock.patch("sys.stderr"), self.assertRaises(SystemExit):
+            install.main(["--allow", SNOWBOX, "--spare", "--no-spare"])
+        with mock.patch.object(install, "set_allow") as sa, mock.patch("builtins.print"):
+            self.assertEqual(install.main(["allow-all", "--spare"]), 2)
+        sa.assert_not_called()
+
     def test_a_bad_jid_is_refused_before_anything_is_written(self):
         with self.assertRaises(install.InstallError):
             self.run_install(allow=("not a jid",))

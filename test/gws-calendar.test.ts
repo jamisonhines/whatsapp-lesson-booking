@@ -14,9 +14,32 @@ const fs = require("node:fs");
 const path = require("node:path");
 fs.appendFileSync(path.join(__dirname, "calls.ndjson"), JSON.stringify({ argv: process.argv.slice(2), env: process.env.GOOGLE_WORKSPACE_CLI_CONFIG_DIR }) + "\\n");
 const file = path.join(__dirname, "answers.json");
-const answers = JSON.parse(fs.readFileSync(file, "utf8"));
-const a = answers.shift();
-fs.writeFileSync(file, JSON.stringify(answers));
+// Runs side by side take the answers in turn: one reading while another rewrites the file would read half of it.
+const lock = path.join(__dirname, "answers.lock");
+const pause = new Int32Array(new SharedArrayBuffer(4));
+// A lock left behind (a run killed while holding it) must not hang the test: give up after 10 s.
+const deadline = Date.now() + 10000;
+for (;;) {
+  try {
+    fs.mkdirSync(lock);
+    break;
+  } catch (e) {
+    if (e.code !== "EEXIST") throw e;
+    if (Date.now() > deadline) {
+      process.stderr.write("fake gws: answers.lock still held after 10 s (a run left it behind?)");
+      process.exit(3);
+    }
+    Atomics.wait(pause, 0, 0, 2);
+  }
+}
+let a;
+try {
+  const answers = JSON.parse(fs.readFileSync(file, "utf8"));
+  a = answers.shift();
+  fs.writeFileSync(file, JSON.stringify(answers));
+} finally {
+  fs.rmdirSync(lock);
+}
 if (a === undefined) { process.stderr.write("no canned answer left"); process.exit(2); }
 if (a && typeof a.fail === "string") {
   if (a.out !== undefined) process.stdout.write(JSON.stringify(a.out));
@@ -314,6 +337,24 @@ describe("how it fails", () => {
     await expect(gws.list("a", "b")).rejects.toThrow(/^Google Calendar \(gws\) failed\.$/);
   });
 
+  test("no network (ENOTFOUND) never reads as an event gone or a calendar not found", async () => {
+    const offline = { fail: "error: getaddrinfo ENOTFOUND www.googleapis.com" };
+    const failed = /^Google Calendar \(gws\) failed/;
+    answer(offline, offline, offline, event(), offline, event(), offline, offline);
+    await expect(gws.get("ev1")).rejects.toThrow(failed);
+    await expect(gws.remove("ev1", false)).rejects.toThrow(failed);
+    await expect(gws.update("ev1", lesson, false)).rejects.toThrow(failed);
+    await expect(gws.remove("ev1", false)).rejects.toThrow(failed);
+    await expect(gws.update("ev1", lesson, false)).rejects.toThrow(failed);
+    await expect(gws.list("a", "b")).rejects.toThrow(failed);
+  });
+
+  test("Google's notFound still reads as gone, inside a longer word too", async () => {
+    answer({ fail: "x", out: { error: { reason: "notFound" } } }, { fail: "eventNotFound" });
+    expect(await gws.get("ev1")).toBe("gone");
+    expect(await gws.get("ev1")).toBe("gone");
+  });
+
   test("an answer that can't be read says so", async () => {
     answer({ raw: "<html>" });
     await expect(gws.get("ev1")).rejects.toThrow("can't be read");
@@ -343,7 +384,7 @@ describe("calendars by name", () => {
     answer(list([off], "p2"), list([lessons]), { id: "new" });
     await named().create(lesson);
     expect(calls().map(verb)).toEqual(["calendar calendarList list", "calendar calendarList list", "calendar events insert"]);
-    expect(params(calls()[0]!)).toEqual({ maxResults: 250, fields: "kind,nextPageToken,items(id,summary)" });
+    expect(params(calls()[0]!)).toEqual({ maxResults: 250, showHidden: true, fields: "kind,nextPageToken,items(id,summary,summaryOverride,accessRole,primary)" });
     expect(params(calls()[1]!).pageToken).toBe("p2");
     expect(calls()[0]!.env).toBe(dir);
     expect(params(calls()[2]!).calendarId).toBe("les@group");
@@ -397,6 +438,40 @@ describe("calendars by name", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  test("calendars() gives id, name and access, over two pages, and which one is primary", async () => {
+    answer(
+      list([{ id: "me@x", summary: "Me", accessRole: "owner", primary: true }, { id: "w@group", summary: "Shared", summaryOverride: "My words", accessRole: "writer" }], "p2"),
+      list([{ id: "r@group", summary: "School", accessRole: "reader" }, { id: "f@group", accessRole: "freeBusyReader" }, { summary: "no id", accessRole: "owner" }]),
+    );
+    expect(await named().calendars()).toEqual([
+      { id: "me@x", name: "Me", canWrite: true, primary: true },
+      { id: "w@group", name: "Shared", canWrite: true },
+      { id: "r@group", name: "School", canWrite: false },
+      { id: "f@group", name: "", canWrite: false },
+    ]);
+    expect(calls().map(verb)).toEqual(["calendar calendarList list", "calendar calendarList list"]);
+    expect(params(calls()[1]!).pageToken).toBe("p2");
+  });
+
+  test("calendars() reads afresh, and names are looked up in what it read", async () => {
+    answer(list([off]), page([]), list([off, lessons]), { id: "new" });
+    const c = named();
+    await c.events(["No lessons"], "a", "b");
+    expect(await c.calendars()).toHaveLength(2);
+    await c.create(lesson);
+    expect(calls().map((x) => x.argv[1])).toEqual(["calendarList", "events", "calendarList", "events"]);
+    expect(params(calls()[3]!).calendarId).toBe("les@group");
+  });
+
+  test("calendars() that fails says why and leaves the kept list in use", async () => {
+    answer(list([lessons]), page([]), { fail: "error[api]: 503" }, page([]));
+    const c = named();
+    await c.list("a", "b");
+    await expect(c.calendars()).rejects.toThrow("Google answered 503");
+    await c.list("a", "b");
+    expect(calls().map((x) => x.argv[1])).toEqual(["calendarList", "events", "calendarList", "events"]);
   });
 
   test("a failed list is not kept, and a 404 from it never reads as a gone event", async () => {

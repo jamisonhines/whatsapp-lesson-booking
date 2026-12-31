@@ -12,7 +12,7 @@ const cls = (...names: string[]) => names.filter((n) => n !== "").join(" ");
 /** The wide line: a dot, the step's name and a small word under it. */
 export function Steps({ items }: { items: StepItem[] }) {
   return (
-    <div className="sline">
+    <div className="sline navi">
       <div className="steps">
         <ol aria-label="Steps">
           {items.map((s) => (

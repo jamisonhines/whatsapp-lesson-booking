@@ -46,8 +46,8 @@ describe("ledger", () => {
   const book: InstructorBook = {
     default_percent: 20,
     instructors: [
-      { id: "nika", name: "Nika", percent: null, sample: true },
-      { id: "giorgi", name: "Giorgi", percent: null, sample: false },
+      { id: "nika", name: "Nika", percent: null, sample: true, whatsapp: null, google: null, their_calendar: null },
+      { id: "giorgi", name: "Giorgi", percent: null, sample: false, whatsapp: null, google: null, their_calendar: null },
     ],
   };
   const tom = booking("tom", "Tom", [L({ base: 200, handoff: out() })]);
@@ -76,6 +76,6 @@ describe("ledger", () => {
   test("nobody's lessons still make a row; an id not in the list shows as itself", () => {
     expect(ledger([], book).map((r) => [r.instructor.id, r.balance, r.open])).toEqual([["giorgi", 0, false], ["nika", 0, false]]);
     const rows = ledger([tom], { default_percent: 20, instructors: [] });
-    expect(rows[0].instructor).toEqual({ id: "giorgi", name: "giorgi", percent: null, sample: false });
+    expect(rows[0].instructor).toEqual({ id: "giorgi", name: "giorgi", percent: null, sample: false, whatsapp: null, google: null, their_calendar: null });
   });
 });

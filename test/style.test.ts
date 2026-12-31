@@ -34,6 +34,17 @@ describe("the Lessons stylesheet", () => {
     const phone = CSS.slice(CSS.indexOf("@container lessons (max-width:759px){")).split("\n}")[0];
     expect(phone).toContain(".lessons .lc .pin input{font-size:16px}");
   });
+  test("on a phone the Overview's chip line fades at its right edge, with room after the last chip", () => {
+    const phone = CSS.slice(CSS.indexOf("@container lessons (max-width:759px){")).split("\n}")[0];
+    const rule = ".lessons .ohd .chips{order:0;flex-basis:0;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;padding-right:28px;-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent);mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent)}";
+    expect(phone).toContain(rule);
+    expect(phone).toContain("padding-right:28px");
+    expect(phone).toContain("mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent)");
+    expect(phone).toContain("-webkit-mask-image:linear-gradient(to right,#000 calc(100% - 28px),transparent)");
+  });
+  test("a button with no padding in Settings (Done) is still 44 px wide to tap", () => {
+    expect(CSS).toMatch(/\.lessons \.sett \.row>\.b\.ghost\{[^}]*min-width:44px/);
+  });
   test("the header name truncates but never vanishes; a narrow phone makes room in the pill, not the name (checked at 320 and 360 px)", () => {
     expect(CSS).toContain(".lessons .bline .nm{flex:0 1 auto;min-width:3.5em;overflow:hidden;text-overflow:ellipsis;");
     const block = (q: string) => CSS.slice(CSS.indexOf(`@container lessons (${q}){`)).split("\n}")[0];

@@ -12,3 +12,8 @@ Going forward again: disable, check out the newer version, copy the same files t
 The plugin copies the old folders only once, at its first start, so this step is by hand.
 
 Older versions ignore a lesson's `price:` override (they show the list price and drop the override on the next write of that lesson) and refuse prices over 2000, so before going back, list the lessons that have `price:` set (for example `grep -l "price:" bookings/*.md`) and note their prices.
+
+Versions without [sharing](../README.md#sharing-your-open-times-with-other-instructors) leave the `open or taken` calendar shared and stop updating it, so people would see times that are out of date. Before going back, turn every switch off and **Remove** everyone under **Also on your shared times**, or delete that calendar in Google Calendar.
+They also drop the `google:` and `their_calendar:` lines from `instructors.md` the next time they save it (any instructor change), so keep a copy of the file.
+
+Versions that know sharing but not `Open` blocks never update or remove those, so they would go on saying Open on times that are taken. Before going back to one, turn every switch off and delete the `open or taken` calendar in Google Calendar.

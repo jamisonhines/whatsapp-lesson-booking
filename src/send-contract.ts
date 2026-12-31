@@ -20,6 +20,8 @@ export const macState = z
     locked: z.boolean().nullable(),
     displayAsleep: z.boolean().nullable(),
     onPower: z.boolean().nullable(),
+    /** An app keeps the screen on, like a video or a call; which one is never said. Missing (a host entry from before this) = null. */
+    screenHeld: z.boolean().nullable().optional(),
     whatsappRunning: z.boolean(),
     whatsappVersion: z.string().max(40).nullable(),
     versionProven: z.boolean(),
@@ -45,6 +47,14 @@ export type MacState = z.infer<typeof macState>;
 export const replyIn = z.object({ from_me: z.boolean(), at: z.string().max(40), text: z.string().min(1).max(200).refine((t) => !t.includes("\0"), "No NUL") }).strict();
 export type JobReply = z.infer<typeof replyIn>;
 
+/**
+ * Test switches (bb lessons send-test): only a dry job carries them, and the sender honours
+ * them only on a dry job. The same keys as TEST_SWITCHES in sender-app/sender/job.py.
+ */
+const on = z.literal(true).optional();
+export const testSwitches = z.object({ no_search: on, no_scroll: on, close_window: on, hard_recovery: on }).strict();
+export type TestSwitches = z.infer<typeof testSwitches>;
+
 const jobShape = z
   .object({
     send_id: sendId,
@@ -53,13 +63,17 @@ const jobShape = z
     dry: z.boolean(),
     reply: replyIn.optional(),
     new_chat: z.literal(true).optional(),
-    probe: z.literal("reply").optional(),
+    probe: z.enum(["reply", "search"]).optional(),
+    test: testSwitches.optional(),
+    trial: z.literal(true).optional(),
   })
   .strict();
 /** The cross-field rules, shared by the job and the host's send input. */
 const jobRules = <S extends typeof jobShape>(schema: S) =>
   schema
     .refine((j) => j.probe === undefined || j.dry, { message: "A probe is a dry run", path: ["probe"] })
+    .refine((j) => j.test === undefined || j.dry, { message: "A test switch is for a dry run", path: ["test"] })
+    .refine((j) => j.trial === undefined || j.dry, { message: "A trial is a dry run", path: ["trial"] })
     .refine((j) => j.new_chat === undefined || j.chat_jid.endsWith("@s.whatsapp.net"), { message: "A new chat needs a phone jid", path: ["new_chat"] })
     .refine((j) => j.new_chat === undefined || j.reply === undefined, { message: "A new chat has no message to reply to", path: ["reply"] });
 
@@ -72,11 +86,34 @@ export const RESULT_STATES = ["pending", "sent", "failed", "unknown", "dry"] as 
 /**
  * `probe`: a reply probe's block (dry results only, bb lessons send-test --probe reply). The
  * sender writes only codes, counts, booleans and fixed words into it (sender/reply.py).
+ * `fail`: the first step that failed (never on a dry_stop), with its codes and counts; a
+ * refused Send press (the dry_fence step) comes before any other.
+ * `measure`: the run's measure block, only when the caller asks for it.
  */
 export const sendResult = z
-  .object({ state: z.enum(RESULT_STATES), code: z.string().max(80).nullable(), pressed: z.boolean().nullable(), probe: z.record(z.string(), z.unknown()).optional() })
+  .object({
+    state: z.enum(RESULT_STATES),
+    code: z.string().max(80).nullable(),
+    pressed: z.boolean().nullable(),
+    probe: z.record(z.string(), z.unknown()).optional(),
+    fail: z.object({ step: z.string().max(40), code: z.string().max(80), detail: z.string().max(300).nullable() }).strict().optional(),
+    measure: z.record(z.string(), z.unknown()).optional(),
+  })
   .strict();
 export type SendResult = z.infer<typeof sendResult>;
+
+/** The longest scrubbed log line a repair is given. */
+export const LOG_LINE_MAX = 500;
+/** What a repair may read from a Mac: results, the sender's scrubbed log tail, when status.json was last written. */
+export const repairLookIn = z.object({ send_ids: z.array(sendId).max(4), log_lines: z.number().int().min(1).max(200) }).strict();
+export const repairEvidence = z
+  .object({
+    results: z.array(z.object({ send_id: sendId, result: sendResult }).strict()).max(4),
+    log: z.array(z.string().max(LOG_LINE_MAX)).max(200),
+    status: z.object({ written: z.string().max(40).nullable() }).strict(),
+  })
+  .strict();
+export type RepairEvidence = z.infer<typeof repairEvidence>;
 
 // Making a WhatsApp group (make-groups). The same rules as sender-app/sender/create_job.py.
 

@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Booking, SendCheck, SendRow, SendStart } from "../server";
 import type { Rpc } from "../app";
+import type { ChatMessage } from "../src/chat";
 import { currentChat, draftChatGone, type ChatTab } from "../src/chats";
 import { noLinkBeside, notSentReason, timeIn } from "../src/send-words";
 import { waLink } from "../src/wa-link";
@@ -27,7 +28,9 @@ export function sendTarget(row: Booking, tab: ChatTab | null = currentChat(row))
   return { key, whatsapp: tab !== null && tab.kind !== "group" && tab.phone !== null ? `+${tab.phone}` : null };
 }
 
-export function useSend(row: Booking, rpc: Rpc, refetch: () => void, canAsk: boolean, tab?: ChatTab | null) {
+export function useSend(row: Booking, rpc: Rpc, refetch: () => void, canAsk: boolean, tab?: ChatTab | null, onSent?: () => void) {
+  const heardSent = useRef(onSent);
+  heardSent.current = onSent;
   const target = sendTarget(row, tab === undefined ? currentChat(row) : tab);
   const [check, setCheck] = useState<SendCheck | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -71,6 +74,7 @@ export function useSend(row: Booking, rpc: Rpc, refetch: () => void, canAsk: boo
         if (out(next.latest)) setCheck((c) => (c === null ? next : { ...c, latest: next.latest, locked: next.locked }));
         else {
           refetch();
+          if (next.latest?.state === "sent") heardSent.current?.();
           await load();
         }
       } catch {
@@ -170,17 +174,19 @@ function Bubble({ label, text, foot }: { label: string; text: string; foot: Reac
 const WA_LINK = "inline-flex min-h-9 items-center rounded-md px-2 text-xs font-semibold text-emerald-700 underline dark:text-emerald-300";
 
 /** Everything above the box about sending. */
-export function SendNotes({ s, row, timeZone, onChecked, onConfirm, onCopy }: { s: ReturnType<typeof useSend>; row: Booking; /** settings.md's time zone. */ timeZone: string; onChecked: (sendId: string) => void; onConfirm: (hostId: string) => void; onCopy?: () => void }) {
+export function SendNotes({ s, row, messages = [], timeZone, onChecked, onConfirm, onCopy }: { s: ReturnType<typeof useSend>; row: Booking; /** The open chat as last read. */ messages?: ChatMessage[]; /** settings.md's time zone. */ timeZone: string; onChecked: (sendId: string) => void; onConfirm: (hostId: string) => void; onCopy?: () => void }) {
   const latest = s.check?.latest ?? null;
   const locked = s.check?.locked ?? null;
   const now = Date.now();
   const recent = (r: SendRow, ms: number) => r.finishedAt !== null && now - Date.parse(r.finishedAt) < ms;
+  /** The chat above shows it already. */
+  const inChat = (r: SendRow) => messages.some((m) => m.fromMe && m.text?.trim() === r.text.trim() && Date.parse(m.at) >= Date.parse(r.createdAt) - 60_000);
   // A row with no chat is from before tabs: it went to the lead.
   const toThisChat = (r: SendRow) => (r.chat ?? row.guests[0]?.id) === s.target.key;
   return (
     <>
       {latest !== null && out(latest) ? <Bubble label="Send in progress" text={latest.text} foot={<>{CLOCK} Sending from the {latest.mac}</>} /> : null}
-      {latest !== null && latest.state === "sent" && recent(latest, SENT_SHOWN_MS) ? <Bubble label="Sent" text={latest.text} foot={<>{TICK} Sent from the {latest.mac}</>} /> : null}
+      {latest !== null && latest.state === "sent" && recent(latest, SENT_SHOWN_MS) && !inChat(latest) ? <Bubble label="Sent" text={latest.text} foot={<>{TICK} Sent from the {latest.mac}</>} /> : null}
       {latest !== null && latest.state === "failed" && recent(latest, FAILED_SHOWN_MS) && s.error === null ? (
         <p role="alert" className="mb-1.5 flex flex-wrap items-center gap-x-2 rounded-md bg-destructive/10 px-2.5 py-1 text-xs text-destructive">
           <span>Not sent: {notSentReason(latest.code, latest.mac)}</span>

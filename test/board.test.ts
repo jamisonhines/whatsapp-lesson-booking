@@ -251,7 +251,7 @@ describe("bookingSteps", () => {
 });
 
 describe("commission in the steps", () => {
-  const BOOK: InstructorBook = { default_percent: 20, instructors: [{ id: "giorgi", name: "Giorgi", percent: null, sample: false }] };
+  const BOOK: InstructorBook = { default_percent: 20, instructors: [{ id: "giorgi", name: "Giorgi", percent: null, sample: false, whatsapp: null, google: null, their_calendar: null }] };
   const handed = (id: string, date: string, way: "out" | "in", instructor: string, settled?: string, status: LessonStatus = "booked"): Lesson => ({
     ...lesson(id, date, status),
     guests: ["g1", "g2"],
@@ -313,7 +313,7 @@ describe("commission in the steps", () => {
 });
 
 describe("handChips", () => {
-  const BOOK: InstructorBook = { default_percent: 20, instructors: [{ id: "giorgi", name: "Giorgi", percent: null, sample: false }, { id: "nika", name: "Nika", percent: null, sample: false }] };
+  const BOOK: InstructorBook = { default_percent: 20, instructors: [{ id: "giorgi", name: "Giorgi", percent: null, sample: false, whatsapp: null, google: null, their_calendar: null }, { id: "nika", name: "Nika", percent: null, sample: false, whatsapp: null, google: null, their_calendar: null }] };
   const h = (way: "out" | "in", instructor: string) => ({ handoff: { way, instructor, percent: 20 } });
 
   test("lessons handed out count per instructor; a client sent to you names who sent it; cancelled ones never count", () => {

@@ -85,7 +85,7 @@ class RightChatTest(unittest.TestCase):
             s = step(res, name)
             self.assertEqual((s["ok"], s["code"], s["reason"], s["matched"], s["need"],
                               s["names_only"]), (True, "match", "ok", 4, 4, False), name)
-        self.assertEqual(steps(res)[3:5], ["contents", "fill"])
+        self.assertEqual(steps(res)[4:6], ["contents", "fill"])
 
     def test_the_expected_tail_is_asked_for_the_recipients_chat_and_n_messages(self):
         ops = BubbleWa()
@@ -130,7 +130,8 @@ class MismatchTest(unittest.TestCase):
         res = go(ops)
         assert_no_press(self, ops, res, "contents_mismatch")
         self.assertEqual(typed(ops), [])
-        self.assertEqual(steps(res), ["app_running", "db_baseline", "open_chat", "contents"])
+        self.assertEqual(steps(res), ["app_running", "db_baseline", "stray", "open_chat",
+                                      "contents"])
         s = step(res, "contents")
         self.assertEqual((s["ok"], s["code"], s["reason"]), (False, "mismatch", "differs"))
         self.assertEqual(ops.value, "")

@@ -111,12 +111,12 @@ function checkGuestsOn(p: Part, guests: string[], rules: Rules): string[] {
   return unique;
 }
 
-/** Drop a price equal to the table's for that lesson, so the lesson keeps following the table. */
+/** Drop a price equal to the table's for that lesson, so the lesson keeps following the table. One shared with an instructor keeps it: it may be the price the two agreed on. */
 function tidyPrices(slots: Lesson[], rules: Rules): Lesson[] {
   const active = slots.filter((s) => s.status !== "cancelled").length;
   return slots.map((s) => {
     const out = { ...s };
-    if (out.price === listPrice(rules, s.guests.length, active)) delete out.price;
+    if (s.handoff === undefined && out.price === listPrice(rules, s.guests.length, active)) delete out.price;
     return out;
   });
 }

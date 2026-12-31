@@ -10,14 +10,15 @@ import { execFile } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
-import type { Answer, CalendarConnector, LessonEvent, OtherEvent } from "./connector";
+import type { Answer, CalendarConnector, CalendarInfo, LessonEvent, OtherEvent } from "./connector";
 import { BAD_MARKER, MARKER, type EventBody } from "./lesson-event";
 import type { CalendarSettings } from "./settings";
 import { utcToWall } from "./tz";
 
 /** A failed call to Google Calendar, in our own words. What Google or gws said is only looked at, never kept: it can hold the instructor's events and people's addresses. */
-class CalendarError extends Error {
-  constructor(message: string, readonly gone = false, readonly refused = false) {
+export class CalendarError extends Error {
+  /** `status`: the number in Google's own answer, null when it gave none. `noPermission`: the sign-in lacks a permission. */
+  constructor(message: string, readonly gone = false, readonly refused = false, readonly status: number | null = null, readonly noPermission = false) {
     super(message);
   }
 }
@@ -33,9 +34,10 @@ function whyFailed(error: { killed?: boolean; code?: unknown }, said: string): s
 
 /** A calendar that is not there, or that this account may not use. */
 const cantUse = (id: string) => `Google Calendar can't read or write the calendar "${id}". Check the calendars in settings.md.`;
-const refused = (message: string): boolean => /\b(403|404)\b|not ?found|forbidden/i.test(message) && !/rate ?limit|quota/i.test(message);
+// No network says ENOTFOUND: that is neither a missing calendar nor an event gone.
+const refused = (message: string): boolean => /\b(403|404)\b|(?<!\bE)not ?found|forbidden/i.test(message) && !/rate ?limit|quota/i.test(message);
 /** gws's error for an event that no longer exists (deleted by hand in Google Calendar). */
-const eventGone = (message: string): boolean => /\b(404|410)\b|not ?found|has been deleted/i.test(message);
+const eventGone = (message: string): boolean => /\b(404|410)\b|(?<!\bE)not ?found|has been deleted/i.test(message);
 
 /** Where gws may live: PATH, plus every nvm node's bin (bb's own PATH may not have it). */
 function searchPath(): string {
@@ -58,22 +60,26 @@ function googleError(stdout: string): string {
   }
 }
 
+/** What a call needs of the settings: whose account, and where gws is. */
+export type Account = Pick<CalendarSettings, "account" | "gwsPath">;
+
 /** One `gws calendar ...` call; what it printed. */
-function run(c: CalendarSettings, args: string[]): Promise<string> {
+export function run(c: Account, args: string[]): Promise<string> {
   const configDir = c.account;
   if (!configDir?.startsWith("/")) return Promise.reject(new Error("The calendar account folder must be an absolute path."));
   return new Promise((resolve, reject) => {
     execFile(c.gwsPath ?? "gws", ["calendar", ...args], { env: { ...process.env, PATH: searchPath(), GOOGLE_WORKSPACE_CLI_CONFIG_DIR: configDir }, timeout: 60_000, maxBuffer: 5 * 1024 * 1024 }, (error, stdout, stderr) => {
       if (!error) return resolve(`${stdout}`);
-      if (/insufficient authentication scopes/i.test(`${stdout}${stderr}`)) return reject(new CalendarError(`needs access: the account in ${configDir} has no Google Calendar permission.`));
-      const said = `${`${stderr}`.slice(0, 300)} ${googleError(`${stdout}`)}`;
-      reject(new CalendarError(`Google Calendar (gws) failed${whyFailed(error, said)}`, eventGone(said), refused(said)));
+      if (/insufficient authentication scopes/i.test(`${stdout}${stderr}`)) return reject(new CalendarError(`needs access: the account in ${configDir} has no Google Calendar permission.`, false, false, null, true));
+      const google = googleError(`${stdout}`);
+      const said = `${`${stderr}`.slice(0, 300)} ${google}`;
+      reject(new CalendarError(`Google Calendar (gws) failed${whyFailed(error, said)}`, eventGone(said), refused(said), Number(/^\d{3}\b/.exec(google)?.[0]) || null));
     });
   });
 }
 
 /** A call whose answer is JSON. */
-async function ask(c: CalendarSettings, args: string[]): Promise<unknown> {
+export async function ask(c: Account, args: string[]): Promise<unknown> {
   const text = await run(c, args);
   try {
     return JSON.parse(text.slice(Math.max(0, text.indexOf("{"))));
@@ -101,14 +107,14 @@ type RawEvent = {
 const FIELDS = "id,status,summary,start,end,location,description,htmlLink,attendees(email,responseStatus,self,organizer),extendedProperties";
 const OTHER_FIELDS = "id,status,summary,start,end,transparency,attendees(self,responseStatus),extendedProperties";
 
-type ListedCalendar = { id?: string; summary?: string };
+type ListedCalendar = { id?: string; summary?: string; summaryOverride?: string; accessRole?: string; primary?: boolean; description?: string; dataOwner?: string };
 
-/** Every calendar the account has, by id and name. Only reads. */
-async function calendarList(c: CalendarSettings): Promise<ListedCalendar[]> {
+/** Every calendar the account has, also one hidden from its list in Google Calendar: hidden is not missing. `more`: fields to ask for besides the usual ones. Only reads. */
+export async function calendarList(c: Account, more: ("description" | "dataOwner")[] = []): Promise<ListedCalendar[]> {
   const all: ListedCalendar[] = [];
   let pageToken: string | undefined;
   for (let page = 0; page < 20; page++) {
-    const params = { maxResults: 250, fields: "kind,nextPageToken,items(id,summary)", ...(pageToken ? { pageToken } : {}) };
+    const params = { maxResults: 250, showHidden: true, fields: `kind,nextPageToken,items(${["id,summary,summaryOverride,accessRole,primary", ...more].join(",")})`, ...(pageToken ? { pageToken } : {}) };
     const out = (await ask(c, ["calendarList", "list", "--params", JSON.stringify(params)])) as { kind?: string; items?: ListedCalendar[]; nextPageToken?: string };
     if (out.kind !== "calendar#calendarList") throw new Error("Google Calendar did not give a list of calendars.");
     all.push(...(out.items ?? []));
@@ -165,7 +171,8 @@ async function pages(c: CalendarSettings, value: string, query: Record<string, u
   throw new Error("Google Calendar gave more events than can be read.");
 }
 
-const iso = (s: string) => new Date(s).toISOString().replace(/\.\d{3}Z$/, "Z");
+/** Any time Google gives, as UTC to the second. */
+export const iso = (s: string) => new Date(s).toISOString().replace(/\.\d{3}Z$/, "Z");
 const answerOf = (s: string | undefined): Answer => (s === "accepted" || s === "tentative" || s === "declined" || s === "needsAction" ? s : "unknown");
 
 /** Null when the event is not one of ours, is deleted, or has no time. */
@@ -248,6 +255,13 @@ export function gwsConnector(c: CalendarSettings): CalendarConnector {
     ask(c, ["events", "patch", "--params", JSON.stringify({ calendarId: await calendar(), eventId, sendUpdates }), "--json", JSON.stringify(body)]);
 
   return {
+    async calendars() {
+      const at = Date.now();
+      const all = await calendarList(c);
+      // Names are looked up in this list from now on, so a calendar just picked from it is found.
+      lists.set(c.account ?? "", { at, list: Promise.resolve(all) });
+      return all.flatMap((x): CalendarInfo[] => (x.id ? [{ id: x.id, name: x.summary ?? "", canWrite: x.accessRole === "owner" || x.accessRole === "writer", ...(x.primary ? { primary: true as const } : {}) }] : []));
+    },
     async list(fromUtc, toUtc) {
       const items = await pages(c, lessonCalendar(), { privateExtendedProperty: "lessons_app=1", timeMin: fromUtc, timeMax: toUtc }, FIELDS);
       return items.flatMap((e) => lessonEvent(e) ?? []);

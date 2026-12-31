@@ -1,15 +1,16 @@
 // The facts column beside the Chat, People and Notes panels when the right
-// side is 700 px or wider: Money (opens downward), the lessons in date order
-// with who teaches each (tap one to open it on the Lessons tab) and a calendar
-// button that opens its choices, and Open in WhatsApp.
-import { useEffect, useRef, useState } from "react";
+// side is 700 px or wider: Money (opens downward), the lessons under a line per
+// day, and Open in WhatsApp. A lesson's row has its hours and who teaches it
+// (tap it to open it on the Lessons tab) and, unless cancelled, a calendar
+// button that opens its choices.
+import { Fragment, useEffect, useRef, useState } from "react";
 import type { Rpc } from "../app";
 import type { Booking } from "../server";
 import type { Lesson } from "../src/booking";
 import type { CalendarView } from "../src/calsync";
 import { lessonCut, cutMoney } from "../src/commission";
+import { dayHead, lessonDays } from "../src/days";
 import { instructorName, type InstructorBook } from "../src/instructors";
-import { sortKey } from "../src/price";
 import type { PlaceSettings } from "../src/settings";
 import { waLink } from "../src/wa-link";
 import { LESSON_DOT, timeRange } from "../src/view";
@@ -107,7 +108,7 @@ export function Facts({
   /** settings.md's currency. */
   currency: string;
 }) {
-  const lessons = [...row.slots].sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+  const days = lessonDays(row.slots);
   const link = waLink(row.whatsapp);
   // The lesson whose calendar menu is open: one at a time.
   const [menu, setMenu] = useState<string | null>(null);
@@ -116,17 +117,22 @@ export function Facts({
       <MoneyFold row={row} currency={currency} book={book} open={moneyOpen} onToggle={onToggleMoney} onPick={onOpenLesson} />
       <section aria-label="Lessons" className="card">
         <h4>Lessons</h4>
-        {lessons.length === 0 ? <p className="quiet">No lessons yet.</p> : null}
-        {lessons.map((s) => (
-          <div key={s.id} className="lrw">
-            <button type="button" className={cn("lr", s.status === "cancelled" && "line-through")} onClick={() => onOpenLesson(s.id)}>
-              <i aria-hidden className={cn("ldot", LESSON_DOT[s.status])} />
-              <b>{dateText(s)}</b>
-              <span className="tm">{s.start === null ? "time not set" : timeRange(s.start, minutes)}</span>
-              <Teaches row={row} lesson={s} book={book} currency={currency} />
-            </button>
-            {s.status === "cancelled" ? null : <CalendarMenu row={row} lesson={s} place={place} calendar={calendar} rpc={rpc} today={today} minutes={minutes} open={menu === s.id} setOpen={setMenu} />}
-          </div>
+        {days.length === 0 ? <p className="quiet">No lessons yet.</p> : null}
+        {days.map(({ date, items }) => (
+          <Fragment key={date ?? ""}>
+            <p className="fday">{dayHead(date)}</p>
+            {items.map((s) => (
+              <div key={s.id} className="lrw">
+                <button type="button" className={cn("lr", s.status === "cancelled" && "line-through")} onClick={() => onOpenLesson(s.id)}>
+                  <i aria-hidden className={cn("ldot", LESSON_DOT[s.status])} />
+                  <span className="vh">{`${dayHead(date)}, `}</span>
+                  <span className="tm">{s.start === null ? "time not set" : timeRange(s.start, minutes)}</span>
+                  <Teaches row={row} lesson={s} book={book} currency={currency} />
+                </button>
+                {s.status === "cancelled" ? null : <CalendarMenu row={row} lesson={s} place={place} calendar={calendar} rpc={rpc} today={today} minutes={minutes} open={menu === s.id} setOpen={setMenu} />}
+              </div>
+            ))}
+          </Fragment>
         ))}
       </section>
       <section aria-label="WhatsApp" className="card cline">

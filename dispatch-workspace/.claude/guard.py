@@ -14,7 +14,7 @@ import sys
 
 # The bb lessons subcommands the Agent may run, checked after the shell's quote
 # removal. A new subcommand (a future "send") is refused until it is listed here.
-SUBCOMMANDS = {"list", "show", "add", "set", "lesson", "guest", "chat", "note", "free", "off", "link", "calendar", "instructor", "help"}
+SUBCOMMANDS = {"list", "show", "add", "set", "lesson", "guest", "chat", "note", "free", "off", "link", "calendar", "health", "instructor", "repair", "help"}
 
 ROOM = "{{ROOM}}"
 # Compared after symlinks are resolved, the same as the path asked for.
@@ -83,6 +83,12 @@ def bash_ok(cmd):
         rest = [w for w in words[2:] if w != "--json"][1:]
         if rest not in (["status"], ["sync", "--dry-run"]):
             return "bb lessons calendar may only be status or sync --dry-run for the Agent."
+    if sub == "health" and [w for w in words[2:] if w != "--json"][1:]:
+        return "bb lessons health run is not the Agent's job."
+    if sub == "repair":
+        rest = [w for w in words[2:] if w != "--json"][1:]
+        if rest and not (len(rest) == 2 and rest[0] == "log"):
+            return "bb lessons repair may only be read by the Agent (bb lessons repair, or bb lessons repair log <id>)."
     return None
 
 

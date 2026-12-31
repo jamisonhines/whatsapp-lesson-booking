@@ -19,7 +19,8 @@ export function SelectBox({
 }: {
   label: string;
   value: string;
-  options: { value: string; label: string }[];
+  /** `disabled`: in the list, but it can't be picked; the label says why. */
+  options: { value: string; label: string; disabled?: boolean }[];
   onChange: (v: string) => void;
   disabled?: boolean;
   className?: string;
@@ -43,7 +44,7 @@ export function SelectBox({
         >
           {value === "" && !options.some((o) => o.value === "") ? <option value="">{placeholder ?? "Pick..."}</option> : null}
           {options.map((o) => (
-            <option key={o.value} value={o.value}>
+            <option key={o.value} value={o.value} disabled={o.disabled}>
               {o.label}
             </option>
           ))}

@@ -1,7 +1,7 @@
 """The open-chat ladder in sender._open_chat (Dispatch rulings 2026-10-26): rungs in rising
 order of how physical they are, each at most once, each proven by a fresh look with the header
 rule rather than by its AX return code, a `routes` record per rung, a label-free `shape`, and
-a 45 second budget on a fake clock. A stateful fake WhatsApp (test_sender_flow.Wa) stands in;
+a 90 second budget on a fake clock. A stateful fake WhatsApp (test_sender_flow.Wa) stands in;
 nothing touches AX, an event or WhatsApp."""
 from __future__ import annotations
 
@@ -76,7 +76,8 @@ class LadderOrderTest(unittest.TestCase):
         self.assertEqual(ladder_calls(ops)[-1], ("select_child", tuple(ROW_PATH)))
         self.assertNotIn("click_row", names(ops))
         self.assertEqual(sender.LADDER_RUNGS, ("already_open", "url", "frontmost", "chats_back",
-                                               "chats_top", "press", "select",
+                                               "chats_top", "search", "chats_down", "press",
+                                               "select",
                                                "selected_children"))
 
     def test_already_open_and_the_url_keep_todays_behaviour(self):
@@ -188,11 +189,11 @@ class LadderVerifyTest(unittest.TestCase):
         self.assertNotIn("click_row", names(ops))
         self.assertNotIn("row_open", st)
 
-    def test_the_row_is_resolved_once_and_a_moved_row_is_refused_not_followed(self):
-        # REQ 2 (D-2026-10-26-05): the row moves after frontmost. Every row rung is handed the
-        # path resolved once, before the first ladder rung; the next rung asks for that ORIGINAL
-        # path, whose element is no longer the recipient's row, and refuses (row_changed, the
-        # native re-check) rather than acting on the row's new position.
+    def test_a_moved_row_is_refused_then_looked_for_afresh_once(self):
+        # The Pro, 2026-12-30 13:51: the row moves after frontmost. The next rung asks for the
+        # ORIGINAL path, whose element is no longer the recipient's row, and refuses
+        # (row_changed, the native re-check). The row is then looked for once in a fresh look,
+        # by the same header rule, and only that proven path is pressed.
         class Moves(Wa):
             def make_frontmost(self):
                 self.calls.append("make_frontmost")
@@ -215,18 +216,21 @@ class LadderVerifyTest(unittest.TestCase):
         ops = Moves(open=False, url_opens=False, opens_at=("press", 0))
         res = run(ops)
         st = step(res, "open_chat")
-        self.assertEqual((res["code"], st["row"]), ("chat_not_open", "ok"))
-        self.assertEqual(ladder_calls(ops)[:3], ["open_url", "make_frontmost",
-                                                 ("row_act", tuple(ROW_PATH), "press", 0)])
-        self.assertEqual({c[1] for c in ops.calls if c[0] in ("row_act", "select_child")},
-                         {tuple(ROW_PATH)})
+        self.assertEqual((res["state"], st["row"], st["row_open"]), ("sent", "ok", "ok"), res)
+        self.assertEqual(ladder_calls(ops), ["open_url", "make_frontmost",
+                                             ("row_act", tuple(ROW_PATH), "press", 0),
+                                             ("row_act", (0, 0, 4), "press", 0)])
+        self.assertEqual(rungs(st)[3:], [("press", 0), ("row_again", None), ("press", 0)])
+        again = st["routes"][4]
+        self.assertEqual((again["code"], again["acted"], again["verify"]), ("ok", False, False))
         press0 = st["routes"][3]
         self.assertEqual((press0["rung"], press0["level"], press0["code"], press0["acted"],
                           press0["verify"]), ("press", 0, "row_changed", False, False))
 
-    def test_a_row_rung_that_finds_the_target_gone_ends_the_row_phase(self):
-        # REQ 3: a row rung answering row_changed or path_gone ends the row phase. No later rung
-        # is asked for the same path; routes shows the refusal and then no further row rung.
+    def test_a_row_gone_a_second_time_ends_the_row_phase(self):
+        # REQ 3 and 2026-12-30: a row rung answering row_changed or path_gone gets one fresh
+        # look and is asked once more; gone again, with no search to go on to (this tree has no
+        # search box), no later row rung is asked.
         for code in ("row_changed", "path_gone"):
             for at in [("press", 0), ("press", 3), ("select", 2)]:
                 with self.subTest(code=code, at=at):
@@ -239,12 +243,13 @@ class LadderVerifyTest(unittest.TestCase):
                     st = step(res, "open_chat")
                     self.assertEqual((res["code"], st["code"], st["budget_hit"]),
                                      ("chat_not_open", "chat_not_open", False))
-                    self.assertEqual(rungs(st), LADDER[:LADDER.index(at) + 1])
+                    self.assertEqual(rungs(st), LADDER[:LADDER.index(at) + 1]
+                                     + [("row_again", None), at])
                     self.assertEqual((st["routes"][-1]["code"], st["routes"][-1]["acted"]),
                                      (code, False))
                     self.assertEqual(ladder_calls(ops)[-1], ("row_act", tuple(ROW_PATH)) + at)
                     self.assertNotIn("select_child", names(ops))
-                    self.assertEqual(names(ops).count("row_act"), LADDER.index(at) - 2)
+                    self.assertEqual(names(ops).count("row_act"), LADDER.index(at) - 1)
 
 
     def test_a_vanished_row_is_reported_as_gone_never_as_not_pressable(self):
@@ -307,12 +312,12 @@ class SlowWa(Wa):
 
 
 class LadderBudgetTest(unittest.TestCase):
-    """REQ 8: the open_chat step stays inside OPEN_BUDGET (45 s) and never passes OPEN_CEILING
-    (60 s). A rung whose estimated cost would cross the budget is skipped with its own record
+    """REQ 8: the open_chat step stays inside OPEN_BUDGET (90 s) and never passes OPEN_CEILING
+    (110 s). A rung whose estimated cost would cross the budget is skipped with its own record
     and budget_hit on the step."""
 
     def test_rungs_that_would_cross_the_budget_are_skipped_and_recorded(self):
-        ops = SlowWa(8.0, open=False, url_opens=False, opens_at=None)
+        ops = SlowWa(17.0, open=False, url_opens=False, opens_at=None)
         res = run(ops)
         st = step(res, "open_chat")
         self.assertEqual((res["code"], st["code"], st["budget_hit"]), ("chat_not_open", "chat_not_open", True))
@@ -322,7 +327,7 @@ class LadderBudgetTest(unittest.TestCase):
                          {("budget", False, False, 0)})
         self.assertNotIn("make_frontmost", names(ops))
         self.assertNotIn("select_child", names(ops))
-        self.assertEqual(st["ms"], 38000)
+        self.assertEqual(st["ms"], 74000)
         self.assertLessEqual(st["ms"], sender.OPEN_BUDGET * 1000)
 
     def test_a_slow_first_look_skips_even_the_url(self):

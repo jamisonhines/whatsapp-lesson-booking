@@ -58,9 +58,9 @@ function booked(id: string, date: string, o: { client?: string; status?: string;
   );
 }
 
-/** Starts the plugin; with `idle`, the start run is waited for. */
+/** Starts the plugin, with a data folder of its own (the fake host's default is shared by every run and test file); with `idle`, the start run is waited for. */
 async function begin(o: { idle?: boolean } = {}) {
-  host = createFakePluginHost({ pluginId: "lessons", settings: { lessonsPath: root } } as unknown as Parameters<typeof createFakePluginHost>[0]);
+  host = createFakePluginHost({ pluginId: "lessons", dataDir: mkdtempSync(join(tmpdir(), "lessons-cal-data-")), settings: { lessonsPath: root } } as unknown as Parameters<typeof createFakePluginHost>[0]);
   await plugin(host.bb, { connector: () => fake });
   if (o.idle !== false) await until(() => ops("list") >= 1).then(() => sleep(100));
 }
@@ -174,12 +174,13 @@ test("connector off: no run; calendar sync without --dry-run refuses with the re
   await begin({ idle: false });
   await sleep(300);
   expect(fake.calls).toEqual([]);
-  expect(signals()).toHaveLength(0);
   const out = await cli("calendar", "sync");
   expect(out.exitCode).toBe(1);
   expect(out.stderr).toBe("Calendar sync is off (settings.md)");
   expect(fake.calls).toEqual([]);
-  expect(((await call("bookings_list")) as { calendar: unknown }).calendar).toMatchObject({ on: false, why: "Calendar sync is off (settings.md)" });
+  // No run, so nothing was ever synced. (Not "no page signal": macOS can report this test's own writes,
+  // made just before the plugin began watching, and the watcher then signals.)
+  expect(((await call("bookings_list")) as { calendar: unknown }).calendar).toMatchObject({ on: false, why: "Calendar sync is off (settings.md)", lastRun: null });
 });
 
 test("no settings.md: no run, and the dry run refuses with the reason", async () => {

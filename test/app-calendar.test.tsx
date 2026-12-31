@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { installTestPluginRuntime, loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import appModule from "../app";
 import { pb, TEST_RULES } from "./helpers/rules";
+import { card } from "./booking-tabs-harness";
 
 installTestPluginRuntime();
 
@@ -108,12 +109,13 @@ describe("phone", () => {
 });
 
 describe("a mistyped year (review I3)", () => {
-  test("the Calendar stays a few months long and the stray lesson shows in the strip", async () => {
+  test("the Calendar stays a few months long and the stray lesson shows in Notices", async () => {
     rows.push(pb("tom-brandt-2027-01", file("Tom Brandt", [{ id: "l1", date: "2072-01-22", start: "10:00", status: "booked", sport: "ski", guests: ["g1"] }])));
     try {
       await page("calendar");
       expect(screen.getAllByRole("heading", { level: 3 }).length).toBeLessThanOrEqual(14);
-      expect(screen.getByRole("status").textContent).toContain("Tom Brandt (ski, 22 Jan 2072: check the year)");
+      fireEvent.click(main().getByRole("button", { name: /^Notices/ }));
+      expect(main().getByRole("region", { name: "Notices" }).textContent).toContain("Tom Brandt (ski, 22 Jan 2072: check the year)");
     } finally {
       rows.pop();
     }
@@ -160,7 +162,7 @@ describe("the calendar state from bookings_list", () => {
 
   test("reaches the lesson's calendar choices", async () => {
     await page("tomas-2026-12/lessons", { calendar });
-    fireEvent.click(main().getByRole("button", { name: /Fri 22 Jan/, expanded: false }));
+    fireEvent.click(card("Fri 22 Jan"));
     expect(main().getByRole("link", { name: "In your calendar" }).getAttribute("href")).toBe(lesson.link);
   });
 

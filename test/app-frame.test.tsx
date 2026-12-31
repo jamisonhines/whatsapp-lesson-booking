@@ -70,6 +70,14 @@ describe("the page frame", () => {
     expect(main().getByRole("tab", { name: "Timeline" }).getAttribute("aria-selected")).toBe("true");
   });
 
+  test("the list and the right side each start with their navigation shown", async () => {
+    await page("tom-brandt-2027-01");
+    expect(app().querySelector(".side")!.getAttribute("data-nav")).toBe("shown");
+    expect(app().querySelector(".main")!.getAttribute("data-nav")).toBe("shown");
+    expect(document.querySelector(".lessons style")?.textContent).toContain(".lessons [data-nav=hidden] .navi{max-height:0!important");
+    expect(document.querySelector(".lessons style")?.textContent).toContain(".lessons .navi{transition:max-height .2s ease, min-height .2s ease, padding .2s ease, margin .2s ease}");
+  });
+
   test("the root keeps the theme classes the chat parts need", async () => {
     await page("");
     expect(document.querySelector(".lessons")!.className).toContain("bg-background");

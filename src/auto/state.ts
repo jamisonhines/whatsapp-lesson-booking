@@ -1,23 +1,19 @@
 // Auto drafts' own records, in the plugin's data folder (never the lessons folder): per chat, the
 // newest message time the watcher has handled, so a reload never drafts twice; and one record per run.
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type { LessonStatus, Sport } from "../booking";
+import { writeWhole } from "../repair-write";
 import type { LessonPoint } from "./answer";
 import type { Handled } from "./watch";
+
+export { writeWhole };
 
 /** The auto drafts folder inside the plugin's own data folder; writeHandled makes it, private (700). */
 export const autoDir = (ownData: string): string => join(ownData, "auto");
 
 const handledPath = (dir: string) => join(dir, "handled.json");
-
-/** Replaces a whole file at once: a write cut off half way leaves the old file. Private (600). */
-export async function writeWhole(path: string, text: string): Promise<void> {
-  const tmp = `${path}.tmp`;
-  await writeFile(tmp, text, { mode: 0o600 });
-  await rename(tmp, path);
-}
 
 /**
  * Per chat key, what was last handled. No file yet is none; a file that can't be read throws (the

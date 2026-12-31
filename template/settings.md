@@ -1,7 +1,8 @@
 ---
 # Your lessons settings. The Lessons page reads this block between the two
 # --- lines. A line starting with # is a note for you and changes nothing.
-# Change the values to yours. A bad value shows one plain problem line on the
+# Change the values to yours (the Settings tab on the Overview changes most of
+# them, and keeps your notes). A bad value shows one plain problem line on the
 # Lessons page, and no bookings or prices, until it is fixed.
 #
 # The text under the closing --- line is your own rules: the AI reads it whole
@@ -22,10 +23,12 @@ place: Snowpeak
 time_zone: Europe/Zurich
 
 # currency: the 3-letter code of the money you charge in, like USD, EUR, CHF.
+# Another one only changes the label: no price is converted.
 currency: USD
 
 # lesson_minutes: how long one lesson is, in minutes (5 to 600). Each lesson on
-# a booking is one slot this long.
+# a booking is one slot this long. Change it on the Settings tab: that checks
+# that no client with a calendar invite would be emailed.
 lesson_minutes: 120
 
 # starts: the only times a lesson may start, in 24-hour hh:mm, in quotes.
@@ -79,6 +82,35 @@ auto_drafts:
   # study_skip: names or numbers, in quotes, that the one-time study never
   # reads, like ["Ben Jones"].
   study_skip: []
+
+# health_check: once a day, a test run of sending on each Mac (it never presses
+# Send). See "Daily health check" in the plugin's README.
+health_check:
+  # on: true turns it on. No reload needed.
+  on: false
+  # booking: a booking whose chat is your own other number.
+  booking: your-test-booking
+  # number: that number, as in the booking, in quotes. A test run that starts by
+  # itself opens no other chat, and the repair AI needs it.
+  number: "+44 7700 900123"
+  # macs: the Macs to check, by a word of their name in the plugin settings.
+  macs: [air, pro]
+  # from and until: the hours a check may run, in your time_zone, in quotes.
+  from: "06:00"
+  until: "22:00"
+
+# repair: when the daily check finds sending broken, an AI fixes the plugin's
+# code by itself, checks the fix and puts it live. It never presses Send.
+# Needs health_check on. See "The repair AI" in the plugin's README.
+repair:
+  # on: true turns it on. No reload needed.
+  on: false
+  # repo: the folder bb loads this plugin from (a git checkout).
+  repo: ~/Projects/bb-plugin-lessons
+  # per_day: at most this many repairs a day (1 to 3).
+  per_day: 3
+  # tell: push (a phone notification when you must act) or notices (Notices only).
+  tell: push
 
 # calendar: there is no calendar section here, so Google Calendar sync is off.
 # Adding one turns it on: see "Google Calendar" in the plugin's README for the

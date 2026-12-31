@@ -18,8 +18,10 @@ import ctypes
 import ctypes.util
 import math
 import os
+import signal
 import subprocess
 import time
+import unicodedata
 from ctypes import POINTER, byref, c_bool, c_double, c_int32, c_long, c_uint16, c_uint32, c_void_p
 
 from . import common
@@ -125,6 +127,8 @@ def _libs():
     ax.CGEventSetIntegerValueField.argtypes = [c_void_p, c_uint32, ctypes.c_int64]
     ax.CGEventKeyboardSetUnicodeString.restype = None
     ax.CGEventKeyboardSetUnicodeString.argtypes = [c_void_p, c_long, POINTER(c_uint16)]
+    ax.CGEventSetFlags.restype = None
+    ax.CGEventSetFlags.argtypes = [c_void_p, ctypes.c_uint64]
     _lib.update(cf=cf, ax=ax, str_cache={})
     return cf, ax
 
@@ -1032,6 +1036,210 @@ def wake_box(pid, path, check) -> tuple:
     return (code, out[1]) if out else (code, None)
 
 
+# ---- the chat-list search box (reach any chat, Task 3b, ruling R4) ----
+# Measured on WhatsApp 26.49.75 (both Macs, 2026-12-29): the box is an AXStaticText with subrole
+# AXSearchField (identifier TokenizedSearchBar_TextView) whose AXValue is never settable. AXPress
+# opens search mode and focuses it; typed keys posted to WhatsApp's pid land in it while it is
+# focused; AXCancel empties it, unfocuses it and leaves search mode in one action. Typed keys are
+# the one extension of the wake's key rule: the same gate (the box proven focused by a fresh read
+# right before every single key), WhatsApp's pid only, never a system-wide post, never a mouse.
+
+SEARCH_ROLE, SEARCH_SUBROLE = "AXStaticText", "AXSearchField"
+SEARCH_BOX_ACTIONS = ("AXPress", "AXCancel")
+SEARCH_SETTLE = 0.3  # seconds after a press, a cancel or the last key, before the fresh read
+KEY_UNICODE = 0  # the typed keys' keycode; the character rides in the event's unicode string
+SEARCH_OPEN_CODES = ("ok", "search_field_changed", "search_press_ignored")
+SEARCH_TYPE_CODES = ("ok", "search_field_changed", "search_focus_lost", "search_text_mismatch",
+                     "search_text_untypeable", "search_keys_failed")
+SEARCH_CANCEL_CODES = ("ok", "search_field_changed", "search_not_cleared")
+UNREAD = object()  # a value read that failed or is not a string: never proof of anything
+
+
+def search_box_live(el) -> bool:
+    """The live element is the measured box: role AXStaticText and subrole AXSearchField."""
+    return attr(el, "AXRole") == SEARCH_ROLE and attr(el, "AXSubrole") == SEARCH_SUBROLE
+
+
+def _box_value(el):
+    """The box's AXValue: a str; None when it holds nothing (no value, as WhatsApp answers the
+    empty box, or a null one); UNREAD for any other error or a value that is not a string."""
+    cf, _ = _libs()
+    err, ref = copy_attr(el, "AXValue")
+    if error_code(err) == "ax_no_value" or (err == AX_OK and not ref):
+        return None
+    if err != AX_OK:
+        return UNREAD
+    try:
+        v = to_py(ref)
+    finally:
+        cf.CFRelease(ref)
+    return v if isinstance(v, str) else UNREAD
+
+
+def _app_focus_is_search(app) -> bool:
+    """WhatsApp's focused element (AXFocusedUIElement) has subrole AXSearchField."""
+    cf, _ = _libs()
+    err, foc = copy_attr(app.el, "AXFocusedUIElement")
+    if err != AX_OK or not foc:
+        return False
+    try:
+        return attr(foc, "AXSubrole") == SEARCH_SUBROLE
+    finally:
+        cf.CFRelease(foc)
+
+
+def post_char(pid, ch: str) -> bool:
+    """One typed character: a key down and up (KEY_UNICODE, no modifier flag) whose unicode
+    string is ch, both UTF-16 units of a character outside the BMP in the one event, straight
+    to pid (CGEventPostToPid: no other app gets them). post_keys' timing."""
+    cf, ax = _libs()
+    u = ch.encode("utf-16-le")
+    n = len(u) // 2
+    for down in (True, False):
+        ev = ax.CGEventCreateKeyboardEvent(None, KEY_UNICODE, down)
+        if not ev:
+            return False
+        ax.CGEventSetFlags(ev, 0)
+        ax.CGEventKeyboardSetUnicodeString(ev, n, (c_uint16 * n).from_buffer_copy(u))
+        ax.CGEventPostToPid(pid, ev)
+        cf.CFRelease(ev)
+        time.sleep(0.03)
+    time.sleep(0.15)
+    return True
+
+
+class SearchBox:
+    """The chat-list search box at path in WhatsApp (pid). Every call resolves the path anew
+    and first re-reads the element there: it must still be the measured box (search_box_live),
+    else nothing is read or done. look() is None then; act() answers search_field_changed."""
+
+    def __init__(self, pid, path):
+        self.pid, self.path = pid, list(path)
+
+    def _at(self, fn):
+        cf, _ = _libs()
+        with App(self.pid) as app:
+            el, held = _resolve(app, self.path)
+            try:
+                if el is None or not search_box_live(el):
+                    return None
+                return fn(app, el)
+            finally:
+                for h in held:
+                    cf.CFRelease(h)
+
+    def look(self):
+        """{box_focused: AXFocused on the box, app_search: WhatsApp's focused element has
+        subrole AXSearchField, value: _box_value}, or None."""
+        return self._at(lambda app, el: {"box_focused": attr(el, "AXFocused") is True,
+                                         "app_search": _app_focus_is_search(app),
+                                         "value": _box_value(el)})
+
+    def act(self, name) -> str:
+        """AXPress or AXCancel on the box: "ok", "failed", search_field_changed."""
+        _, ax = _libs()
+        if name not in SEARCH_BOX_ACTIONS:
+            return "failed"
+        out = self._at(lambda app, el: "ok" if ax.AXUIElementPerformAction(
+            el, cfstr(name)) == AX_OK else "failed")
+        return "search_field_changed" if out is None else out
+
+    def key(self, ch) -> bool:
+        return post_char(self.pid, ch)
+
+
+def box_focused(st) -> bool:
+    """The focus proof: AXFocused true on the box AND WhatsApp's focused element has subrole
+    AXSearchField, from one fresh read."""
+    return st["box_focused"] is True and st["app_search"] is True
+
+
+def box_clear(st) -> bool:
+    """The clear proof: the box's AXValue is none or exactly "" and AXFocused is false."""
+    return (st["value"] is None or st["value"] == "") and st["box_focused"] is False
+
+
+def typeable(text) -> bool:
+    """Text the box may be typed: a non-empty string with no control character (a line break
+    would act as Return in search) and no lone surrogate."""
+    return isinstance(text, str) and bool(text) and not any(
+        unicodedata.category(c) in ("Cc", "Cs") for c in text)
+
+
+def open_box(box, sleep) -> str:
+    """AXPress on the box (its live check first, inside act), then a fresh read decides:
+    the box proven focused (box_focused) is "ok", else search_press_ignored (WhatsApp took the
+    press and changed nothing, as the Air did; the press's own return code decides nothing).
+    search_field_changed: the box was not the measured box, nothing done."""
+    if box.act("AXPress") == "search_field_changed":
+        return "search_field_changed"
+    sleep(SEARCH_SETTLE)
+    st = box.look()
+    if st is None:
+        return "search_field_changed"
+    return "ok" if box_focused(st) else "search_press_ignored"
+
+
+def type_box(box, text, sleep) -> str:
+    """text into the box, one key per character (code point), each posted only right after a
+    fresh read proves the box is still the measured box (else search_field_changed) and still
+    focused (else search_focus_lost); either stops the keys at once. Then a fresh read: the
+    box holds exactly text ("ok"), else search_text_mismatch. Text that is not typeable gets
+    no key (search_text_untypeable)."""
+    if not typeable(text):
+        return "search_text_untypeable"
+    for ch in text:
+        st = box.look()
+        if st is None:
+            return "search_field_changed"
+        if not box_focused(st):
+            return "search_focus_lost"
+        if not box.key(ch):
+            return "search_keys_failed"
+    sleep(SEARCH_SETTLE)
+    st = box.look()
+    if st is None:
+        return "search_field_changed"
+    return "ok" if isinstance(st["value"], str) and st["value"] == text \
+        else "search_text_mismatch"
+
+
+def cancel_box(box, sleep) -> str:
+    """Clear the box: AXCancel (its live check first, inside act), always, even when the box
+    already reads empty and unfocused: the press may have opened search mode and then lost
+    focus, and AXCancel is the one action measured to leave search mode. Then a fresh read:
+    clear (box_clear) is "ok", else search_not_cleared. search_field_changed: the box was not
+    the measured box, nothing done."""
+    if box.act("AXCancel") == "search_field_changed":
+        return "search_field_changed"
+    sleep(SEARCH_SETTLE)
+    st = box.look()
+    if st is None:
+        return "search_field_changed"
+    return "ok" if box_clear(st) else "search_not_cleared"
+
+
+def open_search(pid, path) -> str:
+    """open_box on the box at path (SEARCH_OPEN_CODES, or no_accessibility)."""
+    if not trusted():
+        return "no_accessibility"
+    return open_box(SearchBox(pid, path), time.sleep)
+
+
+def type_search(pid, path, text) -> str:
+    """type_box into the box at path (SEARCH_TYPE_CODES, or no_accessibility)."""
+    if not trusted():
+        return "no_accessibility"
+    return type_box(SearchBox(pid, path), text, time.sleep)
+
+
+def cancel_search(pid, path) -> str:
+    """cancel_box on the box at path (SEARCH_CANCEL_CODES, or no_accessibility)."""
+    if not trusted():
+        return "no_accessibility"
+    return cancel_box(SearchBox(pid, path), time.sleep)
+
+
 # ---- the reply probe (round 2f part 2): AX actions only, never a posted event ----
 
 RAW_ACTIONS_MAX = 64  # action names read per element
@@ -1223,3 +1431,87 @@ def press_menu_bar(pid, menu, item) -> str:
             return "disabled"
         return "ok" if _perform_named(hits[0], "AXPress") == AX_OK else "failed"
     return _bar_menu(pid, menu, press)
+
+
+# The relaunch of a spare Mac's WhatsApp (sender.RealOps.relaunch, Task 7): its own menu item
+# WhatsApp > Quit WhatsApp, pressed by AX (measured on the Air, 26.49; the English title too),
+# then SIGTERM to its own pid only once the quit wait has passed. No AppleScript (it needs an
+# Automation grant nobody is there to give), no posted event.
+QUIT_TITLE = "Quit WhatsApp"
+QUIT_POLL = 0.5  # seconds between two reads of whether the pid still runs
+
+
+def pick_quit_title(titles):
+    """The app menu's quit item as read live (menu_bar_items: direction marks removed), when
+    the measured title is not there: exactly one title that, with its spaces normalised (a
+    no-break space too), is "Quit" or starts with "Quit ". Anything else is None."""
+    if not isinstance(titles, list):
+        return None
+    hits = [t for t in titles if isinstance(t, str)
+            and (" ".join(t.split()) == "Quit" or " ".join(t.split()).startswith("Quit "))]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _gone(pid, wait, kill, sleep, clock) -> bool:
+    """Whether the pid ends within `wait` seconds (pid_runs, read every QUIT_POLL seconds)."""
+    end = clock() + wait
+    while pid_runs(pid, kill):
+        if clock() >= end:
+            return False
+        sleep(QUIT_POLL)
+    return True
+
+
+def quit_whatsapp(pid, wait=15.0, press=None, items=None, kill=os.kill, pid_of=None,
+                  sleep=time.sleep, clock=time.monotonic) -> str:
+    """Quit this user's WhatsApp (pid): press WhatsApp > QUIT_TITLE by AX (press_menu_bar; when
+    that item is not there, the one quit item the app menu reads, pick_quit_title), then wait
+    up to `wait` seconds for the pid to end. Still running: SIGTERM, only while the pid is
+    still WhatsApp's own in this user (pid_of, whatsapp_pid), then the same wait again.
+    "ok" (ended after the menu item), "sigterm" (ended after the SIGTERM) or "quit_failed".
+    The quit wait runs whatever the press answered: SIGTERM never comes before it. press,
+    items, kill, pid_of, sleep and clock are seams for the tests."""
+    press = press or press_menu_bar
+    items = items or menu_bar_items
+    pid_of = pid_of or whatsapp_pid
+    try:
+        if press(pid, APP_MENU, QUIT_TITLE) == "no_item":
+            title = pick_quit_title(items(pid, APP_MENU))
+            if title is not None:
+                press(pid, APP_MENU, title)
+    except Exception:  # noqa: BLE001  the wait, then SIGTERM, still run
+        pass
+    if _gone(pid, wait, kill, sleep, clock):
+        return "ok"
+    try:
+        if pid_of() != pid:
+            return "quit_failed"  # the pid is no longer WhatsApp's own: never signalled
+        kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return "ok"
+    except Exception:  # noqa: BLE001
+        return "quit_failed"
+    return "sigterm" if _gone(pid, wait, kill, sleep, clock) else "quit_failed"
+
+
+def close_window(pid) -> str:
+    """The test switch close_window (a dry job's only): AXPress on WhatsApp's main window's
+    AXCloseButton, so the next look finds no window. Reads and presses by AX only. "ok",
+    "no_window", "no_button", "failed", "no_accessibility"."""
+    cf, _ = _libs()
+    if not trusted():
+        return "no_accessibility"
+    with App(pid) as app:
+        err, win = copy_attr(app.el, "AXMainWindow")
+        if err != AX_OK or not win:
+            return "no_window"
+        try:
+            err, btn = copy_attr(win, "AXCloseButton")
+            if err != AX_OK or not btn:
+                return "no_button"
+            try:
+                return "ok" if _perform_named(btn, "AXPress") == AX_OK else "failed"
+            finally:
+                cf.CFRelease(btn)
+        finally:
+            cf.CFRelease(win)

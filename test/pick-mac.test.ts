@@ -78,6 +78,10 @@ describe("pickMac", () => {
     expect(pickMac([air({ idleSeconds: 120 })], JID)).toMatchObject({ kind: "send" });
     expect(pickMac([air({ idleSeconds: 119 })], JID)).toMatchObject({ kind: "ask" });
   });
+  test("an app that keeps the screen on changes nothing for a real send", () => {
+    expect(pickMac([air({ screenHeld: true })], JID)).toEqual({ kind: "send", hostId: "host_air", mac: "MacBook Air" });
+    expect(whyNot(air({ screenHeld: true }), JID)).toBeNull();
+  });
 });
 
 describe("whyNot for a group (mirrors the sender's _send)", () => {

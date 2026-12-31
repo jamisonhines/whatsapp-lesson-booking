@@ -416,6 +416,12 @@ describe("only the starts in settings.md", () => {
     expect(b.problems.join("\n")).toContain("Lesson l1 (Jan 22): start 10:22 is not 10:00, 12:00 or 15:00.");
     expect(b.slots[0].start).toBe("10:22");
   });
+  test("a lesson that is over or cancelled keeps an old start without a problem line; one still coming has it", () => {
+    const line = "Lesson l1 (Jan 22): start 09:00 is not 10:00, 12:00 or 15:00.";
+    const at = (status: Lesson["status"]) => pb("maya-torres-2027-01", v2([G1], [S({ date: "2027-01-22", start: "09:00", status })]));
+    for (const status of ["done", "paid", "cancelled"] as const) expect(at(status).problems).toEqual([]);
+    for (const status of ["requested", "offered", "booked"] as const) expect(at(status).problems).toEqual([line]);
+  });
   test("a usual start gets no problem line", () => {
     const b = pb("maya-torres-2027-01", v2([G1], [S({ start: "15:00" })]));
     expect(b.problems).toEqual([]);
@@ -559,4 +565,11 @@ describe("a lesson's handoff (commission)", () => {
     expect(b.slots[0].handoff).toBeUndefined();
     expect(b.partProblems).toEqual([`Lesson l1 (Jan 5): the commission can't be read. ${why}. Showing it as your own lesson.`]);
   });
+});
+
+test("format 2 with no slots line: a problem, as its lessons are lost; an empty list is none", () => {
+  const b = pb("maya-2027-01", MAYA.replace(/^slots: .*\n/m, ""));
+  expect(b.partProblems).toEqual(["The lessons are missing: the file has no slots line."]);
+  expect(b.problems).toEqual(b.partProblems);
+  expect(pb("maya-2027-01", v2([G1], [])).partProblems).toEqual([]);
 });

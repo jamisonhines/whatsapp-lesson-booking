@@ -1,5 +1,6 @@
-// One lesson on the Lessons tab. Closed: status dot, date, start time,
-// one person icon per person, sport. Tapped, it opens in place, stacked:
+// One lesson on the Lessons tab. Closed: status dot, date, start time (under a
+// day heading, the time range and no date), one person icon per person, sport.
+// Tapped, it opens in place, stacked:
 // status and sport (dropdowns), date and time, who is on it (one row each),
 // the price (a pencil opens one box for the whole lesson), the meeting point (a
 // pencil opens a box), another lesson the same day, and delete (two taps).
@@ -141,6 +142,10 @@ type CardProps = {
   /** settings.md's rules: the most people on a lesson, the price table. */
   rules: Rules;
   open: boolean;
+  /** Under a day heading: the closed card shows the time range in place of the date. */
+  inDay?: boolean;
+  /** The id of the day heading the card sits under. */
+  describedBy?: string;
   onToggle: () => void;
   save: Save;
   addPerson: (text: string, lessonId: string) => Promise<boolean>;
@@ -330,15 +335,15 @@ function Body({ lesson: l, money: m, row, rules, save, addPerson, onAdded, under
 }
 
 export function LessonCard(props: CardProps) {
-  const { lesson: l, open, onToggle } = props;
+  const { lesson: l, open, onToggle, inDay, describedBy, rules } = props;
   const cancelled = l.status === "cancelled";
   const people = l.guests.length;
   return (
-    <div id={`lesson-${l.id}`} className={cn("lc", open && "open")}>
-      <button type="button" className="lch" aria-expanded={open} onClick={onToggle}>
+    <div id={`lesson-${l.id}`} className={cn("lc", open && "open", inDay && "inday")}>
+      <button type="button" className="lch" aria-expanded={open} aria-describedby={describedBy} onClick={onToggle}>
         <span aria-hidden className="sd" data-st={l.status} />
-        <b className={cancelled ? "struck" : undefined}>{dateText(l)}</b>
-        <span className={cn("tm", cancelled && "struck")}>{l.start ?? "time not set"}</span>
+        {inDay ? null : <b className={cancelled ? "struck" : undefined}>{dateText(l)}</b>}
+        <span className={cn("tm", cancelled && "struck")}>{l.start === null ? "time not set" : inDay ? timeRange(l.start, rules.lessonMinutes) : l.start}</span>
         <span role="img" aria-label={plural(people, "person", "people")} className="pp">
           {l.guests.map((g) => (
             <I.pers key={g} />

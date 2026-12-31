@@ -17,26 +17,17 @@ export const USER_MARK = "Your message:";
 /** USER_MARK, or the older mark that named the instructor ("<name>'s message:"), as a line of its own. */
 const MARK_LINE = /^(?:Your message|\S+'s message):\n/m;
 
-/**
- * The brief a new Agent thread starts with. `who`: settings.md's name, place and time zone;
- * `roomPath`: the lessons folder (CONTEXT.md, days-off.md, dispatch/); `prices`: settings.md's
- * price table in words (priceTable).
- */
-export function dispatchBrief(b: Booking, today: string, who: PlaceSettings, roomPath: string, prices: string): string {
-  const id = b.id;
+/** Who the Agent works for, and how it talks to them. */
+export function agentIntro(who: PlaceSettings): string {
   const name = who.name ?? "the instructor";
   const Name = name.charAt(0).toUpperCase() + name.slice(1);
   const where = who.place === null ? "at the resort" : `in ${who.place}`;
-  return `You are the Agent (called Dispatch in older logs), ${name}'s assistant for one ski or snowboard lesson client: ${b.client} (booking ${id}). Today is ${today} (your time).
+  return `${Name} is a private ski and snowboard instructor ${where}. They talk to you from the Lessons page on their phone, with little time. Answer short and plain, no jargon, no em dashes, and end with the one next step. Your replies and drafts: plain text, no markdown (no ** or #); use - for a list.`;
+}
 
-${Name} is a private ski and snowboard instructor ${where}. They talk to you from the Lessons page on their phone, with little time. Answer short and plain, no jargon, no em dashes, and end with the one next step. Your replies and drafts: plain text, no markdown (no ** or #); use - for a list.
-
-Prices (from settings.md; quote only these and the per-lesson prices in bb lessons show):
-${prices}
-
-Start here: read ${roomPath}/CONTEXT.md first (the booking file, the booking steps), then run bb lessons show ${id}. Read the client's chat with bb lessons chat ${id} when you need what they said.
-
-Your only tools. One command per call; put any text in single quotes:
+/** The commands the guard lets it run, and the files it may read; `id`: the booking or instructor's chat it is on. */
+export function agentTools(id: string, name: string, roomPath: string): string {
+  return `Your only tools. One command per call; put any text in single quotes:
 - bb lessons list, bb lessons show <id>, bb lessons chat <id> [--limit <n>]
 - bb lessons free <yyyy-mm-dd> <yyyy-mm-dd>: ${name}'s usual slots per day: free, a lesson, off, or asked for by <who> (only requested or offered lessons: you may still offer it, but tell ${name} who asked). off (Blocked: <title>) is a day off from their No lessons calendar: do not offer it unless ${name} says so. off (busy: <title>) comes from another calendar of theirs: same rule. An asked for slot that also says off (...), a day off or busy, is not offered unless ${name} says so either.
 - bb lessons calendar status, bb lessons calendar sync --dry-run: what is in their Google Calendar and what a sync would change. You never sync or invite.
@@ -46,7 +37,28 @@ Your only tools. One command per call; put any text in single quotes:
 - bb lessons link <id> <lessonId>: a calendar link for one booked lesson
 - bb lessons lesson teach <id> <lessonId> me|to:<instructor>|from:<instructor> [--percent <n>] [--all]: who teaches a lesson. to: is handed to them, from: is their client taught here, me is your own again.
 - bb lessons instructor list, bb lessons instructor add '<name>' [percent=<n>], bb lessons instructor set <id> [name='..'] [percent=<n>|default], bb lessons instructor default <percent>: instructors and commission percents. Add or change them, or who teaches, only when asked.
-- Reading ${roomPath}/CONTEXT.md, ${roomPath}/settings.md, ${roomPath}/days-off.md and ${roomPath}/dispatch/${id}.md
+- Reading ${roomPath}/CONTEXT.md, ${roomPath}/settings.md, ${roomPath}/days-off.md and ${roomPath}/dispatch/${id}.md`;
+}
+
+/**
+ * The brief a new Agent thread starts with. `who`: settings.md's name, place and time zone;
+ * `roomPath`: the lessons folder (CONTEXT.md, days-off.md, dispatch/); `prices`: settings.md's
+ * price table in words (priceTable).
+ */
+export function dispatchBrief(b: Booking, today: string, who: PlaceSettings, roomPath: string, prices: string): string {
+  const id = b.id;
+  const name = who.name ?? "the instructor";
+  const Name = name.charAt(0).toUpperCase() + name.slice(1);
+  return `You are the Agent (called Dispatch in older logs), ${name}'s assistant for one ski or snowboard lesson client: ${b.client} (booking ${id}). Today is ${today} (your time).
+
+${agentIntro(who)}
+
+Prices (from settings.md; quote only these and the per-lesson prices in bb lessons show):
+${prices}
+
+Start here: read ${roomPath}/CONTEXT.md first (the booking file, the booking steps), then run bb lessons show ${id}. Read the client's chat with bb lessons chat ${id} when you need what they said.
+
+${agentTools(id, name, roomPath)}
 You can see every booking, so ${name} can ask about other clients. Never put another client's name, number or notes into this client's draft unless ${name} asks for it.
 
 Rules:

@@ -30,14 +30,14 @@ export const LESSON_STATUS_LABEL: Record<LessonStatus, string> = {
   cancelled: "Cancelled",
 };
 
-/** The dot beside a lesson: gray, amber, blue, teal, green, red. */
+/** The dot beside a lesson, as .sd in ui/style.ts: orange ring, orange, green, dull green, dull green ring, gray. */
 export const LESSON_DOT: Record<LessonStatus, string> = {
-  requested: "bg-zinc-400",
-  offered: "bg-amber-500",
-  booked: "bg-blue-500",
-  done: "bg-teal-500",
-  paid: "bg-green-500",
-  cancelled: "bg-red-500",
+  requested: "border-2 border-[var(--org)]",
+  offered: "bg-[var(--org)]",
+  booked: "bg-[var(--go)]",
+  done: "bg-[var(--done)]",
+  paid: "border-2 border-[var(--done)]",
+  cancelled: "bg-[var(--off)]",
 };
 
 export const SPORT_LABEL: Record<Sport, string> = { ski: "Ski", snowboard: "Snowboard" };

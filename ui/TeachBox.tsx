@@ -1,19 +1,22 @@
 // Who teaches one lesson, under its Price: you (your own client), an
-// instructor you handed it to (they collect and owe you a cut, in lime), or
-// you teach a client someone sent you (you owe them a cut, in orange). Mark
+// instructor you handed it to (they collect and owe you a cut), or
+// you teach a client someone sent you (you owe them a cut). Mark
 // received / Mark paid / Undo set the day it was settled. The pencil opens the
 // three choices, an instructor list (with "+ New instructor…" asked right
 // there) and the percent; Done saves, by default for the booking's other
 // lessons too. Styled by ui/style.ts (.cl, .ced).
-import { useId, useRef, useState } from "react";
+import { useContext, useId, useRef, useState } from "react";
 import type { Booking } from "../server";
 import { PERCENT_ERROR, isPercent, type Handoff, type Lesson } from "../src/booking";
 import { dayMonth } from "../src/board";
 import { lessonCut, signedCut } from "../src/commission";
 import { instructorName, percentFor, type InstructorBook } from "../src/instructors";
 import { sameHandler, setHandoff, type Part } from "../src/lessons";
+import type { ShareState } from "../src/share-rpc";
+import { lookAt } from "../src/their-times";
 import { I } from "./icons";
 import type { Save } from "./LessonCard";
+import { LessonRequests, RequestsContext, useTap } from "./Requests";
 import { cn } from "@/lib/utils";
 
 /** Adds an instructor by name; their id and the new book, or null when it was refused (the page says why). */
@@ -35,10 +38,18 @@ function withAdded(book: InstructorBook, added: InstructorBook | null): Instruct
   return { ...book, instructors: [...book.instructors, ...extra] };
 }
 
+/** ", looks open" when they look open for all these lessons, ", taken" when they are taken for any, else nothing. */
+function lookWords(share: ShareState | null, instructor: string, lessons: Lesson[]): string {
+  const looks = lessons.map((s) => lookAt(share?.theirs[instructor], s.date, s.start, share?.starts));
+  if (looks.includes("taken")) return ", taken";
+  return looks.every((look) => look === "open") ? ", looks open" : "";
+}
+
 function Editor({
   row,
   lesson: l,
   book,
+  share,
   save,
   onAddInstructor,
   onClose,
@@ -46,6 +57,7 @@ function Editor({
   row: Booking;
   lesson: Lesson;
   book: InstructorBook;
+  share: ShareState | null;
   save: Save;
   onAddInstructor: AddInstructor;
   onClose: () => void;
@@ -78,6 +90,8 @@ function Editor({
   const open = row.slots.filter((s) => s.id !== l.id && s.status !== "cancelled" && s.handoff?.settled === undefined);
   const others = open.length > 0;
   const kept = open.some((s) => !sameHandler(s.handoff, h));
+  // The lessons Done would hand over: one that stays with someone else says nothing about who is free.
+  const going = all ? [l, ...open.filter((s) => sameHandler(s.handoff, h))] : [l];
 
   const pickWho = (id: string) => {
     setError(null);
@@ -101,6 +115,19 @@ function Editor({
       setWho(out.id);
       setPct(String(percentFor(out.book, out.id)));
     });
+
+  const here = useContext(RequestsContext);
+  const asking = useTap(here);
+  // Only his own lesson, and only what is still to come.
+  const canAsk = here !== null && way === "out" && h === undefined && !row.sample && ["requested", "offered", "booked"].includes(l.status);
+  const askFirst = async () => {
+    if (who === "") return setError("Pick an instructor");
+    const percent = pct.trim() === "" ? Number.NaN : Number(pct);
+    if (!isPercent(percent)) return setError(PERCENT_ERROR);
+    setError(null);
+    const lessons = going.filter((s) => ["requested", "offered", "booked"].includes(s.status)).map((s) => s.id);
+    if (await asking.tap("request_ask", { id: row.id, lessons, instructor: who, percent })) here?.openChat(who);
+  };
 
   const done = async () => {
     let next: Handoff | null = null;
@@ -148,10 +175,10 @@ function Editor({
                   <option value="">Pick an instructor</option>
                   {known.instructors.map((i) => (
                     <option key={i.id} value={i.id}>
-                      {i.name}
+                      {c.way === "out" ? `${i.name}${lookWords(share, i.id, going)}` : i.name}
                     </option>
                   ))}
-                  {who !== "" && !listed ? <option value={who}>{who}</option> : null}
+                  {who !== "" && !listed ? <option value={who}>{instructorName(known, who)}</option> : null}
                   <option value={NEW}>+ New instructor…</option>
                 </select>
                 <label className="pin pct">
@@ -198,14 +225,22 @@ function Editor({
         </label>
       ) : null}
       {kept ? <p className="hint">Lessons with someone else stay as they are.</p> : null}
-      {error === null ? null : (
+      {error === null && asking.error === null ? null : (
         <p role="alert" className="cerr">
-          {error}
+          {error ?? asking.error}
         </p>
       )}
-      <button type="button" className="b go" disabled={pending} onClick={() => void done()}>
-        Done
-      </button>
+      <div className="rqb">
+        <button type="button" className="b go" disabled={pending || asking.pending} onClick={() => void done()}>
+          Done
+        </button>
+        {canAsk ? (
+          <button type="button" className="b" disabled={pending || asking.pending} onClick={() => void askFirst()}>
+            Ask first
+          </button>
+        ) : null}
+      </div>
+      {canAsk ? <p className="hint">Done hands it over now. Ask first writes a message asking if they are free; you read it and tap Send.</p> : null}
     </div>
   );
 }
@@ -214,6 +249,7 @@ export function TeachBox({
   row,
   lesson: l,
   book,
+  share = null,
   save,
   onAddInstructor,
   today,
@@ -222,6 +258,8 @@ export function TeachBox({
   row: Booking;
   lesson: Lesson;
   book: InstructorBook;
+  /** When the instructors look open (share_state). */
+  share?: ShareState | null;
   save: Save;
   onAddInstructor: AddInstructor;
   /** yyyy-mm-dd: the day Mark received / Mark paid records. */
@@ -282,7 +320,8 @@ export function TeachBox({
           </div>
         )}
       </div>
-      {editing ? <Editor row={row} lesson={l} book={book} save={save} onAddInstructor={onAddInstructor} onClose={() => setEditing(false)} /> : null}
+      <LessonRequests booking={row.id} lesson={l.id} />
+      {editing ? <Editor row={row} lesson={l} book={book} share={share} save={save} onAddInstructor={onAddInstructor} onClose={() => setEditing(false)} /> : null}
     </>
   );
 }

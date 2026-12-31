@@ -687,6 +687,31 @@ class DryProofNeedsAVerifiedClearTest(AgentCase):
         entry = json.loads(common.state_path(self.home).read_text())["proven"][-1]
         self.assertEqual(entry["send_id"], "41", "the proving dry run's id")
 
+    def trial_dry(self, ops, sid="41"):
+        ops.version = self.UNPROVEN
+        return self.handle(self.put(dict(ph.job(send_id=sid), dry=True, trial=True)), ops)
+
+    def test_trial_dry_stop_never_proves_version(self):
+        """A repair's trial: the clean dry run of the control below, marked trial, proves
+        nothing; the same job without the mark, on the same state file, then proves."""
+        ops = AgentOps()
+        with self.assertLogs(level="INFO") as logs:
+            res = self.trial_dry(ops)
+        self.assert_run_unchanged(res, ops)
+        self.assert_other_steps_ok(res)
+        self.assertIs(step(res, "clear")["ok"], True)
+        self.assertIn("job 41: trial, version not proven", "\n".join(logs.output))
+        self.assertEqual(self.proven_versions(), [ph.WA_VERSION], "the state file is as it was")
+        self.assertFalse(vguard.is_proven(common.state_path(self.home), self.UNPROVEN))
+        self.dry(AgentOps(), "42")
+        self.assertTrue(vguard.is_proven(common.state_path(self.home), self.UNPROVEN))
+
+    def test_trial_runs_every_dry_step(self):
+        trial = self.trial_dry(AgentOps())
+        self.fresh_home()
+        plain, _ = self.dry(AgentOps())
+        self.assertEqual(steps(trial), steps(plain))
+
     def test_dry_proof_refused_on_any_failed_step(self):
         """Review of the m-3 proof round (survivors B3, B9, B10), pins 3 proof round (S1, S2): the
         agent records a dry proof only when EVERY step is ok, so a clear that fails for any code

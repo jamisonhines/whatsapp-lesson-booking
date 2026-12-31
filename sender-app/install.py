@@ -5,6 +5,8 @@
     /usr/bin/python3 -I -B install.py allow <jid> [...]  (back to a list)
     /usr/bin/python3 -I -B install.py allow-groups       (any group; needs allow-all first; only on the instructor's OK)
     /usr/bin/python3 -I -B install.py no-groups          (groups off again)
+    /usr/bin/python3 -I -B install.py --allow <jid> --spare     (this Mac is a spare one: the Air)
+    /usr/bin/python3 -I -B install.py --allow <jid> --no-spare  (not spare again)
 
 The sender half of the earlier whatsapp-board installer (efb0885), cut down:
 - builds "Lessons Sender.app" here and copies it into ~/Applications, unless the same build is
@@ -12,7 +14,9 @@ The sender half of the earlier whatsapp-board installer (efb0885), cut down:
   replaces it and macOS drops its grants: the report says so;
 - copies the code into ~/Library/Application Support/lessons-sender/code (owner-only; the
   previous version kept once as code.prev);
-- writes config.json once (never overwritten by an install; `allow` and `allow-all` change it);
+- writes config.json once (never overwritten by an install; `allow` and `allow-all` change it;
+  --spare sets `spare: true` in it, --no-spare removes the key, a plain install keeps it as it
+  is: on a spare Mac the sender may quit and reopen WhatsApp, never on a Mac someone uses);
 - writes the LaunchAgent and loads, reloads or restarts only what changed.
 Nothing needs admin rights.
 """
@@ -225,16 +229,54 @@ def run_launchctl(args, exe: str = "/bin/launchctl", timeout: float = LAUNCHCTL_
         return 124
 
 
-def install(src: Path, home: Path, *, allow_jids, uid: int | None = None, launchctl=run_launchctl) -> dict:
+def _existing_config(path: Path, spare):
+    """The config.json already there, read and validated with the spare change made (spare
+    True: the key set, False: removed, None: as it is), before anything is installed: a bad
+    one refuses the install with nothing written. (there, to_write): there False when there
+    is none; to_write the validated config when the spare change alters it, else None."""
+    from sender.common import ConfigError, validate_config
+    if not os.path.lexists(path):
+        return False, None
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        raise InstallError(f"{path.name} is not a plain file: {path}")
+    try:
+        cur = json.loads(path.read_text())
+    except (OSError, ValueError) as e:
+        raise InstallError(f"can't read config.json: {e}")
+    if not isinstance(cur, dict):
+        raise InstallError("config.json is not an object")
+    new = cur if spare is None else {**cur, "spare": True} if spare else \
+        {k: v for k, v in cur.items() if k != "spare"}
+    try:
+        cfg = validate_config(new)
+    except ConfigError as e:
+        raise InstallError(f"sender config: {e}")
+    return True, (None if new == cur else cfg)
+
+
+def install(src: Path, home: Path, *, allow_jids, uid: int | None = None, launchctl=run_launchctl,
+            spare=None) -> dict:
+    """spare: True (--spare) sets config.json's spare key, False (--no-spare) removes it, None
+    keeps the config as it is."""
     uid = os.getuid() if uid is None else uid
     cfg = sender_config(allow_jids)  # first: a bad JID writes nothing
+    if spare is True:
+        cfg["spare"] = True
+    conf = Path(home) / SUPPORT_REL / "config.json"
+    there, change = _existing_config(conf, spare)  # a bad one refuses before any install
     rep = {"app": None, "code": None, "config": None, "plist": None, "launchctl": [], "failed": []}
     rep["app"] = install_app(home, uid)
     rep["code"] = install_code(Path(src), Path(home), uid)
     sup = Path(home) / SUPPORT_REL
     for sub in ("jobs", "results"):
         _check_dir(sup / sub, uid, private=True)
-    rep["config"] = _write_json(sup / "config.json", cfg, exclusive=True)
+    if not there:
+        rep["config"] = _write_json(sup / "config.json", cfg, exclusive=True)
+    elif change is None:
+        rep["config"] = "kept"
+    else:
+        rep["config"] = _write_json(sup / "config.json", change, exclusive=False)
     _check_dir(Path(home) / "Library/Logs", uid)
     agents = _check_dir(Path(home) / "Library/LaunchAgents", uid)
     path = agents / f"{LABEL}.plist"
@@ -252,7 +294,7 @@ def install(src: Path, home: Path, *, allow_jids, uid: int | None = None, launch
     elif rep["plist"] != "unchanged" or rep["app"] != "kept":
         do("bootout", f"{domain}/{LABEL}")
         do("bootstrap", domain, str(path))
-    elif rep["code"] != "unchanged":
+    elif rep["code"] != "unchanged" or rep["config"] == "changed":
         do("kickstart", "-k", f"{domain}/{LABEL}")
     return rep
 
@@ -266,8 +308,9 @@ def set_allow(home: Path, allow_jids, *, uid: int | None = None, launchctl=run_l
         cur = json.loads((sup / "config.json").read_text())
     except (OSError, ValueError):
         cur = {}
-    if isinstance(cur, dict) and cur.get("create") is True:
-        cfg = {**cfg, "create": True}  # the create switch is separate: allow/allow-all keep it
+    for key in ("create", "spare"):  # separate switches: allow/allow-all keep them
+        if isinstance(cur, dict) and cur.get(key) is True:
+            cfg = {**cfg, key: True}
     _write_json(sup / "config.json", cfg, exclusive=False)
     launchctl(["kickstart", "-k", f"gui/{uid}/{LABEL}"])
     return "changed"
@@ -340,9 +383,16 @@ def main(argv=None) -> int:
     ap.add_argument("command", nargs="?", choices=COMMANDS, default="install")
     ap.add_argument("jids", nargs="*")
     ap.add_argument("--allow", action="append", default=[], help="a chat JID the sender may send to")
+    sp = ap.add_mutually_exclusive_group()
+    sp.add_argument("--spare", dest="spare", action="store_const", const=True, default=None,
+                    help="this Mac is a spare one (the Air): the sender may quit and reopen WhatsApp")
+    sp.add_argument("--no-spare", dest="spare", action="store_const", const=False,
+                    help="this Mac is not spare: WhatsApp is never quit")
     a = ap.parse_args(argv)
     home = Path.home()
     try:
+        if a.spare is not None and a.command != "install":
+            raise InstallError("--spare and --no-spare go with the install only")
         if a.command == "allow-all":
             set_allow(home, None)
             print("config: any chat")
@@ -364,7 +414,7 @@ def main(argv=None) -> int:
         else:
             if not a.allow:
                 raise InstallError("give at least one --allow <jid> (the test chat)")
-            print(describe(install(SRC_ROOT, home, allow_jids=a.allow)))
+            print(describe(install(SRC_ROOT, home, allow_jids=a.allow, spare=a.spare)))
     except InstallError as e:
         print(f"refused: {e}", file=sys.stderr)
         return 2

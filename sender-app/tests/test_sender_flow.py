@@ -20,8 +20,9 @@ SEND_PATH = [0, 1, 6]
 MIC_PATH = [0, 1, 8]
 OLD = "an older draft WhatsApp still holds"
 NO_VALUE = -25212
-FLOW = ["app_running", "db_baseline", "open_chat", "contents", "fill", "wake", "header_check",
-        "contents_filled", "contents_press", "pre_press", "send", "db_confirm"]
+# stray: the stray screen fix right before the open-chat ladder (sender._stray, Task 6)
+FLOW = ["app_running", "db_baseline", "stray", "open_chat", "contents", "fill", "wake",
+        "header_check", "contents_filled", "contents_press", "pre_press", "send", "db_confirm"]
 
 
 def list_only_tree(rows=1):
@@ -589,6 +590,14 @@ class FillCatalystBoxTest(unittest.TestCase):
                          (False, "box_unreadable"))
         self.assertNotIn("set_text", names(ops))
         assert_no_press(self, ops, res, "box_not_empty")
+
+    def test_a_dry_run_says_that_the_box_could_not_be_read(self):
+        # The daily check sorts by the run's code: a draft is a person's to clear, this is not.
+        for kw, code in ((dict(value_err=-25204), "box_unreadable"), (dict(nchars_when_empty=3), "box_not_empty")):
+            with self.subTest(code=code):
+                ops = CatalystWa(value="", **kw)
+                res = run(ops, job=dict(ph.job(), dry=True))
+                assert_no_press(self, ops, res, code)
 
     def test_fill_rechecks_emptiness_on_the_live_box(self):
         class Race(CatalystWa):

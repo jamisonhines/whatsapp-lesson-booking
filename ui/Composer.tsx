@@ -13,7 +13,8 @@ import { useEffect, useRef, useState } from "react";
 import type { Booking, DraftJob } from "../server";
 import type { Rpc } from "../app";
 import { CHANGED_MEANWHILE, isSafeId } from "../src/booking";
-import { replyLabel } from "../src/chat";
+import { isInstructorChat } from "../src/instructor-chat";
+import { replyLabel, type ChatMessage } from "../src/chat";
 import { GONE_CHAT_NAME, draftChatGone, type ChatTab } from "../src/chats";
 import { waLink } from "../src/wa-link";
 import { cn } from "@/lib/utils";
@@ -78,6 +79,8 @@ export function Composer({
   onPick,
   saveFirst,
   off = false,
+  onSent,
+  messages,
 }: {
   row: Booking;
   rpc: Rpc;
@@ -99,6 +102,10 @@ export function Composer({
   saveFirst?: React.MutableRefObject<(() => Promise<boolean> | null) | null>;
   /** No Mac is set to read WhatsApp from: no Send and no Mac check; Copy text and Open in WhatsApp instead. */
   off?: boolean;
+  /** Hears that a message was sent. */
+  onSent?: () => void;
+  /** The open chat as last read: a sent message is not shown twice. */
+  messages?: ChatMessage[];
 }) {
   const elsewhere = draftElsewhere(row, tabs, tab);
   /** What the box holds when the instructor isn't typing: the draft on its own chat's tab, else nothing. */
@@ -203,7 +210,7 @@ export function Composer({
     };
   });
 
-  const s = useSend(row, rpc, refetch, !row.sample && !locked && !off, tab);
+  const s = useSend(row, rpc, refetch, !row.sample && !locked && !off, tab, onSent);
   const sendable = s.check?.available?.kind === "send" || s.check?.available?.kind === "ask";
   const heardSendable = useRef(onSendable);
   heardSendable.current = onSendable;
@@ -322,7 +329,7 @@ export function Composer({
         <div role="menu" aria-label="More" className="absolute bottom-[calc(100%+6px)] left-2 z-10 w-[min(300px,calc(100%-16px))] rounded-2xl border border-border bg-popover p-1.5 text-popover-foreground shadow-xl">
           <button type="button" role="menuitem" className={cn(MENU_ITEM, "hover:bg-muted")} disabled={running || locked} onClick={aiDraft}>
             <Item
-              color="bg-violet-500/15 text-violet-700 dark:text-violet-300"
+              color="bg-secondary"
               icon={svg(<path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z" />)}
               title="AI draft"
               sub="Write a reply from this chat"
@@ -340,10 +347,10 @@ export function Composer({
             }}
           >
             <Item
-              color="bg-sky-500/15 text-sky-700 dark:text-sky-300"
+              color="bg-secondary"
               icon={<RobotIcon />}
               title="Agent"
-              sub="Ask about this client or tell it what changed"
+              sub={isInstructorChat(row.id) ? "Ask about this chat or have it fill in the lessons" : "Ask about this client or tell it what changed"}
             />
           </button>
           {link === null ? (
@@ -408,7 +415,7 @@ export function Composer({
         </div>
       )}
 
-      <SendNotes s={s} row={row} timeZone={timeZone} onChecked={(id) => void s.checked(id)} onConfirm={(hostId) => s.confirm(hostId)} onCopy={group || off ? () => void copy() : undefined} />
+      <SendNotes s={s} row={row} messages={messages} timeZone={timeZone} onChecked={(id) => void s.checked(id)} onConfirm={(hostId) => s.confirm(hostId)} onCopy={group || off ? () => void copy() : undefined} />
 
       <div className="flex items-end gap-2">
         <div className="flex min-w-0 flex-1 items-end gap-1 rounded-3xl border border-border bg-background py-1 pl-1 pr-1.5">

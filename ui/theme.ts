@@ -1,6 +1,6 @@
 // The Tailwind color variables, set again on the page's root, so every bg-card,
 // bg-muted, border-border and text-muted-foreground below it follows. The values
-// are ui/style.ts's palette (--pane, --card, --band, --raised, --line, --ink,
+// are ui/style.ts's palette (--pane, --card, --raised, --line, --ink,
 // --quiet, --go, --on-go): cream in light mode, warm grays in dark mode.
 const LIGHT = [
   "[--background:#f4eee3]",
@@ -20,24 +20,14 @@ const LIGHT = [
   "[--dot:#26231f1c]",
   "[--bubble-in:#fcfaf6]",
   "[--bubble-out:#e3f0c8]",
-  // Calendar and Timeline slot colors (round 2e): bar colors, then row fills and their text.
+  // Calendar and Timeline slot colors: bar colors, and the text on a booked row. Orange is style.ts's --org.
   "[--slot-free:#26231f40]",
-  "[--slot-requested:#e8822e]",
-  "[--slot-offered:#b8915a]",
   "[--slot-booked:#3d6e14]",
   "[--slot-booked-fg:#fcfaf6]",
-  "[--slot-done:#9fb37f]",
-  "[--slot-paid:#cfc7b8]",
+  "[--slot-done:#8fa569]",
+  "[--slot-paid:#bccaa2]",
   "[--slot-away-a:#e2dacb]",
   "[--slot-away-b:#ebe4d7]",
-  "[--slot-requested-row:#e8822e24]",
-  "[--slot-requested-ink:#8a4a10]",
-  "[--slot-offered-row:#b8915a2e]",
-  "[--slot-offered-ink:#6b5226]",
-  "[--slot-done-row:#dfe8cf]",
-  "[--slot-done-ink:#2f4a14]",
-  "[--slot-paid-row:#e2dacb]",
-  "[--slot-paid-ink:#5f584c]",
 ];
 const DARK = [
   "dark:[--background:#2b2926]",
@@ -58,22 +48,12 @@ const DARK = [
   "dark:[--bubble-in:#45413b]",
   "dark:[--bubble-out:#3d4a26]",
   "dark:[--slot-free:#ece7dc40]",
-  "dark:[--slot-requested:#e8822e]",
-  "dark:[--slot-offered:#d8b783]",
   "dark:[--slot-booked:#c4f060]",
   "dark:[--slot-booked-fg:#1f2412]",
-  "dark:[--slot-done:#6f7a5c]",
-  "dark:[--slot-paid:#4b443b]",
+  "dark:[--slot-done:#6f8640]",
+  "dark:[--slot-paid:#4b5638]",
   "dark:[--slot-away-a:#45413b]",
   "dark:[--slot-away-b:#2b2926]",
-  "dark:[--slot-requested-row:#e8822e2e]",
-  "dark:[--slot-requested-ink:#f3a462]",
-  "dark:[--slot-offered-row:#d8b7832e]",
-  "dark:[--slot-offered-ink:#e6cc9a]",
-  "dark:[--slot-done-row:#3d4a26]",
-  "dark:[--slot-done-ink:#d9ff86]",
-  "dark:[--slot-paid-row:#37342f]",
-  "dark:[--slot-paid-ink:#b3ac9f]",
 ];
 
 /** Classes for the page root. */

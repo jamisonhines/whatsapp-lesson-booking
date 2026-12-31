@@ -756,6 +756,10 @@ describe("chat tabs (2f)", () => {
     fireEvent.click(screen.getByRole("button", { name: "More for this group" }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Unlink this group" }));
     const ask = screen.getByRole("alertdialog", { name: "Unlink Zermatt Jan?" });
+    // The chat strip folds with the booking's header; the question holds it open, and it is not part of the strip's row.
+    const strip = screen.getByRole("tablist", { name: "Chats" }).closest(".navi")!;
+    expect(strip.hasAttribute("data-keepnav")).toBe(true);
+    expect(screen.getByRole("textbox", { name: "Message" }).closest(".navi")).toBeNull();
     fireEvent.click(within(ask).getByRole("button", { name: "Unlink" }));
     await waitFor(() => expect(call).toHaveBeenCalledWith("group_unlink", { id: "maya-torres-2027-01", chat: "c1" }));
     expect(await screen.findByText("There is a draft for this group")).toBeTruthy();
@@ -763,6 +767,7 @@ describe("chat tabs (2f)", () => {
     await waitFor(() => expect(call).toHaveBeenCalledWith("group_unlink", { id: "maya-torres-2027-01", chat: "c1", force: true }));
     await waitFor(() => expect(refetch).toHaveBeenCalled());
     expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(strip.hasAttribute("data-keepnav")).toBe(false);
   });
 
   test("switching from a not-found group tab to a person tab clears the group's note; a late read for the group is dropped", async () => {

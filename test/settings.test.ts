@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
-import { AUTO_DEFAULTS, pairLabel, parseAutoDrafts, parseOneDayPerWeek, parseSettings, resolveFile, syncState } from "../src/settings";
+import { AUTO_DEFAULTS, HEALTH_DEFAULTS, pairLabel, parseAutoDrafts, parseHealthCheck, parseOneDayPerWeek, parseRepairBlock, parseSettings, REPAIR_DEFAULTS, resolveFile, syncState, testNumberProblem } from "../src/settings";
+import { TEST_NUMBER_MISSING, TEST_NUMBER_OTHER } from "../src/send-words";
 
 const SAMPLE = `---\nname: Alex\nplace: Zermatt\ntime_zone: Asia/Dubai\ncalendar:\n  connector: gws\n  account: /home/x/.config/gws\n  calendar_id: abc@group.calendar.google.com\n  busy_calendars: [primary, life@group.calendar.google.com]\n  all_day_blocks: [primary]\n  color_id: null\nconfirm_hours: 24\n---\n\n# Settings\n`;
 
@@ -207,6 +208,168 @@ describe("parseAutoDrafts", () => {
   });
   test("a bad block leaves calendar sync alone", () => {
     expect(parseSettings(md("  on: yes-please\n  quiet_minutes: 0\n"), "UTC").problems).toEqual([]);
+  });
+});
+
+describe("parseHealthCheck", () => {
+  const md = (body: string) => `---\nhealth_check:\n${body}---\n`;
+  const FULL = '  on: true\n  booking: your-test-booking\n  number: "+44 7700 900123"\n  macs: [air, pro]\n  from: "06:00"\n  until: "22:00"\n';
+  const NEEDS = "health_check on: true needs a booking and macs.";
+
+  test("reads every setting", () => {
+    expect(parseHealthCheck(md(FULL))).toEqual({
+      health: { on: true, booking: "your-test-booking", number: "447700900123", macs: ["air", "pro"], from: "06:00", until: "22:00" },
+      problems: [],
+      present: true,
+    });
+  });
+  test.each(["", "---\nname: Alex\n---\n", "---\n: [\n---\n"])("no file or no block: off, no problem (%j)", (text) => {
+    expect(parseHealthCheck(text)).toEqual({ health: HEALTH_DEFAULTS, problems: [], present: false });
+  });
+  test("from and until may be left out", () => {
+    const r = parseHealthCheck(md("  on: true\n  booking: test-ben\n  macs: [air]\n"));
+    expect(r.health).toEqual({ on: true, booking: "test-ben", number: null, macs: ["air"], from: "06:00", until: "22:00" });
+    expect(r.problems).toEqual([]);
+  });
+  test("a block that is not a list of settings is one problem", () => {
+    expect(parseHealthCheck("---\nhealth_check: yes please\n---\n")).toEqual({
+      health: HEALTH_DEFAULTS,
+      problems: ["health_check must be a list of settings, one per line."],
+      present: true,
+    });
+  });
+  const ON = "health_check on must be true or false.";
+  const BOOKING = "health_check booking must be a booking id, like your-test-booking.";
+  const NUMBER = 'health_check number must be a WhatsApp number in quotes, with + and the country code, like "+44 7700 900123".';
+  const MACS = "health_check macs must be a list of Mac names, like [air, pro].";
+  const FROM = 'health_check from must be a time in quotes, like "06:00".';
+  const UNTIL = 'health_check until must be a time in quotes, like "22:00".';
+  test.each([
+    ["on: yes-please", ON],
+    ["booking: Not An Id", BOOKING],
+    ["booking: 3", BOOKING],
+    ["number: +447700900123", NUMBER],
+    ['number: "07700 900123"', NUMBER],
+    ['number: "+44"', NUMBER],
+    ['number: ""', NUMBER],
+    ["macs: air", MACS],
+    ["macs: []", MACS],
+    ['macs: [air, ""]', MACS],
+    ["macs: [a, b, c, d, e]", MACS],
+    [`macs: [${"a".repeat(61)}]`, MACS],
+    ["from: 6", FROM],
+    ['from: "6:00"', FROM],
+    ['until: "24:00"', UNTIL],
+  ])("a bad value is one problem line and keeps the check off: %s", (line, problem) => {
+    const key = line.slice(0, line.indexOf(":") + 1);
+    const lines = FULL.split("\n").filter((l) => l !== "" && !l.trim().startsWith(key));
+    const r = parseHealthCheck(md([...lines, `  ${line}`, ""].join("\n")));
+    expect(r.problems).toEqual([problem]);
+    expect(r.health.on).toBe(false);
+  });
+  test("the number is its digits, whatever the spacing; a bad one is never the same as none", () => {
+    for (const n of ["+44 7700 900123", "+447700900123", " +44 (7700) 900-123 ", "0044 7700 900123"]) expect(parseHealthCheck(md(`  number: ${JSON.stringify(n)}\n`))).toMatchObject({ health: { number: "447700900123" }, problems: [] });
+    expect(parseHealthCheck(md("  number: 7\n")).health.number).toBe("");
+    expect(testNumberProblem(null, "447700900123", false)).toBeNull();
+    expect(testNumberProblem(null, "447700900123", true)).toBe(TEST_NUMBER_MISSING);
+    for (const needed of [true, false]) {
+      expect(testNumberProblem("447700900123", "447700900123", needed)).toBeNull();
+      for (const [own, client] of [["447700900123", "447700900124"], ["447700900123", null], ["", "447700900123"], ["", null], ["", ""]] as const) expect(testNumberProblem(own, client, needed)).toBe(TEST_NUMBER_OTHER);
+    }
+  });
+  test("a bad until does not also complain about the order", () => {
+    expect(parseHealthCheck(md('  from: "23:00"\n  until: 6\n')).problems).toEqual([UNTIL]);
+  });
+  test("four macs of 60 characters are kept", () => {
+    const names = ["a", "b", "c", "d"].map((c) => c.repeat(60));
+    expect(parseHealthCheck(md(`  macs: [${names.join(", ")}]\n`)).health.macs).toEqual(names);
+  });
+  test.each(["  on: true\n  macs: [air]\n", "  on: true\n  booking: test-ben\n", "  on: true\n"])("on with no booking or no macs is refused (%#)", (body) => {
+    const r = parseHealthCheck(md(body));
+    expect(r.problems).toEqual([NEEDS]);
+    expect(r.health.on).toBe(false);
+  });
+  test.each(['  from: "22:00"\n  until: "06:00"\n', '  from: "09:00"\n  until: "09:00"\n', '  from: "23:00"\n'])("from after until is refused (%#)", (times) => {
+    const r = parseHealthCheck(md(`  on: true\n  booking: test-ben\n  macs: [air]\n${times}`));
+    expect(r.problems).toEqual(["health_check from must be before until."]);
+    expect(r.health.on).toBe(false);
+  });
+  test("a bad block leaves calendar sync and auto drafts alone", () => {
+    const text = "---\ntime_zone: Asia/Dubai\nhealth_check:\n  on: yes-please\n---\n";
+    expect(parseHealthCheck(text).problems).toHaveLength(1);
+    expect(parseSettings(text, "UTC").problems).toEqual([]);
+    expect(parseAutoDrafts(text).problems).toEqual([]);
+  });
+});
+
+describe("parseRepairBlock", () => {
+  const HOME = "/home/x";
+  const md = (body: string) => `---\nrepair:\n${body}---\n`;
+  const FULL = "  on: true\n  repo: ~/Projects/bb-plugin-lessons\n  per_day: 3\n  tell: push\n  scan: ~/tools/scan.py\n";
+  const REPO = "repair repo must be the full path of the plugin's folder, like ~/Projects/bb-plugin-lessons.";
+  const SCAN = "repair scan must be the full path of a scan script, or left out.";
+
+  test("reads every setting", () => {
+    expect(parseRepairBlock(md(FULL), HOME)).toEqual({
+      repair: { on: true, repo: "/home/x/Projects/bb-plugin-lessons", perDay: 3, tell: "push", scan: "/home/x/tools/scan.py" },
+      problems: [],
+      present: true,
+    });
+    expect(parseRepairBlock(md("  on: true\n  repo: /srv/plugin\n  per_day: 1\n  tell: notices\n"), HOME).repair).toEqual({ on: true, repo: "/srv/plugin", perDay: 1, tell: "notices", scan: null });
+  });
+
+  test("no file or no block: off, no problem", () => {
+    for (const text of ["", "---\nname: Alex\n---\n"]) {
+      expect(parseRepairBlock(text, HOME)).toEqual({ repair: REPAIR_DEFAULTS, problems: [], present: false });
+    }
+    // A slash at the end is not another folder (A10).
+    for (const repo of ["~/Projects/bb-plugin-lessons/", "/home/x/Projects/bb-plugin-lessons//"]) expect(parseRepairBlock(md(`  on: true\n  repo: ${repo}\n`), "/home/x").repair.repo).toBe("/home/x/Projects/bb-plugin-lessons");
+    expect(REPAIR_DEFAULTS).toEqual({ on: false, repo: null, perDay: 3, tell: "push", scan: null });
+  });
+
+  test("a file that can't be read is left to parseSettings", () => {
+    expect(parseRepairBlock("---\nrepair: [\n---\n", HOME)).toEqual({ repair: REPAIR_DEFAULTS, problems: [], present: false });
+  });
+
+  test.each([
+    ["on: yes please", "repair on must be true or false."],
+    ["on: yes", "repair on must be true or false."],
+    ["per_day: 5", "repair per_day must be a whole number from 1 to 3."],
+    ["per_day: 0", "repair per_day must be a whole number from 1 to 3."],
+    ["per_day: 1.5", "repair per_day must be a whole number from 1 to 3."],
+    ["tell: phone", "repair tell must be push or notices."],
+    ["repo: relative/path", REPO],
+    ["repo: 7", REPO],
+    [`repo: /a/it's`, REPO],
+    [`repo: '/a/"b"'`, REPO],
+    ["repo: /a\\b", REPO],
+    [`repo: "/a\\nb"`, REPO],
+    ["scan: scan.py", SCAN],
+    ["repo: /a/$HOME", REPO],
+    ["repo: '/a/`b`'", REPO],
+    ["scan: /a/$b.py", SCAN],
+    ["scan: '/a/`b`.py'", SCAN],
+  ])("a bad value is one problem line and keeps repair off: %s", (line, problem) => {
+    const lines = ["  on: true", "  repo: /srv/plugin"].filter((l) => l.split(":")[0].trim() !== line.split(":")[0]);
+    const r = parseRepairBlock(md([...lines, `  ${line}`, ""].join("\n")), HOME);
+    expect(r.problems).toEqual([problem]);
+    expect(r.repair.on).toBe(false);
+  });
+
+  test("a block that is not a list is one problem line", () => {
+    expect(parseRepairBlock("---\nrepair: yes please\n---\n", HOME)).toEqual({ repair: REPAIR_DEFAULTS, problems: ["repair must be a list of settings, one per line."], present: true });
+  });
+
+  test("on with no repo is refused", () => {
+    const r = parseRepairBlock(md("  on: true\n"), HOME);
+    expect(r.problems).toEqual(["repair on: true needs a repo."]);
+    expect(r.repair.on).toBe(false);
+  });
+
+  test("a bad repair block leaves health_check alone", () => {
+    const text = "---\nhealth_check:\n  on: true\n  booking: test-ben\n  macs: [air]\nrepair:\n  on: true\n  per_day: 9\n---\n";
+    expect(parseRepairBlock(text, HOME).problems).not.toEqual([]);
+    expect(parseHealthCheck(text)).toMatchObject({ health: { on: true }, problems: [] });
   });
 });
 

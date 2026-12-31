@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import type { ChatView } from "../server";
 import type { Rpc } from "../app";
 import { KIND_LABEL, type ChatMessage } from "../src/chat";
+import type { Special } from "./Requests";
 import { CHAT_BG } from "./theme";
 import { cn } from "@/lib/utils";
 
@@ -72,7 +73,7 @@ export function useChat(rpc: Rpc, id: string, chat?: string) {
 
 const TAP_BUTTON = "flex min-h-10 items-center gap-1.5 rounded-full border border-border bg-popover px-3.5 text-sm font-medium text-popover-foreground shadow-md";
 
-function Bubble({ m, clock, open, onTap, onReply, onAiReply }: { m: ChatMessage; clock: Intl.DateTimeFormat; open: boolean; onTap?: () => void; onReply?: () => void; onAiReply?: () => void }) {
+function Bubble({ m, them, clock, open, onTap, onReply, onAiReply, under }: { under?: React.ReactNode; m: ChatMessage; them: string; clock: Intl.DateTimeFormat; open: boolean; onTap?: () => void; onReply?: () => void; onAiReply?: () => void }) {
   const label = m.kind === "text" ? null : KIND_LABEL[m.kind];
   return (
     <li data-kind={m.fromMe ? "mine" : "theirs"} className={cn("flex flex-col", m.fromMe ? "items-end" : "items-start")}>
@@ -85,7 +86,7 @@ function Bubble({ m, clock, open, onTap, onReply, onAiReply }: { m: ChatMessage;
           open && "ring-2 ring-primary/60",
         )}
       >
-        <span className="sr-only">{m.fromMe ? "You: " : m.author ? `${m.author}: ` : "Client: "}</span>
+        <span className="sr-only">{m.fromMe ? "You: " : `${m.author || them}: `}</span>
         {m.fromMe || !m.author ? null : (
           <span data-author className={cn("block truncate text-[13px] font-semibold", writerColor(m.author))}>
             {m.author}
@@ -106,7 +107,7 @@ function Bubble({ m, clock, open, onTap, onReply, onAiReply }: { m: ChatMessage;
           </button>
           {onAiReply === undefined ? null : (
             <button type="button" onClick={onAiReply} className={TAP_BUTTON}>
-              <svg aria-hidden viewBox="0 0 24 24" className="size-4 text-violet-600 dark:text-violet-300" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <svg aria-hidden viewBox="0 0 24 24" className="size-4 text-muted-foreground" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8z" />
               </svg>
               AI reply
@@ -114,6 +115,7 @@ function Bubble({ m, clock, open, onTap, onReply, onAiReply }: { m: ChatMessage;
           )}
         </div>
       ) : null}
+      {under}
     </li>
   );
 }
@@ -140,10 +142,15 @@ export function ChatMessages({
   group = false,
   startsChat = false,
   madeAt = null,
+  them = "Client",
   onReply,
   onAiReply,
   onView,
+  special,
+  readAgain,
 }: {
+  /** Read out before a message with no writer's name on it. */
+  them?: string;
   rpc: Rpc;
   /** settings.md's time zone: every time and day shown. */
   timeZone: string;
@@ -157,8 +164,19 @@ export function ChatMessages({
   onReply?: (m: ChatMessage) => void;
   onAiReply?: (m: ChatMessage) => void;
   onView?: (view: ChatView) => void;
+  /** A lesson request between instructors: a card in place of the bubble, or a line under it. */
+  special?: Special;
+  /** Set to this chat's "read again", for after a send. */
+  readAgain?: React.MutableRefObject<(() => void) | null>;
 }) {
   const { load, read } = useChat(rpc, id, chat);
+  useEffect(() => {
+    if (readAgain === undefined) return;
+    readAgain.current = read;
+    return () => {
+      if (readAgain.current === read) readAgain.current = null;
+    };
+  }, [readAgain, read]);
   const clock = useMemo(() => timeFmt(timeZone), [timeZone]);
   const days = useMemo(() => dayFmt(timeZone), [timeZone]);
   const heard = useRef(onView);
@@ -178,7 +196,18 @@ export function ChatMessages({
   const box = useRef<HTMLDivElement>(null);
   const view = load.state === "failed" ? null : load.view;
   useLayoutEffect(() => {
-    if (box.current !== null) box.current.scrollTop = box.current.scrollHeight;
+    const el = box.current;
+    if (el === null) return;
+    el.scrollTop = el.scrollHeight;
+    // Read while another tab is open, it has no height yet: it goes to the newest message once it is shown.
+    if (el.clientHeight > 0 || typeof ResizeObserver === "undefined") return;
+    const shown = new ResizeObserver(() => {
+      if (el.clientHeight === 0) return;
+      el.scrollTop = el.scrollHeight;
+      shown.disconnect();
+    });
+    shown.observe(el);
+    return () => shown.disconnect();
   }, [view]);
 
   const items: React.ReactNode[] = [];
@@ -194,10 +223,21 @@ export function ChatMessages({
           </li>,
         );
       }
+      const extra = special?.(m, view.messages, fmt(clock, m.at)) ?? null;
+      if (extra?.card !== undefined) {
+        items.push(
+          <li key={m.id} data-kind={m.fromMe ? "mine" : "theirs"} className={cn("flex flex-col", m.fromMe ? "items-end" : "items-start")}>
+            {extra.card}
+          </li>,
+        );
+        continue;
+      }
       items.push(
         <Bubble
           key={m.id}
+          under={extra?.under}
           m={m}
+          them={them}
           clock={clock}
           open={picked === m.id}
           onTap={onReply === undefined ? undefined : () => setPicked((p) => (p === m.id ? null : m.id))}

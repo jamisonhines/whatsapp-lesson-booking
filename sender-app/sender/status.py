@@ -593,21 +593,49 @@ REQUIRED_TAIL = {"ZWAMESSAGE": ["Z_PK", "ZCHATSESSION", "ZISFROMME", "ZMESSAGEDA
                                 "ZMESSAGETYPE"]}
 
 
+LINK_TYPE = 7  # ZMESSAGETYPE of a text message WhatsApp holds a link preview for
+
+
+def _link_preview(con, pk):
+    """(title, summary or None) of the link preview WhatsApp's DB holds for the message `pk`, or
+    None when it cannot be told. Read on WhatsApp 26.49.75 (2026-12-30, all 442 rows of type 7 on
+    the Pro): one ZWAMEDIAITEM row whose ZTITLE is the title, and one ZWAMESSAGEDATAITEM row per
+    link, exactly one of them with a title (the same one) and, in 315 of them, a ZSUMMARY. Any
+    other make-up, or a table that cannot be read, is None: the contents check then reads the
+    label as without a preview and refuses it, so a changed schema never opens it."""
+    try:
+        media = con.execute("SELECT ZTITLE FROM ZWAMEDIAITEM WHERE ZMESSAGE = ?", (pk,)).fetchall()
+        items = con.execute("SELECT ZTITLE, ZSUMMARY FROM ZWAMESSAGEDATAITEM WHERE ZMESSAGE = ?"
+                            " AND (ZTITLE IS NOT NULL OR ZSUMMARY IS NOT NULL)", (pk,)).fetchall()
+    except sqlite3.Error:
+        return None
+    if len(media) != 1 or len(items) != 1 or items[0][0] != media[0][0]:
+        return None
+    title, summary = items[0]
+    if not isinstance(title, str) or not title or not isinstance(summary, (str, type(None))):
+        return None  # a summary that is not text is not the same as no summary
+    return title, summary or None
+
+
 def recent_tail(db: Path, chat_pk: int, n: int, params: str = "mode=ro") -> list:
     """The chat's newest `n` messages the board would show (reader.VISIBLE: system rows 6 and
     10 and system-looking unknown types are not rows of the conversation), newest first, as
     (from_me, unix_time, kind, text): kind is the board's visible_type ("text", "image",
-    "deleted", ...). Held in memory for one comparison with the screen; never written out."""
+    "deleted", ...). A message with a link preview (LINK_TYPE) has a fifth field, (title,
+    summary or None), when _link_preview can tell it. Held in memory for one comparison with the
+    screen; never written out."""
     con = connect_ro(db, REQUIRED_TAIL, params)
     try:
         rows = con.execute(
-            "SELECT m.ZISFROMME, m.ZMESSAGEDATE, m.ZMESSAGETYPE, m.ZTEXT FROM ZWAMESSAGE m"
+            "SELECT m.ZISFROMME, m.ZMESSAGEDATE, m.ZMESSAGETYPE, m.ZTEXT, m.Z_PK FROM ZWAMESSAGE m"
             " WHERE m.ZCHATSESSION = ? AND " + names.VISIBLE
             + " ORDER BY m.ZMESSAGEDATE DESC, m.Z_PK DESC LIMIT ?", (chat_pk, n)).fetchall()
+        previews = {pk: _link_preview(con, pk) for _, _, t, _, pk in rows if t == LINK_TYPE}
     finally:
         con.close()
     return [(bool(me), None if d is None else d + common.APPLE_EPOCH, names.visible_type(t), txt)
-            for me, d, t, txt in rows]
+            + ((previews[pk],) if previews.get(pk) else ())
+            for me, d, t, txt, pk in rows]
 
 
 def apple_seconds(iso: str) -> float:

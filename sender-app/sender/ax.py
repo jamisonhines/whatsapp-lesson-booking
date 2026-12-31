@@ -12,7 +12,7 @@ import re
 import time
 import unicodedata
 
-from . import axnative
+from . import axnative, group_walk
 
 TEXT_ROLES = ("AXTextArea", "AXTextField")
 # The compose row's Send button. WhatsApp's own strings hold both; labels are compared after
@@ -28,7 +28,7 @@ RECOVERY_CODES = ("open_main", "open_main_failed", "reopen", "reopen_failed", "r
                   "reopen_front", "reopen_front_failed")
 
 
-def snapshot(limit: int = MAX_ELEMENTS, native=None, sleep=time.sleep) -> dict:
+def snapshot(limit: int = MAX_ELEMENTS, native=None, sleep=time.sleep, recover=True) -> dict:
     """Reads every WhatsApp window in this session, in this process (see axnative).
 
     Recovery without anyone at the Mac's screen: when WhatsApp gives no window, does not
@@ -46,6 +46,8 @@ def snapshot(limit: int = MAX_ELEMENTS, native=None, sleep=time.sleep) -> dict:
     is only read again. A tree still blind after that is marked `blind` and is never read by the
     sender (ax_blind). A missing Accessibility grant is not retried: only a person can grant it.
     Only a send or dry run reads the screen, and it puts the app that was in front back.
+    recover False (a spare Mac's relaunch wait, and a dry run with the test switch
+    hard_recovery): one read, none of the reopens above; a blind tree is still marked blind.
     """
     native = native or axnative
     recovery = []
@@ -54,7 +56,7 @@ def snapshot(limit: int = MAX_ELEMENTS, native=None, sleep=time.sleep) -> dict:
         if pid is None:
             return {"ok": False, "error": "no_process", "recovery": recovery}
         snap = native.snapshot_once(pid, limit)
-        for wait in RECOVER_WAIT:
+        for wait in (RECOVER_WAIT if recover else ()):
             stuck = (not snap.get("ok") and snap.get("error") in native.RETRYABLE) or \
                     (snap.get("ok") and not snap.get("windows")) or is_blind(snap, limit)
             if not stuck:
@@ -180,9 +182,11 @@ def press_back(path, native=None) -> str:
 # WhatsApp's chat list left scrolled down (2026-12-28, the Air, 27.1.19): the left pane's
 # AXGroup described "List of chats" [0, 25] 414x875 held only older chats, so the recipient's
 # row was not rendered (row_not_found). It offers AXScrollUpByPage; that action, twice, brought
-# the list back to the top and the row was found.
+# the list back to the top and the row was found. It offers AXScrollDownByPage too, which
+# renders the older chats below.
 CHATS_LIST = "List of chats"
 SCROLL_UP = "AXScrollUpByPage"
+SCROLL_DOWN = "AXScrollDownByPage"
 
 
 def chats_list(snap):
@@ -202,10 +206,121 @@ def chats_list(snap):
     return list(p) if p is not None and len(p) >= 2 else None
 
 
+SEARCH_RESULTS = "Search results"
+
+
+def search_results(snap):
+    """The path of the group WhatsApp draws while its chat list is searched (exactly one AXGroup
+    whose whole description, _norm, is "Search results"; measured on 26.49, 2026-12-29: it takes
+    the chat list's old path and frame, and "List of chats" stays in the tree, hidden, at a new
+    path), else None. A blind or unreadable snapshot, two of them, or anything else is None."""
+    if not isinstance(snap, dict) or not snap.get("ok") or snap.get("blind") is True:
+        return None
+    els = snap.get("elements")
+    if not isinstance(els, list):
+        return None
+    hits = [e for e in els if isinstance(e, dict) and e.get("role") == "AXGroup"
+            and isinstance(e.get("desc"), str) and _norm(e["desc"]) == SEARCH_RESULTS]
+    if len(hits) != 1:
+        return None
+    p = _index_path(hits[0].get("path"))
+    return list(p) if p is not None and len(p) >= 2 else None
+
+
+def _usable_els(snap):
+    """The element dicts of a snapshot that read and is not blind, else None."""
+    if not isinstance(snap, dict) or not snap.get("ok") or snap.get("blind") is True:
+        return None
+    els = snap.get("elements")
+    return [e for e in els if isinstance(e, dict)] if isinstance(els, list) else None
+
+
+def stray_sheet(snap):
+    """The path of a sheet left open over WhatsApp's window (the New chat sheet, Task 6): the
+    one sheet or dialog on screen (group_walk.sheets), and it is an AXSheet inside an AXWindow.
+    None when there is none, more than one, a dialog, one outside a window, or a blind or
+    unreadable snapshot. How it closes (AXCancel, or sheet_close) the sender decides."""
+    els = _usable_els(snap)
+    if els is None:
+        return None
+    sh = group_walk.sheets(els)
+    if len(sh) != 1 or sh[0].get("role") != "AXSheet":
+        return None
+    p = _index_path(sh[0].get("path"))
+    if p is None or len(p) < 2:
+        return None
+    win = [e for e in els if e.get("role") == "AXWindow" and _index_path(e.get("path")) == p[:1]]
+    return list(p) if len(win) == 1 else None
+
+
+def sheet_close(snap, sheet):
+    """(path, "ok") of the one close button in the header of the sheet at `sheet`
+    (group_walk.header: the AXButtons sharing the sheet's search field's parent and wholly
+    above it; group_walk's sheet_close words), else (None, code): header_unknown when the
+    header cannot be told, control_not_found or control_ambiguous."""
+    els = _usable_els(snap)
+    sh = [e for e in els or () if _index_path(e.get("path")) == tuple(sheet or ())]
+    if len(sh) != 1:
+        return None, "header_unknown"
+    field, head = group_walk.header(els, sh[0])
+    if field is None:
+        return None, "header_unknown"
+    e, code = group_walk.find(head, "sheet_close")
+    p = _index_path(e.get("path")) if e is not None else None
+    return (list(p), "ok") if p is not None else (None, code)
+
+
+# WhatsApp 26.49's Tab Bar (2026-12-29, the Air, R10): an AXGroup labelled "Tab Bar" at the
+# bottom of the window holding five AXRadioButtons (Updates, Calls, Communities, Chats,
+# Settings). After a relaunch it opened on Updates with no "List of chats"; AXPress on the
+# Chats one brought the chat list back.
+TAB_BAR = "Tab Bar"
+CHATS_TAB = "Chats"
+
+
+def _says(e, word) -> bool:
+    return any(isinstance(e.get(f), str) and _norm(e[f]) == word for f in ("title", "desc"))
+
+
+def _tab_bars(els) -> list:
+    return [e for e in els if e.get("role") == "AXGroup" and _says(e, TAB_BAR)]
+
+
+def tab_bar(snap) -> bool:
+    """True when the snapshot holds any AXGroup labelled "Tab Bar" (whole title or
+    description, _norm)."""
+    els = _usable_els(snap)
+    return bool(els and _tab_bars(els))
+
+
+def chats_tab(snap):
+    """The path of the Tab Bar's Chats button: exactly one AXGroup labelled "Tab Bar" holding
+    exactly one AXRadioButton labelled "Chats" (whole title or description, _norm), else None.
+    A blind or unreadable snapshot is None: nothing is pressed."""
+    els = _usable_els(snap)
+    bars = _tab_bars(els) if els else []
+    bp = _index_path(bars[0].get("path")) if len(bars) == 1 else None
+    if bp is None:
+        return None
+    hits = [e for e in els if e.get("role") == "AXRadioButton" and _says(e, CHATS_TAB)
+            and (_index_path(e.get("path")) or ())[:len(bp)] == bp]
+    p = _index_path(hits[0].get("path")) if len(hits) == 1 else None
+    return list(p) if p is not None else None
+
+
+def desc_label(snap, path):
+    """The description of the element at path, _norm'd, for ops.perform's live re-check of
+    the same element (as a reply's bubble), or None when it has none: the role check alone."""
+    els = _usable_els(snap) or []
+    hit = [e for e in els if _index_path(e.get("path")) == tuple(path or ())]
+    d = hit[0].get("desc") if len(hit) == 1 else None
+    return _norm(d) if isinstance(d, str) and _norm(d) else None
+
+
 def list_view(snap, path) -> tuple:
     """What the chat list at path shows: (path, role, frame, labels) of every element under it
     in the snapshot, in order. Held in memory only, to tell whether a page scroll moved the
-    list (an unchanged view is its top); never recorded."""
+    list (an unchanged view is its top or bottom); never recorded."""
     if not isinstance(snap, dict) or not isinstance(snap.get("elements"), list):
         return ()
     p = tuple(path)
@@ -218,6 +333,210 @@ def list_view(snap, path) -> tuple:
             continue
         out.append((q, e.get("role"), _box(e), tuple(_labels(e))))
     return tuple(out)
+
+
+# The main window's chat-list search box (reach any chat, Tasks 3 and 3b). On WhatsApp 26.49.75
+# (both Macs, measured 2026-12-29) it is an AXStaticText described "Search" (with WhatsApp's
+# direction mark; its subrole AXSearchField is read live, the snapshot does not carry it), in the
+# sidebar's nav bar, outside the "List of chats" group's subtree but inside its frame (the group
+# spans the whole sidebar). A text field (group_walk.TEXT_FIELDS) is still taken too: named by its
+# own labels (group_walk.SEARCH_LABEL), or, while empty, by its whole description in
+# SEARCH_DESCS_MAIN, or, once the sender typed into it, by holding exactly that text. An
+# AXStaticText is named only by its whole description (_norm, casefolded) in SEARCH_DESCS_MAIN.
+SEARCH_DESCS_MAIN = ("search", "search or start a new chat", "search or start new chat")
+SEARCH_EDGE_TOL = 2  # px the box may pass the list's left or right edge
+SEARCH_TOP_BAND = 160  # px under the list's top the box's top must be above, when no row shows
+SEARCH_TEXT_ROLE = "AXStaticText"
+
+
+def _search_desc(e) -> bool:
+    d = e.get("desc")
+    return isinstance(d, str) and _norm(d).casefold() in SEARCH_DESCS_MAIN
+
+
+def _search_named(e, typed=None) -> bool:
+    if e.get("role") == SEARCH_TEXT_ROLE:
+        return _search_desc(e)
+    if typed and e.get("value") == typed:
+        return True
+    if any(re.search(group_walk.SEARCH_LABEL, t) for t in group_walk.own_labels(e)):
+        return True
+    return e.get("value") == "" and _search_desc(e)
+
+
+def _search_like(e) -> bool:
+    """Shaped as a search box whatever it holds: a text field (group_walk.TEXT_FIELDS), or an
+    AXStaticText described search (_search_desc). list_rows never counts one."""
+    return e.get("role") in group_walk.TEXT_FIELDS or (
+        e.get("role") == SEARCH_TEXT_ROLE and _search_desc(e))
+
+
+def _rows_top(by_path, lp):
+    """The top of the highest row-shaped element (_row_shaped) under the list at lp, or None."""
+    tops = [_box(e)[1] for q, e in by_path.items() if len(q) > len(lp) and q[:len(lp)] == lp
+            and not _search_like(e) and _row_shaped(e, by_path)]
+    return min(tops) if tops else None
+
+
+def chat_search_field(snap, typed=None):
+    """(path, "ok") for exactly one search box: a text field (group_walk.TEXT_FIELDS) or an
+    AXStaticText, named search (_search_named; with `typed`, the text the sender typed, also a
+    text field holding exactly it), in no sheet or dialog (group_walk.sheets), in the same window
+    as the one chat list (chats_list) but not inside the list's subtree, horizontally within the
+    list's frame (SEARCH_EDGE_TOL), its top above the top of the list's first row-shaped element
+    (_rows_top), or, when no row shows, above the list's top plus SEARCH_TOP_BAND. Else (None,
+    "search_field_not_found" | "search_field_ambiguous"). Decided by structure, geometry and
+    WhatsApp's own words; never by a chat's name, so the compose box (on the conversation side,
+    beside the list) is never it."""
+    lst = chats_list(snap)
+    if lst is None:
+        return None, "search_field_not_found"
+    els = [e for e in snap["elements"] if isinstance(e, dict)]
+    lp = tuple(lst)
+    by_path = {}
+    for e in els:
+        q = _index_path(e.get("path"))
+        if q is not None:
+            by_path.setdefault(q, e)
+    lb = next((_box(e) for e in els if e.get("role") == "AXGroup"
+               and _index_path(e.get("path")) == lp), None)
+    if lb is None:
+        return None, "search_field_not_found"
+    # The text-field arm is kept for a WhatsApp that draws the box as a text field; on 26.49 it
+    # cannot reach an action: every action re-reads the element and refuses anything but an
+    # AXStaticText with subrole AXSearchField (axnative.search_box_live: search_field_changed).
+    top = _rows_top(by_path, lp)
+    line = top if top is not None else lb[1] + SEARCH_TOP_BAND
+    sheets = [s for s in (_index_path(x.get("path")) for x in group_walk.sheets(els)) if s]
+    hits = []
+    for e in els:
+        p, b = _index_path(e.get("path")), _box(e)
+        if e.get("role") not in group_walk.TEXT_FIELDS + (SEARCH_TEXT_ROLE,) or p is None \
+                or b is None or p[0] != lp[0] or p[:len(lp)] == lp:
+            continue
+        if any(len(p) > len(s) and p[:len(s)] == s for s in sheets):
+            continue
+        x, y, w, h = b
+        if not (lb[0] - SEARCH_EDGE_TOL <= x and x + w <= lb[0] + lb[2] + SEARCH_EDGE_TOL
+                and y < line):
+            continue
+        if _search_named(e, typed):
+            hits.append(list(p))
+    if len(hits) == 1:
+        return hits[0], "ok"
+    return None, "search_field_ambiguous" if hits else "search_field_not_found"
+
+
+def list_rows(snap, path, header_name: str, digits: str | None = None) -> tuple:
+    """(rows, header_rows) of the chat list at path, counts only: rows, the row-shaped
+    elements under it (_row_shaped, the measured row); header_rows, those of them that carry
+    the header rule themselves or in an element under them. A search box (_search_like) is
+    never a row nor a carrier, even while it holds the header name. (0, 0) when unreadable."""
+    if not isinstance(snap, dict) or not snap.get("ok") or not isinstance(snap.get("elements"),
+                                                                          list):
+        return 0, 0
+    els = [e for e in snap["elements"] if isinstance(e, dict)]
+    by_path = {}
+    for e in els:
+        q = _index_path(e.get("path"))
+        if q is not None:
+            by_path.setdefault(q, e)
+    p = tuple(path)
+    under = [(q, e) for q, e in by_path.items() if len(q) > len(p) and q[:len(p)] == p
+             and not _search_like(e)]
+    carriers = [q for q, e in under
+                if any(is_header_label(lab, header_name, digits) for lab in _labels(e))]
+    found = [q for q, e in under if _row_shaped(e, by_path)]
+    hit = [q for q in found if any(c[:len(q)] == q for c in carriers)]
+    return len(found), len(hit)
+
+
+# A chat-list row whose labels say it holds unread messages (Task 5, ruling R8): opening that
+# chat marks them read, and the instructor could miss a client's message.
+UNREAD = re.compile(r"\bunread\b", re.IGNORECASE)
+# other_row's guards (final review I2): a row whose own label is exactly this (_norm,
+# casefolded) is WhatsApp's Archived entry, which changes the sidebar when pressed; a chat row
+# as measured on 26.49 carries three labels on and under it, so fewer than OTHER_MIN_LABELS
+# is not a chat row.
+ARCHIVED = "archived"
+OTHER_MIN_LABELS = 2
+
+
+def other_row(snap, header_name: str, digits: str | None = None) -> tuple:
+    """(path, label) of the chat to open before the recipient's chat is opened again (_reopen,
+    Task 5): the topmost row-shaped element (_row_shaped) of the one "List of chats"
+    (chats_list) that has no row-shaped ancestor under the list, shows on screen (its frame
+    inside the list's), carries nothing of the header rule and shows no unread mark (UNREAD),
+    itself or in any element under it, has a label of its own that is not WhatsApp's Archived
+    entry (ARCHIVED) and carries at least OTHER_MIN_LABELS non-empty labels on and under it.
+    label: its first non-empty label (_labels), what the row press's live re-check holds the
+    row to. Never the search box.
+    (None, None) when no row qualifies or the snapshot cannot be read."""
+    lst = chats_list(snap)
+    if lst is None:
+        return None, None
+    by_path = {}
+    for e in snap["elements"]:
+        q = _index_path(e.get("path")) if isinstance(e, dict) else None
+        if q is not None:
+            by_path.setdefault(q, e)
+    lp = tuple(lst)
+    lb = _box(by_path.get(lp, {}))
+    if lb is None:
+        return None, None
+    rows = [q for q, e in by_path.items() if len(q) > len(lp) and q[:len(lp)] == lp
+            and not _search_like(e) and _row_shaped(e, by_path)]
+    picks = []
+    for q in rows:
+        if any(len(r) < len(q) and q[:len(r)] == r for r in rows):
+            continue  # inside another row: that row is the one judged
+        e, (_, y, _, h) = by_path[q], _box(by_path[q])
+        if y < lb[1] or y + h > lb[1] + lb[3]:
+            continue
+        labels = [lab for p, u in by_path.items() if p[:len(q)] == q for lab in _labels(u)]
+        if any(is_header_label(lab, header_name, digits) or UNREAD.search(lab)
+               for lab in labels):
+            continue
+        own = [lab for lab in _labels(e) if lab]
+        if not own or any(lab.casefold() == ARCHIVED for lab in own):
+            continue
+        if sum(1 for lab in labels if lab) < OTHER_MIN_LABELS:
+            continue
+        picks.append((y, q, own[0]))
+    if not picks:
+        return None, None
+    _, q, label = min(picks)
+    return list(q), label
+
+
+SEARCH_FAIL = "search_failed"  # no WhatsApp, no grant, an exception or a code outside the set
+SEARCH_CODES = tuple(dict.fromkeys(axnative.SEARCH_OPEN_CODES + axnative.SEARCH_TYPE_CODES
+                                   + axnative.SEARCH_CANCEL_CODES + (SEARCH_FAIL,)))
+
+
+def open_search(path, native=None) -> str:
+    """Open the chat-list search box at path (axnative.open_search): press, then the box
+    proven focused. axnative.SEARCH_OPEN_CODES, else search_failed."""
+    native = native or axnative
+    return _native_call(native, lambda pid: native.open_search(pid, list(path)),
+                        axnative.SEARCH_OPEN_CODES, SEARCH_FAIL)
+
+
+def type_search(path, text: str, native=None) -> str:
+    """Type text into the focused search box at path (axnative.type_search: one key per
+    character, focus re-proven before each, then the box holds exactly text).
+    axnative.SEARCH_TYPE_CODES, else search_failed."""
+    native = native or axnative
+    return _native_call(native, lambda pid: native.type_search(pid, list(path), text),
+                        axnative.SEARCH_TYPE_CODES, SEARCH_FAIL)
+
+
+def cancel_search(path, native=None) -> str:
+    """Clear the search box at path (axnative.cancel_search: AXCancel, then the box proven
+    empty and unfocused). axnative.SEARCH_CANCEL_CODES, else search_failed."""
+    native = native or axnative
+    return _native_call(native, lambda pid: native.cancel_search(pid, list(path)),
+                        axnative.SEARCH_CANCEL_CODES, SEARCH_FAIL)
 
 
 SET_CODES = ("ok", "no_accessibility", "path_gone", "not_text_box", "box_changed", "set_failed",
@@ -665,6 +984,16 @@ def press_menu_bar(menu: str, item: str, native=None) -> str:
     native = native or axnative
     return _native_call(native, lambda pid: native.press_menu_bar(pid, menu, item),
                         MENU_BAR_CODES, "failed")
+
+
+CLOSE_WINDOW_CODES = ("ok", "no_window", "no_button", "failed", "no_accessibility")
+
+
+def close_window(native=None) -> str:
+    """AXPress on WhatsApp's main window's close button (axnative.close_window; the test
+    switch close_window): one of CLOSE_WINDOW_CODES."""
+    native = native or axnative
+    return _native_call(native, native.close_window, CLOSE_WINDOW_CODES, "failed")
 
 
 # ---- pure checks, tested on fixture trees ----
@@ -1320,17 +1649,28 @@ def _one_row(cands):
     return press[0] if len(press) == 1 else None
 
 
-def _row_judgement(snap, header_name, digits):
+def _under(e, within) -> bool:
+    """e sits strictly under the element at path `within` (None: anywhere)."""
+    if within is None:
+        return True
+    p, w = _index_path(e.get("path")), tuple(within)
+    return p is not None and len(p) > len(w) and p[:len(w)] == w
+
+
+def _row_judgement(snap, header_name, digits, within=None):
     """(row, code, refused): base's candidates are the elements carrying the header rule that
-    are not a text box and not above one (the open conversation's header). None: row_not_found.
-    Two or more: row_ambiguous, all refused, unless they are one row exposed more than once
-    (_one_row): then its one pressable element is the candidate. Exactly one: the row when it
-    sits in a list or has the measured row's shape (_row_shaped), else row_not_in_list, that
-    one refused."""
+    are not a text box, not the chat-list search box (_search_like: it holds the name the
+    search typed) and not above a text box (the open conversation's header); with `within`
+    (the search rung: the "Search results" group's path), only those under it. None:
+    row_not_found. Two or more: row_ambiguous, all refused, unless they are one row exposed
+    more than once (_one_row): then its one pressable element is the candidate. Exactly one:
+    the row when it sits in a list or has the measured row's shape (_row_shaped), else
+    row_not_in_list, that one refused."""
     els = [e for e in snap.get("elements", []) if isinstance(e, dict)]
     boxes = [e for e in els if e.get("role") in TEXT_ROLES and _box(e)]
     cands = [h for h in _header_els(snap, header_name, digits)
-             if h.get("role") not in TEXT_ROLES and not any(_in_pane_above(h, b) for b in boxes)]
+             if h.get("role") not in TEXT_ROLES and not _search_like(h) and _under(h, within)
+             and not any(_in_pane_above(h, b) for b in boxes)]
     if not cands:
         return None, "row_not_found", []
     if len(cands) > 1:
@@ -1349,38 +1689,41 @@ def _row_judgement(snap, header_name, digits):
     return None, "row_not_in_list", cands
 
 
-def chat_row(snap: dict, header_name: str, digits: str | None = None):
+def chat_row(snap: dict, header_name: str, digits: str | None = None, within=None):
     """(element, code): the one element carrying the header rule, not above a text box (that
-    one is the open conversation's header), and only when it sits inside a chat list
-    (ROW_LIST_ROLES) or has the measured row's shape (_row_shaped). Ambiguity is a refusal, judged over every candidate as base judged it;
-    so is the one candidate outside any list (row_not_in_list): returning the wrong element is
-    never right, refusing is. One row exposed twice (_one_row: one parent, one exact frame,
-    identical labels) is one candidate, the element of it the press rung can press."""
+    one is the open conversation's header), never the chat-list search box, and only when it
+    sits inside a chat list (ROW_LIST_ROLES) or has the measured row's shape (_row_shaped).
+    Ambiguity is a refusal, judged over every candidate as base judged it (with `within`, every
+    candidate under that path: the search rung reads the "Search results" group only, never the
+    hidden "List of chats"); so is the one candidate outside any list (row_not_in_list):
+    returning the wrong element is never right, refusing is. One row exposed twice (_one_row:
+    one parent, one exact frame, identical labels) is one candidate, the element of it the
+    press rung can press."""
     if not snap.get("ok"):
         return None, snap.get("error") or "ax_error"
-    row, code, _ = _row_judgement(snap, header_name, digits)
+    row, code, _ = _row_judgement(snap, header_name, digits, within)
     return row, code
 
 
-def row_candidate_path(snap: dict, header_name: str, digits: str | None = None):
+def row_candidate_path(snap: dict, header_name: str, digits: str | None = None, within=None):
     """The path of the single element chat_row refused, so the shape can record its ancestry
     for the next measurement (read only; no rung is ever handed it). None unless exactly one
     element was refused and its path is a usable index path."""
     if not snap.get("ok"):
         return None
-    _, _, refused = _row_judgement(snap, header_name, digits)
+    _, _, refused = _row_judgement(snap, header_name, digits, within)
     p = _index_path(refused[0].get("path")) if len(refused) == 1 else None
     return list(p) if p is not None else None
 
 
-def row_refused(snap: dict, header_name: str, digits: str | None = None) -> int:
+def row_refused(snap: dict, header_name: str, digits: str | None = None, within=None) -> int:
     """How many elements carrying the header rule chat_row refused, up to ROW_REFUSED_MAX: 0
     when none carried it (or a row was found), 1 when the single candidate sat in no list, the
     candidate count when they were ambiguous. A count, never a label: it says why the shape's
     `levels` is empty."""
     if not isinstance(snap, dict) or not snap.get("ok"):
         return 0
-    return min(len(_row_judgement(snap, header_name, digits)[2]), ROW_REFUSED_MAX)
+    return min(len(_row_judgement(snap, header_name, digits, within)[2]), ROW_REFUSED_MAX)
 
 
 # The row census (rowfind REQ 3): why a row was or was not found, label-free. One entry per
@@ -1390,14 +1733,16 @@ def row_refused(snap: dict, header_name: str, digits: str | None = None) -> int:
 # depth the path's length, code the first row rule step that dropped it, in _row_judgement's
 # order: no_header (no label field carries the header rule), text_box, above_box (the open
 # conversation's header), ambiguous, twin (one row exposed twice: the element _one_row did not
-# pick), not_in_list; ok for the row. Totals count every element, listed or not. Counts, codes
-# and geometry only: no label, name, number or text is read out (D-2026-10-26-07).
+# pick), not_in_list; ok for the row. The chat-list search box holding the name counts as
+# text_box. With `within` (the search rung), only elements under that path are listed and
+# counted. Totals count every element, listed or not. Counts, codes and geometry only: no
+# label, name, number or text is read out (D-2026-10-26-07).
 ROW_CENSUS_MAX = 32
 ROW_CENSUS_CODES = ("ok", "no_header", "text_box", "above_box", "ambiguous", "twin",
                     "not_in_list")
 
 
-def row_census(snap: dict, header_name: str, digits: str | None = None) -> dict:
+def row_census(snap: dict, header_name: str, digits: str | None = None, within=None) -> dict:
     """{"rows": [[role, frame, depth, code], ...], "totals": {"shaped", "carriers", each
     ROW_CENSUS_CODES code: count}, "cut": more entries than ROW_CENSUS_MAX}."""
     out = {"rows": [], "totals": dict.fromkeys(("shaped", "carriers") + ROW_CENSUS_CODES, 0),
@@ -1412,9 +1757,11 @@ def row_census(snap: dict, header_name: str, digits: str | None = None) -> dict:
         if p is not None:
             by_path.setdefault(p, e)
     heads = {id(h) for h in _header_els(snap, header_name, digits)}
-    row, code, refused = _row_judgement(snap, header_name, digits)
+    row, code, refused = _row_judgement(snap, header_name, digits, within)
     tot = out["totals"]
     for e in els:
+        if not _under(e, within):
+            continue
         shaped = _row_shaped(e, by_path)
         if not shaped and id(e) not in heads:
             continue
@@ -1424,7 +1771,7 @@ def row_census(snap: dict, header_name: str, digits: str | None = None) -> dict:
             why = "ok"
         elif id(e) not in heads:
             why = "no_header"
-        elif e.get("role") in TEXT_ROLES:
+        elif e.get("role") in TEXT_ROLES or _search_like(e):
             why = "text_box"
         elif any(_in_pane_above(e, b) for b in boxes):
             why = "above_box"

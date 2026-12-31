@@ -12,6 +12,19 @@ export const groupMissingWords = (mac: string) => `The ${mac} doesn't have this 
 export const WHATSAPP_OFF_SEND = "WhatsApp reading is off, so nothing is sent from here. Use Copy text or Open in WhatsApp, or add your Mac in the plugin settings (see the README).";
 export const WHATSAPP_OFF_GROUP = "WhatsApp reading is off, so no group is made from here. Make it in WhatsApp, or add your Mac in the plugin settings (see the README).";
 export const SEND_NO_SUCH_CHAT = "That chat isn't on this booking. Nothing was sent.";
+export const SEND_NO_NUMBER = "No WhatsApp number with a country code on this booking.";
+export const SEND_SAMPLE = "Sample booking: nothing to send to.";
+/** How a test run is refused when its booking's file has a problem; the problem's own words follow. */
+export const TEST_BOOKING_FILE = "Nothing was opened, because this booking's file has a problem:";
+/** The daily check and a repair's runs go only to the number settings.md names (health_check number). */
+export const TEST_NUMBER_OTHER = "The test booking's client doesn't have the test number in settings.md. Nothing was opened.";
+/** A repair's runs need that number; the daily check runs without it. */
+export const TEST_NUMBER_MISSING = "There is no test number under health_check in settings.md. Nothing was opened.";
+/** Why no check or repair run can start: settings.md itself. */
+export const TEST_BOOKING_MISSING = "settings.md health_check has no test booking.";
+export const SETTINGS_UNREADABLE = "settings.md can't be read.";
+/** A test run (send-test, the daily check, a repair's runs) opens the client's own chat only, never the open one. */
+export const TEST_RUN_CLIENT_ONLY = "A test run goes only to the client's own chat, and this booking doesn't say for certain which chat that is. Nothing was opened.";
 /** The tag on the sent chat is a photo, a voice note or another kind with no text: Send replies only to a text message. */
 export const SEND_REPLY_TEXT_ONLY = "Send can only reply to a text message. Tap x on the tag to send it as a normal message.";
 /** A tag on a chat with no messages yet: a new chat has no message to reply to, so no job carries both. */

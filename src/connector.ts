@@ -20,8 +20,12 @@ export type LessonEvent = {
 };
 /** Any event on the busy calendars. All-day: start and end are yyyy-mm-dd, end exclusive. Timed: UTC ISO. */
 export type OtherEvent = { title: string; allDay: boolean; start: string; end: string; busy: boolean; myAnswer: Answer | "none"; ours: boolean };
+/** One of the account's calendars. `primary`: the account's own, which settings.md may name "primary" (its id is the account's email). */
+export type CalendarInfo = { id: string; name: string; canWrite: boolean; primary?: true };
 
 export interface CalendarConnector {
+  /** Every calendar of the account, read afresh. */
+  calendars(): Promise<CalendarInfo[]>;
   list(fromUtc: string, toUtc: string): Promise<LessonEvent[]>;
   get(id: string): Promise<LessonEvent | "gone">;
   create(e: EventBody): Promise<{ id: string; link: string | null }>;

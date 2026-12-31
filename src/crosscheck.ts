@@ -3,6 +3,7 @@
 // skimmed draft never carries another client's details unseen. It warns; it
 // never blocks. Pure: no files.
 import { tidyName, type Booking } from "./booking";
+import { isInstructorChat } from "./instructor-chat";
 
 const WORD = "[\\p{L}\\p{N}]";
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -17,9 +18,9 @@ function numberKey(number: string | null): string | null {
 const nameKey = (name: string) => tidyName(name).toLowerCase();
 const people = (b: Booking) => [{ name: b.client, whatsapp: b.whatsapp }, ...b.guests];
 
-/** `This draft mentions another client: <name>` for the first other person the draft names, else null. */
+/** `This draft mentions another client: <name>` for the first other person the draft names, else null. An instructor's chat is where clients are named, so there it is always null. */
 export function otherClientMention(b: Booking, all: Booking[]): string | null {
-  if (b.draft === null) return null;
+  if (b.draft === null || isInstructorChat(b.id)) return null;
   const draft = b.draft;
   const ownNames = new Set(people(b).map((p) => nameKey(p.name)));
   const ownNumbers = new Set(people(b).map((p) => numberKey(p.whatsapp)).filter((k): k is string => k !== null));

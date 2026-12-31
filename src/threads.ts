@@ -18,7 +18,30 @@ export type ThreadApi = {
 };
 
 type Threads = BbPluginApi["sdk"]["threads"];
+
+/** Ending a thread for good. Archiving is no hard stop (bb lets a running turn go on for 30 seconds), so it is stopped first. */
+export type ThreadEnds = {
+  stop(threadId: string): Promise<void>;
+  /** The threads, hidden ones too and archived ones not, that work in exactly this folder. */
+  inFolder(path: string): Promise<string[]>;
+};
+export function threadEnds(threads: Threads): ThreadEnds {
+  return {
+    async stop(threadId) {
+      await threads.stop({ threadId });
+    },
+    async inFolder(path) {
+      const out: string[] = [];
+      for (let offset = 0; ; offset += LIST_PAGE) {
+        const page = await threads.list({ includeHidden: true, limit: LIST_PAGE, offset });
+        for (const t of page) if (t.environmentPath === path && t.archivedAt === null) out.push(t.id);
+        if (page.length < LIST_PAGE) return out;
+      }
+    },
+  };
+}
 const PAGE = 100;
+const LIST_PAGE = 200;
 const NOT_FOUND = /not ?found|no such thread|unknown thread|\b404\b/i;
 
 /** The thread calls for the Agent: threads in `projectId`, run on `hostId` in the locked-down workspace. */

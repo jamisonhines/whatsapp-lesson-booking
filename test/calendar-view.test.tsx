@@ -5,7 +5,6 @@ import { calendarDays } from "../src/free";
 import { monthBlocks } from "../src/calendar";
 import { CalendarView } from "../ui/CalendarView";
 import { TimelineView } from "../ui/TimelineView";
-import { Unplaced } from "../ui/Unplaced";
 import { FRIEND_RULES, pb, TEST_RULES } from "./helpers/rules";
 
 const scrolled: Element[] = [];
@@ -149,21 +148,61 @@ describe("TimelineView", () => {
   });
 });
 
-describe("Unplaced", () => {
-  test("lessons with no date or no time, each name opens its chat; nothing when empty", () => {
-    const onOpen = vi.fn();
-    const { container } = render(<Unplaced items={[]} onOpen={onOpen} />);
-    expect(container.textContent).toBe("");
+describe("another instructor's times", () => {
+  const times = { state: "ok" as const, open: [{ date: "2027-01-22", start: "12:00" }], from: "2027-01-18", to: "2027-01-31" };
+  const nino = { id: "nino", name: "Nino", times };
+  const view = (over: Partial<Parameters<typeof CalendarView>[0]> = {}) => {
     cleanup();
-    render(<Unplaced items={[{ bookingId: "snowbox-co-2026-12", client: "SNOWBOX.CO", lessonId: "l1", sport: "ski", date: null }]} onOpen={onOpen} />);
-    expect(screen.getByRole("status").textContent).toBe("1 lesson has no date yet: SNOWBOX.CO (ski)");
-    fireEvent.click(screen.getByRole("button", { name: "SNOWBOX.CO (ski)" }));
-    expect(onOpen).toHaveBeenCalledWith("snowbox-co-2026-12");
-    cleanup();
-    render(<Unplaced items={[{ bookingId: "a-2027-01", client: "A", lessonId: "l1", sport: "ski", date: "2027-01-22" }, { bookingId: "b-2027-01", client: "B", lessonId: "l1", sport: "snowboard", date: null }]} onOpen={onOpen} />);
-    expect(screen.getByRole("status").textContent).toBe("2 lessons have no date or time yet: A (ski, Fri 22 Jan), B (snowboard)");
-    cleanup();
-    render(<Unplaced items={[{ bookingId: "a-2027-01", client: "A", lessonId: "l1", sport: "ski", date: "2072-01-22", far: true }, { bookingId: "b-2027-01", client: "B", lessonId: "l1", sport: "snowboard", date: null }]} onOpen={onOpen} />);
-    expect(screen.getByRole("status").textContent).toBe("2 lessons are not on the calendar: A (ski, 22 Jan 2072: check the year), B (snowboard, no date)");
+    const onWho = vi.fn();
+    render(<CalendarView days={data().days} months={monthBlocks("2027-01-01", "2027-02-28")} today="2027-01-18" onDay={vi.fn()} others={[nino]} onWho={onWho} starts={TEST_RULES.starts} {...over} />);
+    return onWho;
+  };
+
+  test("nobody to show: no row", () => {
+    view({ others: [] });
+    expect(screen.queryByRole("group", { name: "Whose times" })).toBeNull();
+  });
+
+  test("his own first; a tap asks for theirs and back", () => {
+    let onWho = view();
+    expect(screen.getByRole("button", { name: "You" }).getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Fri 22 Jan: 10:00 booked, 12:00 free, 15:00 free" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Nino" }));
+    expect(onWho).toHaveBeenCalledWith("nino");
+    onWho = view({ who: "nino" });
+    fireEvent.click(screen.getByRole("button", { name: "You" }));
+    expect(onWho).toHaveBeenCalledWith(null);
+  });
+
+  test("theirs: open or taken on the days read, nothing outside them, none of his lessons", () => {
+    view({ who: "nino" });
+    expect(screen.getByRole("button", { name: "Fri 22 Jan: 10:00 taken, 12:00 looks open, 15:00 taken" })).toBeTruthy();
+    for (const day of ["Sun 17 Jan", "Mon 1 Feb"]) expect(screen.getByRole("button", { name: `${day}: not known` }).querySelectorAll("span")).toHaveLength(1);
+    expect(screen.getByRole("status").textContent).toContain("until Sun 31 Jan");
+  });
+
+  test("couldn't check: said, no bars; one who is gone gives way to his own", () => {
+    view({ who: "nino", others: [{ ...nino, times: { ...times, state: "unchecked", open: [] } }] });
+    expect(screen.getByRole("status").textContent).toBe("Couldn't check Nino's times with Google.");
+    expect(screen.getByRole("button", { name: "Fri 22 Jan: not known" })).toBeTruthy();
+    view({ who: "ben" });
+    expect(screen.getByRole("button", { name: "You" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  test("the day opened from the Calendar says when they look open; no other day does", () => {
+    const { days } = data([tomas], "2027-01-17", "2027-02-05");
+    const at = (focus: string | null) => {
+      cleanup();
+      render(<TimelineView days={days} today="2027-01-18" focus={focus} onOpen={vi.fn()} availability={false} minutes={120} others={[nino]} />);
+    };
+    at("2027-01-22");
+    expect(within(screen.getByRole("article", { name: "Fri 22 Jan" })).getByText("Nino looks open: 12:00")).toBeTruthy();
+    expect(screen.getAllByText(/Nino/)).toHaveLength(1);
+    at("2027-01-25");
+    expect(screen.getByText("Nino: nothing open")).toBeTruthy();
+    for (const day of [null, "2027-02-03"]) {
+      at(day);
+      expect(screen.queryByText(/Nino/)).toBeNull();
+    }
   });
 });

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { calendarBlocks } from "../src/busy";
+import { calendarDays, daySlots } from "../src/free";
 import type { OtherEvent } from "../src/connector";
 import { FRIEND_RULES, TEST_RULES } from "./helpers/rules";
 
@@ -29,6 +30,17 @@ describe("calendarBlocks", () => {
     const early = calendarBlocks(on("primary", timed("07:00", "07:30")), S, FROM, TO, TEST_RULES);
     expect(early).toEqual([{ date: "2026-12-30", from: "10:00", to: "12:00", what: "busy: Dentist", kind: "busy", title: "Dentist" }]);
     expect(starts(calendarBlocks(on("primary", timed("09:30", "11:30")), S, FROM, TO, TEST_RULES))).toEqual(["12:00", "15:00"]);
+  });
+  test("a lesson that ends at midnight or after it: its busy time is not free", () => {
+    for (const [start, rest] of [["22:00", ["20:00", "22:00"]], ["23:00", ["20:00", "23:00"]]] as const) {
+      const late = { ...TEST_RULES, starts: [...rest] };
+      // 22:00 (23:00) to half an hour later in Dubai.
+      const blocks = calendarBlocks(on("primary", start === "22:00" ? timed("18:00", "18:30") : timed("19:00", "19:30")), S, FROM, TO, late);
+      expect(starts(blocks)).toEqual([start]);
+      const { slots } = daySlots([], blocks, "2026-12-30", "2026-12-30", late);
+      expect(slots.map((s) => [s.start, s.state])).toEqual([["20:00", "free"], [start, "off"]]);
+      expect(calendarDays([], blocks, "2026-12-30", "2026-12-30", late).days[0]!.slots.map((s) => s.color)).toEqual(["free", "away"]);
+    }
   });
   test("another table's starts and length: an event 13:00 to 13:30 blocks the 12:30 slot until 14:30", () => {
     expect(calendarBlocks(on("primary", timed("09:00", "09:30")), S, FROM, TO, FRIEND_RULES)).toEqual([{ date: "2026-12-30", from: "12:30", to: "14:30", what: "busy: Dentist", kind: "busy", title: "Dentist" }]);

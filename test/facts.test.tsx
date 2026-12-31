@@ -103,18 +103,41 @@ describe("what the facts show", () => {
     expect(within(opens).getByText("Due").parentElement?.textContent).toContain("$140");
   });
 
-  test("a compact Lessons card: dot, date and time per lesson; a tap opens the Lessons tab with that lesson open", () => {
+  test("a compact Lessons card: a day line, then dot and time per lesson; a tap opens the Lessons tab with that lesson open", () => {
     const { go } = show();
     const card = within(facts()!).getByRole("region", { name: "Lessons" });
     const rows = Array.from(card.querySelectorAll<HTMLElement>("button.lr"));
     // each row also says who teaches it (Task 11): your own lessons say You
-    expect(rows.map((r) => r.textContent)).toEqual(["Tue 5 Jan10:00 to 12:00Teaches: You", "Wed 6 Jan12:00 to 14:00Teaches: You"]);
+    expect(rows.map((r) => r.textContent)).toEqual(["Tue 5 Jan, 10:00 to 12:00Teaches: You", "Wed 6 Jan, 12:00 to 14:00Teaches: You"]);
+    expect(Array.from(card.querySelectorAll(".fday")).map((d) => d.textContent)).toEqual(["Tue 5 Jan", "Wed 6 Jan"]);
     expect(rows[0].querySelector(".ldot")).not.toBeNull();
     fireEvent.click(rows[1]);
     expect(go).toHaveBeenLastCalledWith("lessons");
     expect(screen.getByRole("tab", { name: /^Lessons/ }).getAttribute("aria-selected")).toBe("true");
     expect(screen.getByRole("group", { name: "Lesson Wed 6 Jan" })).toBeTruthy();
     expect(scrolled).toContain("lesson-l2");
+  });
+
+  test("the facts list the lessons under day lines", () => {
+    const four = [
+      { id: "a3", date: "2027-01-23", start: "10:00", status: "booked", sport: "ski", guests: ["g1"] },
+      { id: "a1", date: "2027-01-22", start: "10:00", status: "booked", sport: "ski", guests: ["g1"] },
+      { id: "a4", date: "2027-01-23", start: "12:00", status: "cancelled", sport: "ski", guests: ["g1"] },
+      { id: "a2", date: "2027-01-22", start: "12:00", status: "booked", sport: "ski", guests: ["g1"] },
+    ];
+    show(pb("maya-torres-2027-01", mayaFile().replace(JSON.stringify(SLOTS), JSON.stringify(four))));
+    const card = within(facts()!).getByRole("region", { name: "Lessons" });
+    expect(Array.from(card.querySelectorAll(".fday")).map((d) => d.textContent)).toEqual(["Fri 22 Jan", "Sat 23 Jan"]);
+    // the day line, then that day's rows
+    expect(Array.from(card.querySelectorAll(".fday, .lrw")).map((e) => e.className)).toEqual(["fday", "lrw", "lrw", "fday", "lrw", "lrw"]);
+    const rows = Array.from(card.querySelectorAll<HTMLElement>("button.lr"));
+    expect(rows).toHaveLength(4);
+    // the date is not shown on a row, only said: it stays in the row button's name
+    for (const r of rows) expect(Array.from(r.children).filter((c) => !c.classList.contains("vh")).map((c) => c.textContent).join("")).not.toMatch(/Jan/);
+    expect(rows.map((r) => r.querySelector(".vh")!.textContent)).toEqual(["Fri 22 Jan, ", "Fri 22 Jan, ", "Sat 23 Jan, ", "Sat 23 Jan, "]);
+    expect(within(card).getAllByRole("button", { name: /^Sat 23 Jan,/ })).toHaveLength(2);
+    expect(rows[3].className).toContain("line-through");
+    expect(within(card).getAllByRole("button", { name: /^Calendar for / }).map((b) => b.getAttribute("aria-label"))).toEqual(["Calendar for Fri 22 Jan 10:00", "Calendar for Fri 22 Jan 12:00", "Calendar for Sat 23 Jan 10:00"]);
   });
 
   test("a Money line tapped in the facts also opens that lesson on the Lessons tab", () => {

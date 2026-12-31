@@ -3,7 +3,7 @@
 // message, and which Mac's copy of the chat to show. Pure: no files.
 import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { createId, createIn, createResultOut, macState, sendId, sendIn, sendResult } from "./send-contract";
+import { createId, createIn, createResultOut, macState, repairEvidence, repairLookIn, sendId, sendIn, sendResult } from "./send-contract";
 
 /** Seconds between 1970-01-01 and 2001-01-01 (WhatsApp stores Apple time). */
 export const APPLE_EPOCH = 978307200;
@@ -141,6 +141,30 @@ const studyOut = z
   .strict();
 export type StudyRead = z.infer<typeof studyOut>;
 
+/** The most people one Mac's listPeople returns; past it the newest are kept. */
+export const PEOPLE_MAX = 5000;
+/** One person this Mac's WhatsApp has a private chat with. Never message text. */
+export const personRow = z
+  .object({
+    phone: phoneDigits,
+    name: z.string().max(120).nullable(),
+    nameKind: z.enum(["saved", "push", "number"]),
+    lastAt: z.string().max(40).nullable(),
+  })
+  .strict();
+export const peopleOut = z
+  .object({
+    /** Newest last message first, no date last. */
+    people: z.array(personRow).max(PEOPLE_MAX),
+    /** People past PEOPLE_MAX, left out. */
+    dropped: z.number().int().min(0),
+    /** Private chats with no number found anywhere, left out. */
+    noNumber: z.number().int().min(0),
+  })
+  .strict();
+export type PersonRow = z.infer<typeof personRow>;
+export type PeopleRead = z.infer<typeof peopleOut>;
+
 export const hostContract = defineRpcContract({
   readChat: {
     input: z.object({ phone: phoneDigits, limit: z.number().int().min(1).max(200) }).strict(),
@@ -181,6 +205,12 @@ export const hostContract = defineRpcContract({
     output: studyOut,
     experimental_retryable: true,
   },
+  /** Every private chat on this Mac: number, name, last message time. Read-only. */
+  listPeople: {
+    input: z.object({}).strict(),
+    output: peopleOut,
+    experimental_retryable: true,
+  },
   /** What this Mac says about itself before a send. Read-only. */
   status: {
     input: z.object({}).strict(),
@@ -205,8 +235,14 @@ export const hostContract = defineRpcContract({
   },
   /** The sender's result for one send id; no file yet is "pending". Read-only. */
   sendResult: {
-    input: z.object({ send_id: sendId }).strict(),
+    input: z.object({ send_id: sendId, measure: z.literal(true).optional() }).strict(),
     output: sendResult,
+    experimental_retryable: true,
+  },
+  /** The evidence a repair may read from this Mac. Read-only. */
+  repairLook: {
+    input: repairLookIn,
+    output: repairEvidence,
     experimental_retryable: true,
   },
 });

@@ -26,5 +26,6 @@ Each of these has its own section in the plugin's README. Skip any you don't nee
 - `bookings/`: one file per lesson request.
 - `instructors.md`: other instructors you hand lessons to or get clients from, and the commission. Giorgi and Nika are made-up examples.
 - `days-off.md`: days and times you are not free.
-- `dispatch/`: the Agent's saved conversations, one file per booking.
+- `instructor-chats/`: the draft and notes of your chat with each instructor. The plugin makes it the first time you save one.
+- `dispatch/`: the Agent's saved conversations, one file per booking or instructor chat.
 - `CONTEXT.md`: how a booking file works, for you and for agents.

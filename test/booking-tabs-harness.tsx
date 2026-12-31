@@ -10,6 +10,8 @@ import { TEST_RULES } from "./helpers/rules";
 import type { CalendarView } from "../src/calsync";
 import type { InstructorBook } from "../src/instructors";
 import type { View } from "../src/route";
+import type { ShareState } from "../src/share-rpc";
+import type { FoundPerson } from "../src/people";
 import { BookingDetail } from "../ui/BookingDetail";
 
 export const GUESTS: Guest[] = [
@@ -45,6 +47,7 @@ export function Tabs({
   instructors,
   today,
   calendar,
+  share,
   rules = TEST_RULES,
   onOpenBooking = () => undefined,
 }: {
@@ -59,6 +62,7 @@ export function Tabs({
   instructors?: InstructorBook;
   today?: string;
   calendar?: CalendarView;
+  share?: ShareState;
   onOpenBooking?: (id: string) => void;
 }) {
   const [view, setView] = useState<View>(start);
@@ -74,6 +78,7 @@ export function Tabs({
       instructors={instructors}
       today={today}
       calendar={calendar}
+      share={share}
       onOpenBooking={onOpenBooking}
       go={(v) => {
         go(v);
@@ -85,7 +90,7 @@ export function Tabs({
 }
 
 export function setup(
-  opts: { guests?: Guest[]; slots?: Lesson[]; focus?: "money"; refuse?: string; names?: Record<string, string>; view?: View; instructors?: InstructorBook; today?: string; headsUp?: (b: Booking) => Booking["headsUp"]; calendar?: CalendarView; rules?: Rules } = {},
+  opts: { guests?: Guest[]; slots?: Lesson[]; focus?: "money"; refuse?: string; names?: Record<string, string>; view?: View; instructors?: InstructorBook; today?: string; headsUp?: (b: Booking) => Booking["headsUp"]; calendar?: CalendarView; share?: ShareState; rules?: Rules; people?: FoundPerson[] } = {},
 ) {
   const rules = opts.rules ?? TEST_RULES;
   let current = build(opts.guests ?? GUESTS, opts.slots ?? SLOTS, rules);
@@ -100,6 +105,8 @@ export function setup(
       return current;
     }
     if (method === "chat_read") return CHAT;
+    // No `people`: WhatsApp is off, and + Add shows the form by hand.
+    if (method === "people_find") return { whatsapp: opts.people === undefined ? "off" : "on", rows: opts.people ?? [], note: null };
     if (method === "photo_get") return { photo: (input as { phone: string }).phone === "+15550100101" ? "data:image/jpeg;base64,/9j/MAYA" : null };
     if (method === "name_lookup") return { name: opts.names?.[(input as { phone: string }).phone] ?? null };
     if (method === "booking_note") return current;
@@ -107,7 +114,7 @@ export function setup(
       const name = (input as { name: string }).name;
       const id = name.toLowerCase();
       const book = opts.instructors ?? { default_percent: 20, instructors: [] };
-      return { id, book: { ...book, instructors: [...book.instructors, { id, name, percent: null, sample: false }] } };
+      return { id, book: { ...book, instructors: [...book.instructors, { id, name, percent: null, sample: false, whatsapp: null, google: null, their_calendar: null }] } };
     }
     return null;
   });
@@ -115,7 +122,7 @@ export function setup(
   const refetch = vi.fn();
   const go = vi.fn();
   const onOpenBooking = vi.fn();
-  const page = (row: Booking) => <Tabs row={row} call={call} report={report} refetch={refetch} go={go} start={opts.view ?? "lessons"} money={opts.focus === "money"} instructors={opts.instructors} today={opts.today} calendar={opts.calendar} rules={rules} onOpenBooking={onOpenBooking} />;
+  const page = (row: Booking) => <Tabs row={row} call={call} report={report} refetch={refetch} go={go} start={opts.view ?? "lessons"} money={opts.focus === "money"} instructors={opts.instructors} today={opts.today} calendar={opts.calendar} share={opts.share} rules={rules} onOpenBooking={onOpenBooking} />;
   const r = render(page(first));
   const patches = () => call.mock.calls.filter((c) => c[0] === "booking_patch").map((c) => c[1] as Patch);
   const last = () => patches().at(-1)!;
@@ -133,7 +140,22 @@ export const panel = () => document.querySelector("[role=tabpanel]:not([hidden])
 export const sections = () => Array.from(panel().querySelectorAll("section[aria-label]")).map((s) => s.getAttribute("aria-label"));
 export const toTab = (name: RegExp) => fireEvent.click(screen.getByRole("tab", { name }));
 
-export const card = (date: RegExp | string) => screen.getByRole("button", { name: typeof date === "string" ? new RegExp(`^${date}(?! ·)`) : date });
+/** A day heading's text, as the Lessons tab draws it. */
+export const dayName = (h: Element) => h.querySelector("b")!.textContent;
+/** The cards that follow a day's heading, up to the next heading. */
+export const dayCards = (date: string) => {
+  const heading = Array.from(document.querySelectorAll(".cards>.ldh")).find((h) => dayName(h) === date);
+  if (heading === undefined) throw new Error(`no day ${date}`);
+  const cards: HTMLElement[] = [];
+  for (let e = heading.nextElementSibling; e !== null && e.matches(".lc"); e = e.nextElementSibling) cards.push(e as HTMLElement);
+  return cards;
+};
+/** The closed header of a day's one lesson: the date is in the day's heading, not on the card. */
+export const card = (date: string) => {
+  const cards = dayCards(date === "date not set" ? "No date yet" : date);
+  if (cards.length !== 1) throw new Error(`${cards.length} lessons on ${date}`);
+  return cards[0].querySelector<HTMLButtonElement>(".lch")!;
+};
 export const openCard = (date: string) => {
   fireEvent.click(card(date));
   return screen.getByRole("group", { name: `Lesson ${date}` });

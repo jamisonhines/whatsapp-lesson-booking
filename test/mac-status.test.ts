@@ -4,18 +4,41 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
-import { readMacState, type Runner } from "../src/mac-status";
+import { readMacState, realRunner, type Runner } from "../src/mac-status";
+import { macState } from "../src/send-contract";
 
 const NOW = Date.parse("2026-12-20T12:00:00Z");
 const iso = (msAgo: number) => new Date(NOW - msAgo).toISOString();
 
 type Out = { code: number; stdout: string };
-function runner(over: Partial<Record<"idle" | "lock" | "display" | "batt" | "pgrep", Out | "throw">> = {}): Runner {
+/** What `pmset -g assertions` prints, with these lines among the ones every Mac has. */
+const holds = (...lines: string[]) =>
+  [
+    "2026-12-30 23:06:37 +0400 ",
+    "Assertion status system-wide:",
+    "   BackgroundTask                 0",
+    "   UserIsActive                   1",
+    // The counts hold caffeinate's too, so they are never the answer.
+    "   PreventUserIdleDisplaySleep    1",
+    "   NoDisplaySleepAssertion        1",
+    "Listed by owning process:",
+    '   pid 354(powerd): [0x0009edae00019572] 01:54:17 PreventUserIdleSystemSleep named: "Powerd - Prevent sleep while display is on"  ',
+    '   pid 354(powerd): [0x000a085a00108930] 00:00:16 InternalPreventDisplaySleep named: "com.apple.powermanagement.delayDisplayOff"  ',
+    "\tTimeout will fire in 103 secs Action=TimeoutActionTurnOff",
+    '   pid 413(WindowServer): [0x000a085000099bd3] 00:00:16 UserIsActive named: "com.apple.iohideventsystem.queue.tickle"  ',
+    "\tTimeout will fire in 103 secs Action=TimeoutActionRelease",
+    ...lines,
+    "No kernel assertions.",
+    "",
+  ].join("\n");
+const hold = (who: string, type: string, name: string, time = "00:08:34") => `   pid 812(${who}): [0x000a0850000a9bd3] ${time} ${type} named: "${name}"  `;
+function runner(over: Partial<Record<"idle" | "lock" | "display" | "batt" | "holds" | "pgrep", Out | "throw">> = {}): Runner {
   const base: Record<string, Out> = {
     idle: { code: 0, stdout: '    "HIDIdleTime" = 11406000000000\n' },
     lock: { code: 0, stdout: '+-o Root  <class IORegistryEntry>\n    "IOKitBuildVersion" = "x"\n' },
     display: { code: 0, stdout: "False\n" },
     batt: { code: 0, stdout: "Now drawing from 'AC Power'\n -InternalBattery-0 100%\n" },
+    holds: { code: 0, stdout: holds() },
     pgrep: { code: 0, stdout: "85235\n" },
   };
   return async (cmd, args) => {
@@ -23,7 +46,8 @@ function runner(over: Partial<Record<"idle" | "lock" | "display" | "batt" | "pgr
       cmd === "/usr/sbin/ioreg" && args.includes("IOHIDSystem") ? "idle" :
       cmd === "/usr/sbin/ioreg" && args.includes("Root") ? "lock" :
       cmd === "/usr/bin/python3" ? "display" :
-      cmd === "/usr/bin/pmset" ? "batt" :
+      cmd === "/usr/bin/pmset" && args.join(" ") === "-g batt" ? "batt" :
+      cmd === "/usr/bin/pmset" && args.join(" ") === "-g assertions" ? "holds" :
       cmd === "/usr/bin/pgrep" ? "pgrep" : null;
     if (key === null) throw new Error(`unexpected command ${cmd} ${args.join(" ")}`);
     const o = over[key] ?? base[key];
@@ -46,6 +70,16 @@ const FRESH = { updated: iso(20_000), app_running: true, ax_trusted: true, busy:
 const ALLOW = { allow_jids: ["999555010559@s.whatsapp.net"] };
 
 describe("readMacState", () => {
+  test("the read of who holds the screen gets 2 s, so a hang there leaves the rest of the answer", async () => {
+    const run = runner();
+    const waits: Array<[string, number | undefined]> = [];
+    await readMacState({ home: home(FRESH, ALLOW), run: (cmd, args, ms) => (waits.push([args.join(" "), ms]), run(cmd, args)), now: NOW });
+    expect(waits.filter(([, ms]) => ms !== undefined)).toEqual([["-g assertions", 2_000]]);
+    const began = Date.now();
+    expect((await realRunner("/bin/sleep", ["4"], 200)).code).not.toBe(0);
+    expect(Date.now() - began).toBeLessThan(3_000);
+  });
+
   test("an Air-like Mac: idle 11406 s, unlocked, screen on, on power, WhatsApp running, sender fresh and proven", async () => {
     const s = await readMacState({ home: home(FRESH, ALLOW), run: runner(), now: NOW });
     expect(s).toEqual({
@@ -53,6 +87,7 @@ describe("readMacState", () => {
       locked: false,
       displayAsleep: false,
       onPower: true,
+      screenHeld: false,
       whatsappRunning: true,
       whatsappVersion: "27.1.19",
       versionProven: true,
@@ -104,6 +139,37 @@ describe("readMacState", () => {
   test("a command that fails gives null for its field, not a guess", async () => {
     const s = await readMacState({ home: home(FRESH, ALLOW), run: runner({ idle: "throw", lock: { code: 1, stdout: "" }, display: { code: 1, stdout: "" }, batt: "throw" }), now: NOW });
     expect([s.idleSeconds, s.locked, s.displayAsleep, s.onPower]).toEqual([null, null, null, null]);
+  });
+
+  const held = async (out: Out | "throw") => (await readMacState({ home: home(FRESH, ALLOW), run: runner({ holds: out }), now: NOW })).screenHeld;
+  test.each([
+    ["a video", [hold("Google Chrome", "NoDisplaySleepAssertion", "Video Wake Lock")], true],
+    ["the other type, held for days", [hold("Google Chrome", "PreventUserIdleDisplaySleep", "Video Wake Lock", "300:12:01")], true],
+    ["a process name with brackets", [hold("Google Chrome Helper (Renderer)", "NoDisplaySleepAssertion", "Video Wake Lock")], true],
+    ["a hold made for another process", [hold("coreaudiod", "PreventUserIdleDisplaySleep", "Playing"), "\tCreated for PID: 812. "], true],
+    ["caffeinate and a video", [hold("caffeinate", "PreventUserIdleDisplaySleep", "caffeinate command-line tool"), hold("Google Chrome", "NoDisplaySleepAssertion", "Video Wake Lock")], true],
+    ["nothing", [], false],
+    ["caffeinate", [hold("caffeinate", "PreventUserIdleDisplaySleep", "caffeinate command-line tool", "300:00:09")], false],
+    ["Lessons Sender itself", [hold("lessons-sender", "PreventUserIdleDisplaySleep", "x")], false],
+    ["a screenshot", [hold("Google Chrome", "NoDisplaySleepAssertion", "Capturing")], false],
+    ["sound with the screen free to sleep", [hold("coreaudiod", "PreventUserIdleSystemSleep", "com.apple.audio.context.preventuseridlesleep"), "\tCreated for PID: 812. "], false],
+    ["a type only named in a hold's own words", [hold("Google Chrome", "PreventUserIdleSystemSleep", "NoDisplaySleepAssertion named: x")], false],
+  ])("the screen held on: %s", async (_, lines, want) => {
+    expect(await held({ code: 0, stdout: holds(...lines) })).toBe(want);
+  });
+
+  test("the screen's holds not read: null, not a guess", async () => {
+    const video = holds(hold("Google Chrome", "NoDisplaySleepAssertion", "Video Wake Lock"));
+    for (const out of ["throw", { code: 1, stdout: video }, { code: 0, stdout: "" }, { code: 0, stdout: "something else\n" }] as const) expect(await held(out)).toBeNull();
+  });
+
+  test("only yes or no about the screen leaves the Mac, and a Mac that does not say yet still answers", async () => {
+    const s = await readMacState({ home: home(FRESH, ALLOW), run: runner({ holds: { code: 0, stdout: holds(hold("Google Chrome", "NoDisplaySleepAssertion", "Video Wake Lock")) } }), now: NOW });
+    expect(JSON.stringify(s)).not.toMatch(/Chrome|Wake/);
+    expect(macState.parse(s)).toEqual(s);
+    const { screenHeld: _, ...before } = s;
+    expect(macState.parse(before)).toEqual(before);
+    expect(macState.safeParse({ ...s, screenHeld: "Google Chrome" }).success).toBe(false);
   });
 
   test("create is read from config: true when set, false when absent or not a boolean", async () => {

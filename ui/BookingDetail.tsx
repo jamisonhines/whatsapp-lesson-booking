@@ -24,12 +24,13 @@ import type { AddInstructor } from "./TeachBox";
 import { useBookingEdit } from "./useBookingEdit";
 import { usePhoto } from "./usePhoto";
 import type { Rules } from "../src/rules";
+import type { ShareState } from "../src/share-rpc";
 
-type Tab = Exclude<View, "dispatch">;
+type Tab = Exclude<View, "dispatch" | "commission" | "calendar">;
 
 const NO_INSTRUCTORS: InstructorBook = { default_percent: 20, instructors: [] };
 /** Until the settings have loaded: the calendar link still works, in the browser's own time zone. */
-const NO_PLACE: PlaceSettings = { name: null, place: null, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
+export const NO_PLACE: PlaceSettings = { name: null, place: null, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone };
 
 /** Until the list has loaded: no sync, and nothing to say about it. */
 export const NO_CALENDAR: CalendarView = { on: false, why: null, lastRun: null, error: null, confirmHours: 24, lessons: {} };
@@ -51,6 +52,7 @@ export function BookingDetail({
   calendar = NO_CALENDAR,
   onOpenBooking = () => undefined,
   whatsapp = "on",
+  share = null,
 }: {
   row: Booking;
   /** settings.md's rules (bookings_list). */
@@ -75,6 +77,8 @@ export function BookingDetail({
   calendar?: CalendarView;
   /** off: no Mac is set to read WhatsApp from (bookings_list): no chat read, no Send, no Make group. */
   whatsapp?: "on" | "off";
+  /** When the other instructors look open (share_state); null until it has answered. */
+  share?: ShareState | null;
   /** Go to another booking, from the heads-up pop-up. */
   onOpenBooking?: (id: string) => void;
 }) {
@@ -122,7 +126,7 @@ export function BookingDetail({
   return (
     <>
       <BookingHead row={row} currency={rules.currency} book={instructors} photo={photo} onBack={onBack} onAgent={() => go("dispatch")} />
-      <div role="tablist" aria-label="Booking" className="tabs">
+      <div role="tablist" aria-label="Booking" className="tabs navi">
         {tabs.map((t) => (
           <button key={t.key} id={`${ids}-${t.key}-tab`} type="button" role="tab" aria-selected={view === t.key} aria-controls={`${ids}-${t.key}`} onClick={() => go(t.key)}>
             {t.label}
@@ -141,7 +145,7 @@ export function BookingDetail({
           "chat",
           <>
             {move === null ? null : (
-              <p className="mv">
+              <p className="mv navi">
                 <b>{`Your move: ${move.charAt(0).toLowerCase()}${move.slice(1)}`}</b>
               </p>
             )}
@@ -154,6 +158,7 @@ export function BookingDetail({
             <LessonsTab
               edit={edit}
               book={instructors}
+              share={share}
               today={today ?? todayIn(place.timeZone)}
               onAddInstructor={addInstructor}
               place={place}

@@ -63,7 +63,8 @@ describe("the heads-up pop-up", () => {
     expect(rows.map((r) => r.querySelector("b")?.textContent)).toEqual(["Same time", "Same day", "Blocked"]);
     rows.forEach((r, i) => expect(r.textContent).toContain(LINES[i].text));
     expect(rows.map((r) => within(r).queryAllByRole("button", { name: "Open" }).length)).toEqual([1, 1, 0]);
-    expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Keep it" }));
+    // Keep it takes focus in an effect after the pop-up is drawn, and the find can see the pop-up first.
+    await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Keep it" })));
     expect(dialog.closest(".lessons")).not.toBeNull();
   });
 

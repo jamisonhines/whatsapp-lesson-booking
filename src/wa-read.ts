@@ -6,7 +6,8 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { GROUP_JID, HIDDEN_TYPES, MAX_CHATS, MIN_MINE, NAMES_MAX, SAMPLE_CHARS, appleToIso, toMessage, type ChatMessage, type ChatRead, type GroupRead, type NewestRead, type RawMessageRow, type SharedGroups, type StudyRead } from "./chat";
+import { APPLE_EPOCH, GROUP_JID, HIDDEN_TYPES, MAX_CHATS, MIN_MINE, NAMES_MAX, PEOPLE_MAX, SAMPLE_CHARS, appleToIso, toMessage, type ChatMessage, type ChatRead, type GroupRead, type NewestRead, type PeopleRead, type RawMessageRow, type SharedGroups, type StudyRead } from "./chat";
+import { cleanWaName, numberOnly, pickName, pushNameOk } from "./people-names";
 
 export const WHATSAPP_FOLDER = join(homedir(), "Library", "Group Containers", "group.net.whatsapp.WhatsApp.shared");
 export const SQLITE3 = "/usr/bin/sqlite3";
@@ -539,6 +540,132 @@ export async function sharedGroups(phones: string[], opts: Omit<ReadOpts, "now">
         lastAt: g.last === null || g.last === undefined ? null : appleToIso(Number(g.last)),
       };
     }),
+  };
+}
+
+/** A chat whose last date is further ahead of now than this is pinned (WhatsApp moves it ahead). */
+const PINNED_AHEAD = 365 * 86_400;
+
+/** Rows from a database that may not be there: no file, or no such table or column, is no rows; any other failure throws. */
+async function rowsIfThere<T>(sqlite3: string, path: string, sql: string, signal?: AbortSignal): Promise<T[]> {
+  if (!existsSync(path)) return [];
+  try {
+    return await query<T>(sqlite3, path, sql, signal);
+  } catch (cause) {
+    missingOnly(cause);
+    return [];
+  }
+}
+
+/** Adds a value to a key's list. */
+function addTo<V>(map: Map<string, V[]>, key: string, value: V): void {
+  const list = map.get(key);
+  if (list === undefined) map.set(key, [value]);
+  else list.push(value);
+}
+
+/**
+ * Every private chat on this Mac, one row per number (a person's phone chat and @lid chat are
+ * one): the name WhatsApp would show and the last message time (ZLASTMESSAGEDATE, WhatsApp's own
+ * order; for a pinned chat or none, the newest visible message). Never message text. Removed
+ * chats, the instructor's own chats and chats with no number found are left out (the last counted).
+ * A missing LID.sqlite or push-name table gives fewer names or numbers, never an error; a
+ * ContactsV2.sqlite that can't be read for any reason only drops the address book's names and numbers.
+ */
+export async function listPeople(opts: ReadOpts = {}): Promise<PeopleRead> {
+  const folder = opts.folder ?? WHATSAPP_FOLDER;
+  const sqlite3 = opts.sqlite3 ?? SQLITE3;
+  const chatDb = join(folder, "ChatStorage.sqlite");
+  if (!existsSync(chatDb)) throw new Error("WhatsApp's chat database isn't on this Mac (is WhatsApp linked here?).");
+
+  const [{ removed } = { removed: 0 }] = await query<{ removed: number }>(
+    sqlite3,
+    chatDb,
+    "SELECT count(*) AS removed FROM pragma_table_info('ZWACHATSESSION') WHERE name = 'ZREMOVED'",
+    opts.signal,
+  );
+  const pinnedAfter = Math.floor((opts.now?.() ?? new Date()).getTime() / 1000 - APPLE_EPOCH + PINNED_AHEAD);
+  const sessions = await query<{ jid: unknown; name: unknown; last: number | null }>(
+    sqlite3,
+    chatDb,
+    `SELECT s.ZCONTACTJID AS jid, s.ZPARTNERNAME AS name,` +
+      ` CASE WHEN s.ZLASTMESSAGEDATE IS NULL OR s.ZLASTMESSAGEDATE > ${pinnedAfter}` +
+      ` THEN (SELECT max(ZMESSAGEDATE) FROM ZWAMESSAGE WHERE ZCHATSESSION = s.Z_PK AND ${VISIBLE}) ELSE s.ZLASTMESSAGEDATE END AS last` +
+      ` FROM ZWACHATSESSION s WHERE s.ZSESSIONTYPE = 0${Number(removed) > 0 ? " AND COALESCE(s.ZREMOVED, 0) = 0" : ""} ORDER BY s.Z_PK`,
+    opts.signal,
+  );
+  const chats = sessions.filter((c): c is typeof c & { jid: string } => isPersonJid(c.jid));
+  const own = await ownJids(folder, opts.plutil ?? PLUTIL, opts.signal);
+  const lids = [...new Set([...chats.map((c) => c.jid), ...own])].filter((j) => JID_LID.test(j));
+
+  // Numbers and names from LID.sqlite (strict: a busy or broken file throws) and the address book
+  // (any failure there only drops its names and numbers).
+  const [lidPhone, lidNames, bookRows] = await Promise.all([
+    lidPhones(sqlite3, folder, lids, opts.signal, true),
+    rowsIfThere<{ jid: unknown; name: unknown }>(sqlite3, join(folder, "LID.sqlite"), `SELECT ZIDENTIFIER AS jid, ZDISPLAYNAME AS name FROM ZWAZACCOUNT WHERE ZIDENTIFIER IN (${sqlJids(lids)})`, opts.signal),
+    rowsIfThere<{ lid: unknown; name: unknown; phone: unknown }>(sqlite3, join(folder, "ContactsV2.sqlite"), "SELECT ZLID AS lid, ZFULLNAME AS name, ZPHONENUMBER AS phone FROM ZWAADDRESSBOOKCONTACT", opts.signal).catch(
+      () => [],
+    ),
+  ]);
+  const bookPhone = new Map<string, string>();
+  const bookByLid = new Map<string, unknown[]>();
+  const bookByPhone = new Map<string, unknown[]>();
+  for (const r of bookRows) {
+    const digits = typeof r.phone === "string" ? r.phone.replace(/^\+/, "") : "";
+    const phone = PHONE.test(digits) ? digits : null;
+    if (typeof r.lid === "string" && JID_LID.test(r.lid)) {
+      addTo(bookByLid, r.lid, r.name);
+      if (phone !== null && !bookPhone.has(r.lid)) bookPhone.set(r.lid, phone);
+    }
+    if (phone !== null) addTo(bookByPhone, phone, r.name);
+  }
+  const phoneOf = (jid: string): string | null => (JID_PHONE.test(jid) ? jid.slice(0, jid.indexOf("@")) : (lidPhone.get(jid) ?? bookPhone.get(jid) ?? null));
+  const ownPhones = new Set([...own].map(phoneOf).filter((p): p is string => p !== null));
+
+  // One person per number.
+  type Person = { phone: string; lids: string[]; saved: unknown[]; last: number | null };
+  const people = new Map<string, Person>();
+  let noNumber = 0;
+  for (const c of chats) {
+    if (own.has(c.jid)) continue;
+    const phone = phoneOf(c.jid);
+    if (phone === null) {
+      noNumber += 1;
+      continue;
+    }
+    if (ownPhones.has(phone)) continue;
+    const person = people.get(phone) ?? { phone, lids: [], saved: [], last: null };
+    people.set(phone, person);
+    if (JID_LID.test(c.jid)) person.lids.push(c.jid);
+    person.saved.push(c.name);
+    const last = c.last === null || c.last === undefined ? NaN : Number(c.last);
+    if (Number.isFinite(last)) person.last = person.last === null ? last : Math.max(person.last, last);
+  }
+
+  // The names people set for themselves, by their phone id and their @lid ids.
+  const pushIds = [...people.values()].flatMap((p) => [`${p.phone}@s.whatsapp.net`, ...p.lids]);
+  const push = new Map<string, unknown[]>();
+  if (pushIds.length > 0) {
+    const rows = await rowsIfThere<{ jid: unknown; name: unknown }>(sqlite3, chatDb, `SELECT ZJID AS jid, ZPUSHNAME AS name FROM ZWAPROFILEPUSHNAME WHERE ZJID IN (${sqlJids(pushIds)})`, opts.signal);
+    for (const r of rows) if (typeof r.jid === "string") addTo(push, r.jid, r.name);
+  }
+  const lidName = new Map<string, unknown[]>();
+  for (const r of lidNames) if (typeof r.jid === "string") addTo(lidName, r.jid, r.name);
+
+  const sorted = [...people.values()].sort((a, b) => (a.last === null ? 1 : 0) - (b.last === null ? 1 : 0) || (b.last ?? 0) - (a.last ?? 0) || a.phone.localeCompare(b.phone));
+  return {
+    people: sorted.slice(0, PEOPLE_MAX).map((p) => {
+      const named = pickName({
+        // The saved name from either chat: the first that is more than a number.
+        saved: p.saved.find((n) => !numberOnly(cleanWaName(n))) ?? null,
+        // The first address book name that is a name a person chose and more than a number.
+        book: [...p.lids.flatMap((l) => bookByLid.get(l) ?? []), ...(bookByPhone.get(p.phone) ?? [])].find((n) => pushNameOk(n) && !numberOnly(cleanWaName(n))) ?? null,
+        pushes: [...(push.get(`${p.phone}@s.whatsapp.net`) ?? []), ...p.lids.flatMap((l) => push.get(l) ?? []), ...p.lids.flatMap((l) => lidName.get(l) ?? [])],
+      });
+      return { phone: p.phone, ...named, lastAt: p.last === null ? null : appleToIso(p.last) };
+    }),
+    dropped: Math.max(0, sorted.length - PEOPLE_MAX),
+    noNumber,
   };
 }
 

@@ -16,9 +16,11 @@ the text's comma space (dry runs 47 and 48 on WhatsApp 26.43.20, D-2026-10-29-01
 message's local date decides the middle: empty when sent today, not empty when sent earlier
 (D-2026-10-29-02); on macOS 26.7.2 an earlier middle is one whole shape, a month word, a day
 number, comma space, a two-letter word (`March 27, at `, D-2026-11-06-04), and nothing else
-(D-2026-11-09-02). The prefix differs with the side and the sender (14 and 25 characters
-measured), so the text is found inside the description, never cut at a fixed length. Message
-bubbles of every kind carry a help string; date headings and system lines carry none.
+(D-2026-11-09-02). A message with a link preview has the preview between its text and the middle
+(_preview_text, 2026-12-30) and one more word after its prefix (_LINK_PREFIX).
+The prefix differs with the side and the sender (14 and 25 characters measured), so the text is
+found inside the description, never cut at a fixed length. Message bubbles of every kind carry a
+help string; date headings and system lines carry none.
 
 Four answers: "match"; "mismatch" (the open chat is not the recipient's: refuse before any
 typing, `contents_mismatch`); "not_at_newest" (the chat is left scrolled up: the bubbles at the
@@ -65,6 +67,13 @@ _TIME = re.compile(
 # Mac has this shape. The rest of a longer text plus its comma space in front of the real middle
 # always leaves an extra comma space, so it never fits.
 EARLIER_26_7_2 = re.compile(r"[^\W\d_]{1,20} [0-9]{1,2}, [^\W\d_]{2} ")
+# What stands before the text in the label of a message with a link preview, measured on WhatsApp
+# 26.49.75, macOS 14.5 (2026-12-30): 20 characters for its chat's plain 14 outgoing, 15 for 9
+# incoming. The outgoing one's comma spaces stand at 12 and 18 (send sskgd5nuaskkhrt62l6ju,
+# measure.grammar's `before_commas`), so one more part of 4 characters follows the plain prefix;
+# incoming, 7 and 13 are expected from the lengths. As a WHOLE string: the plain prefix with no
+# comma space of its own, comma space, one word of exactly 4 letters.
+_LINK_PREFIX = re.compile(r"(?:(?!, ).)+, [^\W\d_]{4}")
 # Why a bubble of the window cannot be read (_pair), in the order verdict names them
 UNREAD = ("side_unknown", "label_unreadable", "text_ambiguous")
 # observe's reasons, and where each element of the column stopped (the measure block's stages)
@@ -313,7 +322,27 @@ def find_bubble(snap: dict, box: dict, header_name: str, digits: str | None, row
     return "reply_ambiguous", None
 
 
-def holds(label, text, minute, today=False):
+def _preview_text(preview):
+    """A link preview as its message's label shows it, from what WhatsApp's DB holds for that
+    message (`preview`: (title, summary), status.recent_tail's fifth field): the title, comma
+    space, the summary; the title alone when there is no summary. None without a title.
+
+    Measured on WhatsApp 26.49.75 (2026-12-30, the Air, send sb6pron2en7xbg6ezpoxz): 180
+    characters between the end of an outgoing text and its time, sent today. The DB held a title
+    of 67 and a summary of 107 for it: comma space, 67, comma space, 107, comma space is 180, and
+    no other set of that message's fields gives 180. Lengths alone do not prove the order nor the
+    comma space between the two: measure.grammar's `preview` shows both, and a dry run read them
+    so (the title at 2). A title without a summary is measured too (send sx4vlkqtocyfwzyql2bny):
+    the title alone, then the middle of an earlier day. A label made up in any other way does not
+    fit, so it stays unread. One thing the label cannot tell apart: another message, on the same
+    side at the same minute, whose own plain text is this text, title and summary joined by comma
+    spaces, reads the same; the other messages of the window must still match."""
+    if not isinstance(preview, (tuple, list)) or len(preview) != 2 or not _visible_str(preview[0]):
+        return None
+    return ax._norm(SEP.join(p for p in preview if _visible_str(p)))
+
+
+def holds(label, text, minute, today=False, preview=None):
     """Whether a bubble's label holds the message `text` sent at `minute` (minutes since local
     midnight), on the local date the check reads on (`today` true) or an earlier one: "whole",
     "ambiguous", "no_time" or None.
@@ -337,7 +366,15 @@ def holds(label, text, minute, today=False):
     Otherwise the text could be part of a longer text that has a comma space or a time in it
     ("ok" in "..., ok, see you, ..."), or the label's heading is not the message's date (near
     midnight): the measured shape cannot tell, so "ambiguous", never a match. "no_time": the text stands between the
-    separators but no time of a known shape follows it, so its minute cannot be read."""
+    separators but no time of a known shape follows it, so its minute cannot be read.
+
+    `preview`: the link preview the DB holds for this very message, or None. When exactly that
+    (_preview_text) and a comma space stand right after the text's comma space, the middle starts
+    after them, and every rule above holds from there: the time is looked for after the preview,
+    since a title may hold a time or a comma space of its own. Only then may the text also start
+    right after the label's second comma space, when the second part is one word of 4 letters
+    (_LINK_PREFIX). Anything else between the text and the middle (another preview, a part of this
+    one, one more word) is read as without a preview, so never "whole"."""
     if not isinstance(label, str) or not isinstance(text, str) or minute is None:
         return None
     lab, want = ax._norm(label), ax._norm(text)
@@ -345,33 +382,40 @@ def holds(label, text, minute, today=False):
         return None
     key = SEP + want + SEP
     tokens = list(TIME_TOKEN.finditer(lab))
+    shown_preview = _preview_text(preview)
     found = set()
     i = lab.find(key)
     while i >= 0:
         after = i + len(key)
-        m = next((tok for tok in tokens if tok.start() >= after), None)
-        shown = minute_of(m.group()) if m is not None else None
-        if shown is None:
-            found.add("no_time")
-        elif shown == minute:
-            middle = lab[after:m.start()]
-            dated = not middle if today else EARLIER_26_7_2.fullmatch(middle) is not None
-            if i == lab.find(SEP) and dated and m.start() == tokens[-1].start():
-                return "whole"
-            found.add("ambiguous")
+        starts = [after]  # where the middle may start: after the text, or after its preview
+        if shown_preview and lab.startswith(shown_preview + SEP, after):
+            starts.append(after + len(shown_preview + SEP))
+        for start in starts:
+            m = next((tok for tok in tokens if tok.start() >= start), None)
+            shown = minute_of(m.group()) if m is not None else None
+            if shown is None:
+                found.add("no_time")
+            elif shown == minute:
+                middle = lab[start:m.start()]
+                dated = not middle if today else EARLIER_26_7_2.fullmatch(middle) is not None
+                first = i == lab.find(SEP) or (
+                    start > after and _LINK_PREFIX.fullmatch(lab[:i]) is not None)
+                if first and dated and m.start() == tokens[-1].start():
+                    return "whole"
+                found.add("ambiguous")
         i = lab.find(key, i + 1)
     return next((r for r in ("ambiguous", "no_time") if r in found), None)
 
 
 def _pair(bubble, message):
-    """One bubble against one DB message (side, text, minute, sent today; without the fourth
-    field, sent earlier): "whole" (same side, the text
+    """One bubble against one DB message (side, text, minute, sent today, link preview; without
+    the fourth field, sent earlier; without the fifth, no preview): "whole" (same side, the text
     whole, the minute), "differs" (another side, or the label does not hold the text at that
     minute), or why it cannot be read: "side_unknown" (no side), "label_unreadable" (no time to
     read after the text) or "text_ambiguous" (the text may sit inside a longer one)."""
     side, label = bubble
-    want_side, text, minute, today = (*message, False)[:4]
-    got = holds(label, text, minute, today)
+    want_side, text, minute, today, preview = (*message, *(False, None)[len(message) - 3:])
+    got = holds(label, text, minute, today, preview)
     if got is None:
         return "differs"
     if side is None:
@@ -383,13 +427,14 @@ def _pair(bubble, message):
 
 def _plain(row, today=None):
     """(side, text, local minute, sent today) of one status.recent_tail row that is plain text,
-    else None. `today`: the local date the check reads on (None: the clock's)."""
-    from_me, ts, kind, text = row
+    with its link preview as a fifth field when the row has one, else None. `today`: the local date the check reads on (None: the clock's)."""
+    from_me, ts, kind, text, *preview = row
     if kind != "text" or not isinstance(text, str) or not ax._visible(text) or ts is None:
         return None
     d = datetime.fromtimestamp(ts)
     on = datetime.now().date() if today is None else today
-    return "out" if from_me else "in", ax._norm(text), d.hour * 60 + d.minute, d.date() == on
+    return ("out" if from_me else "in", ax._norm(text), d.hour * 60 + d.minute, d.date() == on,
+            *preview)
 
 
 def expected(rows, n: int = N, today=None):

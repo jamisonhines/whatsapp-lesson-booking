@@ -18,7 +18,8 @@ beforeEach(async () => {
   root = mkdtempSync(join(tmpdir(), "lessons-"));
   cpSync(join(__dirname, "fixtures", "bookings"), join(root, "bookings"), { recursive: true });
   writeFileSync(join(root, "settings.md"), testSettings());
-  host = createFakePluginHost({ pluginId: "lessons", settings: { lessonsPath: root } } as unknown as Parameters<typeof createFakePluginHost>[0]);
+  // A data folder of its own: the fake host's default is one folder every run and test file shares.
+  host = createFakePluginHost({ pluginId: "lessons", dataDir: mkdtempSync(join(tmpdir(), "lessons-data-")), settings: { lessonsPath: root } } as unknown as Parameters<typeof createFakePluginHost>[0]);
   await plugin(host.bb);
 });
 
@@ -36,7 +37,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const ANNA = "anna-smith-2027-01";
 type Handoff = { way: string; instructor: string; percent: number; settled?: string };
 type Row = { id: string; client: string; whatsapp: string | null; guests: unknown[]; slots: { id: string; status: string; handoff?: Handoff }[] };
-type Book = { default_percent: number; instructors: { id: string; name: string; percent: number | null; sample: boolean }[] };
+type Book = { default_percent: number; instructors: { id: string; name: string; percent: number | null; sample: boolean; whatsapp: string | null }[] };
 const show = async (id = ANNA) => JSON.parse((await cli("show", id, "--json")).stdout!) as Row;
 const handoffs = async () => (await show()).slots.map((s) => s.handoff ?? null);
 const list = async () => (await call("bookings_list")) as { instructors: Book };
@@ -58,7 +59,7 @@ describe("instructors", () => {
     const before = signals().length;
     const added = await add("Giorgi");
     expect(added.id).toBe("giorgi");
-    expect(added.book.instructors).toEqual([{ id: "giorgi", name: "Giorgi", percent: null, sample: false }]);
+    expect(added.book.instructors).toEqual([{ id: "giorgi", name: "Giorgi", percent: null, sample: false, whatsapp: null, google: null, their_calendar: null }]);
     expect(signals().length).toBeGreaterThan(before);
     const set = (await call("instructor_set", { id: "giorgi", name: "Giorgi B", percent: 30 })) as Book;
     expect(set.instructors[0]).toMatchObject({ name: "Giorgi B", percent: 30 });
@@ -72,7 +73,7 @@ describe("instructors", () => {
 
   test("instructor_add takes an own rate, from the page and the command", async () => {
     const added = (await call("instructor_add", { name: "Ivan", percent: 30 })) as { id: string; book: Book };
-    expect(added.book.instructors).toEqual([{ id: "ivan", name: "Ivan", percent: 30, sample: false }]);
+    expect(added.book.instructors).toEqual([{ id: "ivan", name: "Ivan", percent: 30, sample: false, whatsapp: null, google: null, their_calendar: null }]);
     expect(instructorsFile()).toContain("percent: 30");
     expect((await cli("instructor", "add", "Vojta", "Novak", "percent=25")).stdout).toBe("Added Vojta Novak (vojta-novak)");
     expect((await list()).instructors.instructors.find((i) => i.id === "vojta-novak")?.percent).toBe(25);
@@ -126,7 +127,7 @@ describe("instructors", () => {
     await cli("instructor", "add", "Nino", "B");
     expect((await cli("instructor", "set", "giorgi", "percent=25", "name=Giorgi K")).exitCode).toBe(0);
     expect((await cli("instructor", "default", "15")).exitCode).toBe(0);
-    expect((await cli("instructor", "list")).stdout).toBe("Default commission 15%\ngiorgi  Giorgi K  25%\nnino-b  Nino B  15% (default)");
+    expect((await cli("instructor", "list")).stdout).toBe("Default commission 15%\ngiorgi  Giorgi K  25%  chat instructor--giorgi\nnino-b  Nino B  15% (default)  chat instructor--nino-b");
     await cli("instructor", "set", "giorgi", "percent=default");
     const out = JSON.parse((await cli("instructor", "list", "--json")).stdout!) as { book: Book };
     expect(out.book.instructors[0].percent).toBeNull();
@@ -135,6 +136,56 @@ describe("instructors", () => {
       expect((await cli("instructor", ...argv)).exitCode).toBe(1);
     }
     expect(instructorsFile()).toBe(before);
+  });
+
+  test("an instructor's WhatsApp number: from the page, --whatsapp, whatsapp=none and the list", async () => {
+    expect((await cli("instructor", "add", "Giorgi", "percent=25", "--whatsapp", "+999 555 0101")).stdout).toBe("Added Giorgi (giorgi)");
+    await call("instructor_add", { name: "Nika", whatsapp: "+999 555 0102" });
+    expect((await cli("instructor", "add", "Nino", "B", "--whatsapp=+999 555 0103")).stdout).toBe("Added Nino B (nino-b)");
+    expect((await cli("instructor", "list")).stdout).toBe("Default commission 20%\ngiorgi  Giorgi  25%  +9995550101  chat instructor--giorgi\nnika  Nika  20% (default)  +9995550102  chat instructor--nika\nnino-b  Nino B  20% (default)  +9995550103  chat instructor--nino-b");
+    expect((await cli("instructor", "set", "giorgi", "whatsapp=none")).exitCode).toBe(0);
+    expect((await cli("instructor", "set", "nino-b", "whatsapp=00999 555 0104")).exitCode).toBe(0);
+    const set = (await call("instructor_set", { id: "nika", whatsapp: null })) as Book;
+    expect(set.instructors.map((i) => i.whatsapp)).toEqual([null, null, "+9995550104"]);
+    const before = instructorsFile();
+    expect((await cli("instructor", "set", "giorgi", "whatsapp=0999 555 010")).stderr).toContain("The WhatsApp number has no country code.");
+    expect((await cli("instructor", "set", "giorgi", "color=red")).stderr).toContain("Fields: name, percent, whatsapp");
+    expect(instructorsFile()).toBe(before);
+  });
+
+  test("another instructor's number is refused and the file is left as it was", async () => {
+    await cli("instructor", "add", "Giorgi", "--whatsapp", "+999 555 0101");
+    await cli("instructor", "add", "Nika");
+    const before = instructorsFile();
+    const r = await cli("instructor", "set", "nika", "whatsapp=+999 555 0101");
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toContain("Nika has the same WhatsApp number as Giorgi.");
+    expect(instructorsFile()).toBe(before);
+  });
+
+  test("an empty number from the command or the page is none", async () => {
+    await cli("instructor", "add", "Giorgi", "--whatsapp", "+999 555 0101");
+    expect((await cli("instructor", "set", "giorgi", "whatsapp=")).exitCode).toBe(0);
+    expect((await list()).instructors.instructors[0].whatsapp).toBeNull();
+    await call("instructor_add", { name: "Nika", whatsapp: "" });
+    const set = (await call("instructor_set", { id: "giorgi", whatsapp: "" })) as Book;
+    expect(set.instructors.map((i) => i.whatsapp)).toEqual([null, null]);
+  });
+
+  test("a hand-typed local number blocks no handoff and no change, and is still shown", async () => {
+    writeFileSync(join(root, "instructors.md"), "---\ndefault_percent: 20\ninstructors:\n  - {id: giorgi, name: Giorgi, whatsapp: 0999555010}\n  - {id: nika, name: Nika}\n---\n");
+    const line = "Giorgi's WhatsApp number has no country code.";
+    expect((await cli("instructor", "list")).stdout).toContain(line);
+    const listed = JSON.parse((await cli("instructor", "list", "--json")).stdout!) as { problems: string[]; numberProblems: string[] };
+    expect(listed.problems).toEqual([]);
+    expect(listed.numberProblems).toEqual([expect.stringContaining(line)]);
+    await teach("l1", "to:giorgi");
+    expect((await handoffs())[0]).toMatchObject({ instructor: "giorgi", percent: 20 });
+    expect((await cli("instructor", "set", "nika", "percent=30")).exitCode).toBe(0);
+    expect(instructorsFile()).toContain("0999555010");
+    const set = (await call("instructor_set", { id: "giorgi", whatsapp: "+999 555 0101" })) as Book;
+    expect(set.instructors[0].whatsapp).toBe("+9995550101");
+    expect((await cli("instructor", "list")).stdout).not.toContain(line);
   });
 });
 
@@ -269,5 +320,47 @@ describe("commission_settle", () => {
     expect(await settle("giorgi", "l1", "l2", "l9")).toEqual({ settled: 0, skipped: 3 });
     expect(await call("commission_settle", { instructor: "giorgi", items: [{ id: "nobody-2027-01", lesson: "l1" }] })).toEqual({ settled: 0, skipped: 1 });
     expect(booking(ANNA)).toBe(before);
+  });
+});
+
+describe("instructor_remove", () => {
+  const remove = (id: string) => call("instructor_remove", { id });
+
+  test("an open cut refuses, in words, and changes nothing", async () => {
+    await add("Giorgi");
+    await teach("l1", "to:giorgi");
+    const before = instructorsFile();
+    await expect(remove("giorgi")).rejects.toThrow("Giorgi has 1 lesson with the cut still open. Mark it settled, or change who teaches it, first.");
+    expect(instructorsFile()).toBe(before);
+  });
+
+  test("settled: the card goes, the lesson keeps its handoff and the name, and the page is told", async () => {
+    await add("Giorgi");
+    await teach("l1", "to:giorgi");
+    await settle("giorgi", "l1");
+    const lesson = (await handoffs())[0];
+    const before = signals().length;
+    const book = (await remove("giorgi")) as Book & { past?: unknown };
+    expect(book.instructors).toEqual([]);
+    expect(book.past).toEqual([{ id: "giorgi", name: "Giorgi" }]);
+    expect((await handoffs())[0]).toEqual(lesson);
+    expect(signals().length).toBeGreaterThan(before);
+    expect((await cli("lesson", "teach", ANNA, "l2", "to:giorgi")).exitCode).toBe(1);
+  });
+
+  test("a page still open on them may save a lesson after: it shows their name, and nobody new gets the id", async () => {
+    await add("Giorgi");
+    expect((await cli("instructor", "remove", "giorgi")).exitCode).not.toBe(0);
+    await remove("giorgi");
+    await expect(remove("giorgi")).rejects.toThrow("No instructor giorgi");
+    expect((await list()).instructors).toMatchObject({ instructors: [], past: [{ id: "giorgi", name: "Giorgi" }] });
+    expect((await add("Giorgi")).id).toBe("giorgi-2");
+  });
+
+  test("a file with a problem is not written over", async () => {
+    const broken = "---\ninstructors:\n  - {id: giorgi, name: Giorgi}\n  - {name: No id}\n---\n";
+    writeFileSync(join(root, "instructors.md"), broken);
+    await expect(remove("giorgi")).rejects.toThrow("can't be read");
+    expect(instructorsFile()).toBe(broken);
   });
 });
