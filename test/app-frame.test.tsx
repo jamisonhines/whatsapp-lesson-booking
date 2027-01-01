@@ -3,6 +3,7 @@ import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/re
 import { afterEach, describe, expect, test } from "vitest";
 import { installTestPluginRuntime, loadPluginApp, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import appModule from "../app";
+import { NO_FOLDER } from "../src/setup-words";
 import { TEST_RULES, pb } from "./helpers/rules";
 
 installTestPluginRuntime();
@@ -44,17 +45,31 @@ describe("the page frame", () => {
     expect(screen.queryByText("Tom Brandt")).toBeNull();
   });
 
-  test("no lessons folder set: the panel says to pick one, with no settings.md words in front", async () => {
-    const words = "Pick your lessons folder: in bb, open Plugins, Lessons, Settings, and set Lessons folder to the folder you copied from template/.";
-    await page("tom-brandt-2027-01", { blocked: words });
-    expect(screen.getByText(words).closest(".blocked")).toBeTruthy();
-    expect(screen.queryByText(/Fix settings\.md/)).toBeNull();
+  test("no lessons folder set: one line, the message to paste, and Copy", async () => {
+    const copied: string[] = [];
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => void copied.push(t) } });
+    await page("tom-brandt-2027-01", { blocked: NO_FOLDER });
+    const panel = within(screen.getByRole("region", { name: "Set up Lessons" }));
+    expect(panel.getByText("Lessons isn't set up yet. Paste this into a bb chat:").closest(".blocked")).toBeTruthy();
+    expect(panel.getByText("Set up Lessons with me.")).toBeTruthy();
+    fireEvent.click(panel.getByRole("button", { name: "Copy" }));
+    expect(await panel.findByRole("button", { name: "Copied" })).toBeTruthy();
+    expect(copied).toEqual(["Set up Lessons with me."]);
+    expect(app().querySelector(".body")).toBeNull();
+    expect(screen.queryByText(/Fix settings\.md|bb lessons setup/)).toBeNull();
+  });
+
+  test("no lessons folder set: a browser that refuses to copy leaves the message to select", async () => {
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async () => Promise.reject(new Error("no")) } });
+    await page("", { blocked: NO_FOLDER });
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    expect(await screen.findByRole("button", { name: "Couldn't copy" })).toBeTruthy();
+    expect(screen.getByText("Set up Lessons with me.")).toBeTruthy();
   });
 
   test("no lessons folder set: the page asks for the list only, even with a booking or the board in the address", async () => {
-    const words = "Pick your lessons folder: in bb, open Plugins, Lessons, Settings, and set Lessons folder to the folder you copied from template/.";
     for (const sub of ["", "tom-brandt-2027-01", "overview"]) {
-      const { rpcMethods } = await page(sub, { blocked: words });
+      const { rpcMethods } = await page(sub, { blocked: NO_FOLDER });
       await new Promise((r) => setTimeout(r, 50));
       expect(new Set(rpcMethods()), sub).toEqual(new Set(["bookings_list"]));
       cleanup();

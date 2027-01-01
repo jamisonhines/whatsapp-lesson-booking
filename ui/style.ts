@@ -57,6 +57,9 @@ export const CSS = `
 .lessons .body{display:grid;grid-template-columns:340px minmax(0,1fr);grid-template-rows:minmax(0,1fr);flex:1;min-height:0}
 /* settings.md's rules have a problem: this one panel, full width, in place of the list */
 .lessons .blocked{flex:1;padding:24px}
+.lessons .setup{max-width:640px}
+.lessons .setup p+p{margin-top:6px}
+.lessons .setup .b{margin-top:12px;min-height:40px}
 
 .lessons .app>h1{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .lessons .srch::placeholder,.lessons textarea::placeholder,.lessons .inp::placeholder{color:var(--quiet);opacity:1}

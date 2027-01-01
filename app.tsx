@@ -24,7 +24,7 @@ import type { InstructorBook } from "./src/instructors";
 import type { OneDayRule, PlaceSettings } from "./src/settings";
 import type { Rules } from "./src/rules";
 import type { ShareState } from "./src/share-rpc";
-import { blockedLine } from "./src/setup-words";
+import { blockedLine, NO_FOLDER } from "./src/setup-words";
 import { isGeneralAgent } from "./src/general-agent";
 import { NO_CARD, instructorChatId, instructorOf, isInstructorChat } from "./src/instructor-chat";
 import { BookingList } from "./ui/BookingList";
@@ -38,6 +38,7 @@ import { CSS } from "./ui/style";
 import { THEME } from "./ui/theme";
 import { boardPath, instructorFocus, instructorPath, parseRoute, routePath, type View } from "./src/route";
 import { Overview } from "./ui/Overview";
+import { SetUp } from "./ui/SetUp";
 import { unknownShare } from "./ui/ShareBox";
 import { readLastPage, reopenTarget, saveLastPage } from "./ui/lastPage";
 import { useHideNav } from "./ui/useHideNav";
@@ -285,7 +286,7 @@ export function LessonsPage({ subPath }: { subPath: string }) {
         )}
         {blocked !== null ? (
           <div className="blocked">
-            <p className="needs">{blockedLine(blocked)}</p>
+            {blocked === NO_FOLDER ? <SetUp /> : <p className="needs">{blockedLine(blocked)}</p>}
           </div>
         ) : (
           <div className="body">
