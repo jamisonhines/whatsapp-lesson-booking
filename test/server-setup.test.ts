@@ -33,7 +33,7 @@ async function start(settings: Record<string, unknown> = {}, deps: PluginDeps = 
   } as unknown as Parameters<typeof createFakePluginHost>[0]);
   const { sdk } = host.harness.inspection;
   sdk.stub("hosts.list", async () => [{ id: AIR, status: "connected" }]);
-  sdk.stub("projects.list", async () => [{ id: "proj_x1" }]);
+  sdk.stub("projects.list", async () => [{ id: "proj_test" }]);
   sdk.stub("system.config", async () => ({ primaryHostId: AIR }));
   await plugin(host.bb, { phoneLink: async () => ({ url: null, why: "off" }), claude: async () => "ready", phones: async () => 0, ...deps });
 }
@@ -93,7 +93,7 @@ test("a check that hangs leaves the others, and nothing is sent, synced or writt
   writeFileSync(join(room, "settings.md"), md);
   const asked: string[] = [];
   const connector = new Proxy({}, { get: (_, op) => () => (asked.push(String(op)), new Promise(() => {})) }) as never;
-  await start({ lessonsPath: room, readMacs: `${AIR}=MacBook Air`, dispatchProject: "proj_x1", dispatchHost: AIR }, { connector: () => connector, setupMs: 300 });
+  await start({ lessonsPath: room, readMacs: `${AIR}=MacBook Air`, dispatchProject: "proj_test", dispatchHost: AIR }, { connector: () => connector, setupMs: 300 });
   // The plugin's own first sync, at its start.
   await vi.waitFor(() => expect(asked).toContain("list"));
   const before = asked.length;

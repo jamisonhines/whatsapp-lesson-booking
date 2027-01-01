@@ -61,7 +61,7 @@ Then run `GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$FOLDER" gws auth status` and check t
    ```yaml
    calendar:
      connector: off
-     account: /Users/<them>/.config/gws-lessons
+     account: <the full path of FOLDER>
      lessons_calendar: Lessons
      days_off_calendars: [No lessons]
      busy_calendars: [primary]

@@ -31,7 +31,7 @@ beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "lessons-checks-"));
   mkdirSync(join(root, "bookings"));
   settings();
-  set = { lessonsPath: root, readMacs: `${AIR}=MacBook Air`, dispatchProject: "proj_x1", dispatchHost: AIR, clientPush: true };
+  set = { lessonsPath: root, readMacs: `${AIR}=MacBook Air`, dispatchProject: "proj_test", dispatchHost: AIR, clientPush: true };
   over = {};
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
@@ -50,7 +50,7 @@ const look = (id: PartId): Promise<Finding> =>
     watching: async () => true,
     hosts: async () => [{ id: AIR, status: "connected" }, { id: PRO, status: "connected" }],
     primaryHostId: async () => AIR,
-    projects: async () => [{ id: "proj_x1" }],
+    projects: async () => [{ id: "proj_test" }],
     openWhatsApp: async () => undefined,
     macChecks: async () => [mac({})],
     sentOne: async () => true,
@@ -142,7 +142,7 @@ describe("whatsapp", () => {
   test("a setting that is no list, an id bb doesn't have, a Mac that is away", async () => {
     set.readMacs = "my mac";
     expect(await look("whatsapp")).toMatchObject(state("started", /can't be read/));
-    set.readMacs = "host_other=Studio";
+    set.readMacs = "host_x=Studio";
     expect(await look("whatsapp")).toMatchObject(state("started", /no machine with the id set for the Studio/));
     set.readMacs = `${AIR}=MacBook Air,${PRO}=MacBook Pro`;
     over.hosts = async () => [{ id: AIR, status: "connected" }, { id: PRO, status: "disconnected" }];
@@ -307,14 +307,14 @@ describe("agent", () => {
   test("started with one setting, an id bb doesn't have, another Mac, or another folder's lock-down", async () => {
     set.dispatchHost = "";
     expect(await look("agent")).toMatchObject(state("started", /no Agent Mac/i));
-    set.dispatchHost = "host_gone";
+    set.dispatchHost = "host_y";
     expect(await look("agent")).toMatchObject(state("started", /no machine with the id/));
     set.dispatchHost = PRO;
     expect(await look("agent")).toMatchObject(state("started", /must be the Mac the bb server runs on/));
     set.dispatchHost = AIR;
-    set.dispatchProject = "proj_gone";
+    set.dispatchProject = "project-gone";
     expect(await look("agent")).toMatchObject(state("started", /no project with the id/));
-    set.dispatchProject = "proj_x1";
+    set.dispatchProject = "proj_test";
     await ensureAgentFolder("/another/room", join(root, "agent"));
     expect(await look("agent")).toMatchObject(state("started", /another lessons folder/));
   });

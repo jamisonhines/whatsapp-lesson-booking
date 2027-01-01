@@ -35,7 +35,7 @@ describe("the parts", () => {
   });
   test("an address or a number that got into a line does not get out; a date and a time do", async () => {
     expect(plain("ask robin.p@example.com or +999 555 000001, (999) 555-000-001")).toBe("ask [address] or [number], [number]".replace(", [number]", ", ([number]"));
-    expect(plain("2027-01-10, 09:00 and 120 minutes,\nhost_x1 in 15 seconds")).toBe("2027-01-10, 09:00 and 120 minutes, host_x1 in 15 seconds");
+    expect(plain("2027-01-10, 09:00 and 120 minutes,\nhost_x in 15 seconds")).toBe("2027-01-10, 09:00 and 120 minutes, host_x in 15 seconds");
     const [page] = await checkParts(all({ page: async () => ({ state: "started", missing: "x robin@example.com", note: "+999555000001" }) }));
     expect(page).toEqual({ id: "page", state: "started", missing: "x [address]", note: "[number]" });
   });
