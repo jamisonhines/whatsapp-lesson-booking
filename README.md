@@ -69,6 +69,12 @@ The Overview's **Settings** tab changes most of `settings.md` for you: prices, t
 
 The tab is the only part of the plugin that writes `settings.md`. No `bb lessons` command does.
 
+## On your phone
+
+**The icon.** Settings has a card, **On your phone**, with a QR code and a link. Scan it, sign in to bb if it asks, and tap **Add to home screen**: an icon called Lessons, beside bb's own, that opens this page. On an iPhone it is Share, then **Add to Home Screen**. The link needs bb's remote access (Remote access in bb's settings, or `bb connect`), and opens nothing for someone who is not signed in to your bb.
+
+**When a client writes.** You get one notification, "Anna wrote", and then none for that chat until you open it in Lessons or answer it in WhatsApp. None comes from 22:00 to 08:00 in `settings.md`'s time zone; a chat still waiting at 08:00 is told then. It says who wrote and not what, since notifications pass through bb's and your phone maker's servers. It needs WhatsApp reading (below). To get it while bb is closed you need bb's phone app; the icon alone can't. Turn it off with `bb plugin config lessons set clientPush false`, or in the plugin's settings.
+
 ## Optional parts
 
 Each part is off until you turn it on. Skip any you don't need.
@@ -400,7 +406,7 @@ Until you answer, their request also stands on its day in the Timeline, with **A
 
 ## Auto drafts and how they learn
 
-With auto drafts on, a client's message on a booking gets a reply drafted for you, and the lessons it offers are added to the booking. You read it, edit it if you like, and tap Send. It never sends anything and never notifies you: no push, badge, count or sound.
+With auto drafts on, a client's message on a booking gets a reply drafted for you, and the lessons it offers are added to the booking. You read it, edit it if you like, and tap Send. It never sends anything, and a draft never notifies you: no push, badge, count or sound. (A client's message does, once per chat: see On your phone.)
 
 It needs WhatsApp reading (above) and Claude Code on the Mac the bb server runs on.
 

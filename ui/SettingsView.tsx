@@ -13,6 +13,7 @@ import { DAYS_OFF_FROM_THERE, type SaveAsk, type SaveChoice, type SettingsCalend
 import type { InstructorBook } from "../src/instructors";
 import type { ShareState } from "../src/share-rpc";
 import { I } from "./icons";
+import { PhoneCard } from "./PhoneCard";
 import { SelectBox } from "./SelectBox";
 import { OthersOn, ShareWarnings } from "./ShareBox";
 import { keepDrafts, useCard, useDrafts, useEdit, useSettings, useSharedCalendars, type Panel, type Step } from "./useSettingsCards";
@@ -883,6 +884,7 @@ export function SettingsPanel({ rpc, report, onOpen, share = null, book = NO_BOO
       <Times panel={panel} />
       <MyWeek panel={panel} />
       <Drafts panel={panel} />
+      <PhoneCard rpc={rpc} />
       <FileOnly view={view} />
     </div>
   );

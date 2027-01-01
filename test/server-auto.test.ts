@@ -44,13 +44,14 @@ const real = (id: string, whatsapp: string) =>
   );
 
 /** `calendar`: the sync is on, with this fake Google. */
+/** The client notification is off: it reads WhatsApp each minute too (server-client-push.test.ts). */
 async function start(o: { on?: boolean; readMacs?: string; claude?: string; calendar?: FakeConnector } = {}): Promise<void> {
   const sync = o.calendar === undefined ? "" : `calendar:\n  connector: gws\n  account: ${join(root, "gws")}\n  calendar_id: cal@x\n`;
   writeFileSync(join(root, "settings.md"), testSettings(`time_zone: Asia/Dubai\n${sync}${o.on ? "auto_drafts:\n  on: true\n" : ""}`));
   fake = createFakePluginHost({
     pluginId: "lessons",
     dataDir: data,
-    settings: { lessonsPath: root, readMacs: o.readMacs ?? `${AIR}=MacBook Air,${PRO}=MacBook Pro`, claudePath: o.claude ?? join(root, "claude"), draftModel: "sonnet" },
+    settings: { lessonsPath: root, readMacs: o.readMacs ?? `${AIR}=MacBook Air,${PRO}=MacBook Pro`, claudePath: o.claude ?? join(root, "claude"), draftModel: "sonnet", clientPush: false },
     experimental_callHostRpc: async (call: { method: string; hostId: string; input: { phones: string[]; groups: string[]; phone?: string } }) => {
       const m = macs[call.hostId];
       if (m === undefined) throw new Error("not connected");

@@ -56,6 +56,7 @@ async function open({ view = {}, calendars = CALENDARS, save = (_, server) => sa
   const server: Server = { view: { ...VIEW, ...view }, calendars };
   const sent: Sent[] = [];
   const call = vi.fn(async (method: string, input?: unknown): Promise<unknown> => {
+    if (method === "phone_link") return { url: null, why: "off" };
     if (method === "settings_get") return structuredClone(server.view);
     if (method === "settings_calendars") return structuredClone(await server.calendars);
     sent.push(structuredClone(input) as Sent);
@@ -779,7 +780,7 @@ describe("calendars", () => {
     const { call } = await open({ view: { calendar: { on: false, why: "Calendar sync is off (settings.md)", bookings: null, daysOff: [] } } });
     expect(card("Calendars").getByText("Calendar sync is off (settings.md)")).toBeTruthy();
     expect(card("Calendars").queryAllByRole("combobox").concat(card("Calendars").queryAllByRole("checkbox"), card("Calendars").queryAllByRole("button"))).toEqual([]);
-    expect(call.mock.calls.map((c) => c[0])).toEqual(["settings_get"]);
+    expect(call.mock.calls.map((c) => c[0])).toEqual(["settings_get", "phone_link"]);
   });
 
   test("a bookings calendar that is gone is named, not shown as another one; a lost days off one is said", async () => {

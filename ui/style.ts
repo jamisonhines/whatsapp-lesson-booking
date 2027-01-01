@@ -288,6 +288,11 @@ export const CSS = `
 .lessons .whose i{display:inline-block;width:18px;height:6px;margin:0 2px 2px 0;border-radius:2px}
 .lessons .sett .shcal{margin-top:12px;padding-top:12px;border-top:1px solid var(--line)}
 .lessons .sett .shcal .fieldl+.quiet{margin-top:6px}
+.lessons .phone{display:flex;align-items:center;gap:14px;margin-top:10px}
+.lessons .phone .qr{flex:none;width:144px;height:144px;padding:12px;border-radius:10px;background:#fff}
+.lessons .phone .qr path{fill:#1f1d1b}
+.lessons .phone p{margin:0;min-width:0}
+.lessons .phone+.b{margin-top:12px;min-height:40px}
 .lessons .tabs .n{margin-left:2px;font-size:13px;font-weight:500;color:var(--quiet)}
 .lessons button.item{display:block;width:100%;min-width:0;border:0;text-align:left;overflow-wrap:anywhere}
 .lessons .il{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;margin-top:4px}

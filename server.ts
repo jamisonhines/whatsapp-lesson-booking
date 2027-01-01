@@ -110,6 +110,8 @@ import { nextFromMe } from "./src/auto/pair";
 import { loadAutoFiles, personKind, privateSlots, type AutoFile, type SlotView } from "./src/auto/inputs";
 import { fillAutoLines } from "./src/auto/view";
 import { finishMove } from "./src/calendar-move";
+import { phoneContract, phoneRoutes, readPhoneLink, type PhoneLink } from "./src/phone";
+import { duePushes, freshPushState, isNight, keyOfChat, opened, pushTitle, readPushState, told, writePushState, type PushState } from "./src/client-push";
 import { settingsContract, settingsHandlers } from "./src/settings-rpc";
 import { gwsShare, type ShareConnector } from "./src/gws-share";
 import { requestsContract, requestsServer, type RequestView } from "./src/requests";
@@ -232,6 +234,7 @@ const instructorBookOut = z.custom<InstructorBook>((v) => typeof v === "object" 
 export const rpcContract = defineRpcContract({
   /** The Settings tab (src/settings-rpc.ts). Only from the page: no `bb lessons` command writes settings.md. */
   ...settingsContract,
+  ...phoneContract,
   /** Sharing open times (src/share-rpc.ts). Only from the page too. */
   ...shareContract,
   /** Lesson requests between instructors (src/requests.ts). Only from the page too; none of them sends. */
@@ -486,7 +489,7 @@ function sortBookings(rows: Booking[]): Booking[] {
 }
 
 /** What the server is built from; tests pass a fake calendar, and a fake shared one. */
-export type PluginDeps = { connector?: (c: CalendarSettings) => CalendarConnector; share?: (account: string, gwsPath: string | null) => ShareConnector };
+export type PluginDeps = { connector?: (c: CalendarSettings) => CalendarConnector; share?: (account: string, gwsPath: string | null) => ShareConnector; phoneLink?: () => Promise<PhoneLink> };
 
 export default function plugin(bb: BbPluginApi, deps: PluginDeps = {}) {
   return start(bb, deps);
@@ -559,6 +562,12 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       label: "Repair model",
       description: "The model the repair thread uses. Empty: the Agent's model.",
       default: "",
+    },
+    clientPush: {
+      type: "boolean",
+      label: "Notify me when a client writes",
+      description: "One bb notification per chat until you open it, none from 22:00 to 08:00 in settings.md's time zone. It says who wrote, not what. It needs WhatsApp reading, and notifications set up in bb.",
+      default: true,
     },
   });
   const host = bb.hosts.experimental_client({ contract: hostContract });
@@ -3107,6 +3116,89 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   autoEvery.unref?.();
   bb.onDispose(() => clearInterval(autoEvery));
 
+  // ---- A notification when a client writes (src/client-push.ts). Its own look: auto drafts may be off, and a running draft would hold it up. ----
+
+  /** One change to what was told and seen at a time. */
+  const pushState = (change: (s: PushState) => PushState): Promise<PushState> =>
+    oneAtATime("client.push", async () => {
+      const was = await readPushState(ownData);
+      const s = was ?? freshPushState(new Date());
+      const now = change(s);
+      if (was === null || now !== s) await writePushState(ownData, now);
+      return now;
+    });
+
+  /** The page showed this chat: it may be told again. Never throws. */
+  async function chatOpened(b: Booking, view: ChatView): Promise<void> {
+    const key = view.chat === null ? null : keyOfChat(b, view.chat);
+    if (key === null || isInstructorChat(b.id)) return;
+    const newest = view.messages.reduce<string | null>((a, m) => (a === null || Date.parse(m.at) > Date.parse(a) ? m.at : a), null);
+    await pushState((s) => opened(s, key, newest)).catch(() => bb.log.warn("Client notifications: an opened chat could not be saved."));
+  }
+
+  let pushing = false;
+  const PUSH_TRIES = 3;
+  /** Per chat, how often its notification did not get through. */
+  const pushTries = new Map<string, number>();
+  /** The last problem logged: the same one is logged once, not each minute. */
+  let pushProblem = "";
+  async function pushTick(): Promise<void> {
+    if (disposed || pushing) return;
+    pushing = true;
+    let problem = "";
+    try {
+      if (!(await settings.get()).clientPush || (await noFolder()) || (await whatsappOff())) return;
+      await pushState((s) => s); // the first time, from now on
+      if (isNight(new Date(), (await readPlace()).timeZone)) return;
+      const bookings = await listBookings(await dir(), await needRules());
+      const watched = watchedChats(bookings, await localToday());
+      const read = await readNewest(watched);
+      if (read === null || read.failed !== null) return;
+      const { newest } = read;
+      let due: DueChat[] = [];
+      await pushState((s) => {
+        const look = duePushes(s, watched, newest, new Date());
+        due = look.due;
+        return look.state;
+      });
+      for (const w of due) {
+        const b = bookings.find((x) => x.id === w.bookingId);
+        if (b === undefined) continue;
+        if (disposed) return;
+        // Saved first: a restart halfway never tells it twice.
+        await pushState((s) => told(s, w.key, w.at));
+        let reached = false;
+        try {
+          const out = await bb.sdk.plugins.callRpc({ pluginId: "push-notifications", method: "notifications.send", input: { title: pushTitle(w, b) }, outputSchema: z.object({ channels: z.array(z.string()) }) });
+          reached = out.channels.length > 0;
+          if (!reached) problem = "no channel is on in bb";
+        } catch (cause) {
+          problem = errorText(cause);
+        }
+        // An error may come after it was delivered: three tries at most, never one each minute.
+        const tries = (pushTries.get(w.key) ?? 0) + 1;
+        if (reached || tries === PUSH_TRIES) pushTries.delete(w.key);
+        else {
+          pushTries.set(w.key, tries);
+          await pushState((s) => told(s, w.key, null));
+        }
+      }
+    } catch (cause) {
+      // The reason may quote a file; the log gets its code only.
+      const code = (cause as NodeJS.ErrnoException | null)?.code;
+      problem = `this minute's look failed${typeof code === "string" ? ` (${code})` : ""}`;
+    } finally {
+      pushing = false;
+      if (problem !== "" && problem !== pushProblem && !disposed) bb.log.warn(`Client notifications: ${problem}.`);
+      pushProblem = problem;
+    }
+  }
+  const pushEvery = setInterval(() => void pushTick(), TICK_MS);
+  pushEvery.unref?.();
+  bb.onDispose(() => clearInterval(pushEvery));
+
+  phoneRoutes((method, path, handler) => bb.http.route(method, path, handler));
+
   /** A learned or teaching file's text; null when it is not there yet (it starts as its template). */
   async function fileNow(path: string): Promise<string | null> {
     try {
@@ -3589,8 +3681,11 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     calendar_email_find: ({ id: i }) => findEmail(i),
     // In the sync's queue, so no run lands halfway through; a run follows.
     calendar_invite: (input) => calendarQueue(() => invite(input)).finally(syncSoon),
+    phone_link: () => (deps.phoneLink ?? readPhoneLink)(),
     chat_read: async ({ id: i, chat }) => {
-      const view = await chatFor(await readBooking(await dir(), i, await needRules()), READ_LIMIT, chat);
+      const b = await readBooking(await dir(), i, await needRules());
+      const view = await chatFor(b, READ_LIMIT, chat);
+      if (view.state === "ok") void chatOpened(b, view);
       const who = instructorOf(i);
       // Never from a group: only the two of them can say anything about a request.
       if (who !== null && view.state === "ok" && view.chat === "g1") {
