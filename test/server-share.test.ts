@@ -227,12 +227,12 @@ describe("the switch", () => {
     await begin();
     await turnedOn();
     const ends = () => [...held().events.values()].filter((e) => e.startUtc === "2027-01-22T06:00:00Z").map((e) => e.endUtc);
-    expect(ends()).toEqual(["2027-01-22T08:00:00Z"]);
+    await wait(() => expect(ends()).toEqual(["2027-01-22T08:00:00Z"]));
     const { rules } = (await call("bookings_list")) as { rules: { starts: string[] } };
     const { hash } = (await call("settings_get")) as { hash: string };
     const change = { kind: "starts", starts: rules.starts, lessonMinutes: 60 };
     const open = () => [...held().events.values()].filter((e) => e.startUtc === "2027-01-23T06:00:00Z").map((e) => e.endUtc);
-    expect(open()).toEqual(["2027-01-23T08:00:00Z"]);
+    await wait(() => expect(open()).toEqual(["2027-01-23T08:00:00Z"]));
     expect(await call("settings_save", { hash, change })).toMatchObject({ status: "saved" });
     await wait(() => expect(open()).toEqual(["2027-01-23T07:00:00Z"]));
     expect(ends()).toEqual(["2027-01-22T08:00:00Z"]);

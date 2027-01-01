@@ -1015,6 +1015,7 @@ test("settings.md can't be read: why, and Try again", async () => {
   let ok = false;
   const call = vi.fn(async (method: string) => {
     if (!ok) throw new Error("The file can't be read.");
+    if (method === "phone_link") return { url: null, why: "off" };
     return method === "settings_get" ? VIEW : CALENDARS;
   });
   const [rpc, noop] = [{ call } as never, vi.fn()];
