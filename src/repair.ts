@@ -173,6 +173,9 @@ export const STEP_NAMES: Record<Step, string> = {
 
 /** settings.md's line for a repair that is on with no test number: its runs would have no chat they surely may open. */
 export const REPAIR_NEEDS_NUMBER = 'repair needs your test number: add number: "+..." under health_check (see the README).';
+/** The repair block as it counts: its test runs go to the test number only, so with none it is off, like with any other problem. */
+export const withTestNumber = <T extends { repair: { on: boolean }; problems: string[] }>(block: T, number: string | null): T =>
+  block.repair.on && number === null ? { ...block, repair: { ...block.repair, on: false }, problems: [...block.problems, REPAIR_NEEDS_NUMBER] } : block;
 
 export const trialRunningWords = (mac: string) => `The repair is testing the ${mac}. Try again in a minute.`;
 export const updatingWords = (mac: string) => `Updating the sender on the ${mac}. Try again in a minute.`;

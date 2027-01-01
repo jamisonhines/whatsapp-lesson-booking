@@ -14,6 +14,9 @@ export type Pick =
   | { kind: "ask"; hostId: string; mac: string; question: string }
   | { kind: "none"; reason: string };
 
+/** whyNot's words when the sender is limited to certain chats and this is none of them. */
+const CHAT_NOT_ALLOWED = "not allowed to send to this chat yet";
+
 /** Why this Mac can't send this chat, in a few plain words; null when it can (in use or not). */
 export function whyNot(c: MacCheck, chatJid: string | null): string | null {
   if (!c.connected) return "not connected";
@@ -32,7 +35,7 @@ export function whyNot(c: MacCheck, chatJid: string | null): string | null {
   if (chatJid !== null && isGroupJid(chatJid)) {
     const ok = s.groups && (s.allowJids !== null ? s.allowJids.includes(chatJid) : s.allowGroups === "all" || (Array.isArray(s.allowGroups) && s.allowGroups.includes(chatJid)));
     if (!ok) return "not set up to send in groups yet";
-  } else if (s.allowJids !== null && (chatJid === null || !s.allowJids.includes(chatJid))) return "not allowed to send to this chat yet";
+  } else if (s.allowJids !== null && (chatJid === null || !s.allowJids.includes(chatJid))) return CHAT_NOT_ALLOWED;
   if (s.idleSeconds === null) return "can't tell if it's in use";
   return null;
 }
@@ -58,6 +61,20 @@ export function whyNotCreate(c: MacCheck): string | null {
   if (s.idleSeconds === null) return "can't tell if it's in use";
   return null;
 }
+
+/**
+ * No Mac may send to this chat, and at least one only because its sender is limited to other chats.
+ * The message stays the short one everywhere; `chatId` is for the commands a person sets the sender up with.
+ */
+export class ChatNotAllowed extends Error {
+  constructor(message: string, readonly chatId: string) {
+    super(message);
+  }
+}
+/** The error for a pick of none (`reason`). */
+export const noneError = (reason: string, checks: MacCheck[], chatJid: string): Error => (checks.some((c) => whyNot(c, chatJid) === CHAT_NOT_ALLOWED) ? new ChatNotAllowed(reason, chatJid) : new Error(reason));
+/** The chat's id as WhatsApp keeps it, which nobody can guess, for install.py in sender-app/. */
+export const allowWords = (chatId: string): string => `Chat id: ${chatId}\nTo allow it, in sender-app in the plugin's folder: /usr/bin/python3 -I -B install.py allow ${chatId}\nThat replaces the whole list: name every other chat to keep after it.`;
 
 const inUse = (c: MacCheck) => (c.state?.idleSeconds ?? 0) < IDLE_SECONDS;
 

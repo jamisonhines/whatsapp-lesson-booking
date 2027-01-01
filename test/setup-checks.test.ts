@@ -1,5 +1,5 @@
 // What bb lessons setup says of each part, with everything it asks faked and the lessons folder a real one.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
@@ -8,7 +8,8 @@ import type { MacHealth } from "../src/health";
 import type { MacCheck } from "../src/pick-mac";
 import type { MacState } from "../src/send-contract";
 import { claudeSaid, phonesIn, readClaude, setupChecks, type SetupDeps } from "../src/setup-checks";
-import type { Finding, PartId } from "../src/setup-parts";
+import { fillSettings } from "../src/setup-page";
+import { checkParts, PART_IDS, type Finding, type PartId } from "../src/setup-parts";
 import { HEALTH_DEFAULTS } from "../src/settings";
 import { TEST_RULES_YAML } from "./helpers/rules";
 
@@ -54,7 +55,7 @@ const look = (id: PartId): Promise<Finding> =>
     macChecks: async () => [mac({})],
     sentOne: async () => true,
     connector: () => ({ calendars: async () => LIST }),
-    syncFailed: () => false,
+    syncError: () => null,
     claude: async () => "ready",
     studied: async () => true,
     phoneLink: async () => ({ url: "https://someone.example.com/phone" }),
@@ -89,6 +90,27 @@ describe("page", () => {
   test("its own rules still empty is only a note", async () => {
     settings("", "\n# My own rules\n");
     expect(await look("page")).toEqual({ state: "done", note: expect.stringContaining("No rules of their own") });
+  });
+  const TEMPLATE = readFileSync(join(__dirname, "..", "template", "settings.md"), "utf8");
+  const write = (md: string) => writeFileSync(join(root, "settings.md"), md);
+  test("an untouched copy of the template is not theirs yet, also with Windows line ends or other prices", async () => {
+    for (const md of [TEMPLATE, TEMPLATE.replaceAll("\n", "\r\n"), TEMPLATE.replace("[120, 160, 200, 240]", "[90, 100, 110, 120]")]) {
+      write(md);
+      expect(await look("page")).toMatchObject(state("started", /still the examples/));
+    }
+  });
+  test("a real Alex, and an Alex in Snowpeak whose page was made from answers, are not taken for the example", async () => {
+    write(TEMPLATE.replace("place: Snowpeak", "place: High Pass"));
+    expect(await look("page")).toMatchObject({ state: "done" });
+    const answers = { folder: root, name: "Alex", place: "Snowpeak", timeZone: "Europe/Zurich", currency: "USD", minutes: 120, starts: ["09:00", "11:00", "14:00"], tiers: [{ fromLessons: 1, byPeople: [120, 160, 200, 240] }, { fromLessons: 3, byPeople: [110, 150, 190, 230] }] };
+    write(fillSettings(TEMPLATE, answers));
+    expect(await look("page")).toMatchObject({ state: "done" });
+  });
+  test("the template's example rules are not their rules", async () => {
+    write(TEMPLATE.replace("name: Alex", "name: Robin"));
+    expect(await look("page")).toEqual({ state: "done", note: expect.stringMatching(/rules under the settings are still the examples/) });
+    write(`${TEMPLATE.replace("name: Alex", "name: Robin")}- Helmets are a must.\n`);
+    expect(await look("page")).toEqual({ state: "done" });
   });
   test("started, with the one next thing", async () => {
     over.watching = async () => false;
@@ -139,8 +161,29 @@ describe("calendar", () => {
     settings(CALENDAR);
     expect(await look("calendar")).toEqual({ state: "done" });
     settings(CALENDAR.replace("calendar: Lessons", "calendar: lessons ").replace("  days_off_calendars: [No lessons]\n", ""));
-    over.syncFailed = () => true;
-    expect(await look("calendar")).toEqual({ state: "done", note: expect.stringMatching(/No calendar for days off.*last sync failed/) });
+    expect(await look("calendar")).toEqual({ state: "done", note: expect.stringMatching(/No calendar for days off/) });
+  });
+  test.each<[string, RegExp]>([
+    ["Google Calendar (gws) failed: Google answered 500.", /^The last calendar sync failed: Google Calendar \(gws\) failed: Google answered 500\. .*bb lessons calendar sync/],
+    ["Google Calendar (gws) failed: no answer in a minute.", /^The last calendar sync failed: Google could not be reached/],
+    ["needs access: the account in /private/robin-sign-in has no Google Calendar permission.", /^The last calendar sync failed: The Google sign-in has no calendar permission/],
+    ['Google Calendar can\'t read or write the calendar "robin@example.com". Check the calendars in settings.md.', /^The last calendar sync failed: .*can't read or write/],
+  ])("started when the last sync failed with: %s", async (said, words) => {
+    settings(CALENDAR);
+    over.syncError = () => said;
+    const [, , part] = await checkParts({ ...Object.fromEntries(PART_IDS.map((id) => [id, async () => ({ state: "done" })])), calendar: () => look("calendar") } as never);
+    expect(part).toMatchObject(state("started", words));
+    expect(JSON.stringify(part)).not.toMatch(/robin/);
+  });
+  test("a busy or days-off calendar given by its id, and not in the list, is a note: the sync reads it by that id", async () => {
+    for (const line of ["  busy_calendars: [primary, sam@example.com]\n", "  days_off_calendars: [sam@example.com]\n"]) {
+      settings(CALENDAR.replace("  days_off_calendars: [No lessons]\n", line));
+      const found = await look("calendar");
+      expect(found).toMatchObject({ state: "done", note: expect.stringMatching(/given by its id under (busy|days_off)_calendars/) });
+      expect(JSON.stringify(found)).not.toContain("sam@");
+    }
+    settings(`${CALENDAR}  busy_calendars: [primary, Family]\n`);
+    expect(await look("calendar")).toMatchObject(state("started", /busy_calendars/));
   });
   test.each<[string, RegExp]>([
     ["Google Calendar (gws) failed: the sign-in has run out.", /sign in again/],
@@ -307,6 +350,13 @@ describe("check", () => {
     expect(await look("check")).toMatchObject(state("started", /No check has passed on the Air.*health run air/));
     runs({ passAt: "2027-01-20T06:00:00Z" });
     expect(await look("check")).toEqual({ state: "done", note: "The repair AI is off." });
+  });
+  test("repair on without a test number is off, as the plugin has it, and the line says what it needs", async () => {
+    settings("repair:\n  on: true\n  repo: /a/plugin\n");
+    runs({ passAt: "2027-01-20T06:00:00Z" }, { number: null });
+    expect(await look("check")).toMatchObject(state("started", /repair needs your test number/));
+    runs({ passAt: "2027-01-20T06:00:00Z" });
+    expect(await look("check")).toEqual({ state: "done", note: "The repair AI is on." });
   });
   test("started when the last one failed, is old, or its settings are wrong", async () => {
     runs({ passAt: "2027-01-20T06:00:00Z", failed: {} as MacHealth["failed"] });

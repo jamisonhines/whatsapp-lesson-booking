@@ -14,11 +14,13 @@ import type { CalendarConnector, CalendarInfo } from "./connector";
 import type { HealthState } from "./health";
 import { parseInstructors } from "./instructors";
 import type { PhoneLink } from "./phone";
+import { pluginPart } from "./plugin-folder";
+import { withTestNumber } from "./repair";
 import type { MacCheck } from "./pick-mac";
 import { parseRules } from "./rules";
 import type { MacState } from "./send-contract";
 import type { Finding, PartId } from "./setup-parts";
-import { parseAutoDrafts, parseOneDayPerWeek, parseRepairBlock, parseSettings, settingsNotes, syncState, testNumberProblem, type CalendarSettings, type HealthCheck } from "./settings";
+import { parseAutoDrafts, parseHealthCheck, parseOneDayPerWeek, parseRepairBlock, parseSettings, settingsNotes, syncState, testNumberProblem, type CalendarSettings, type HealthCheck } from "./settings";
 import { whatsappDigits } from "./whatsapp";
 
 /** Claude Code on this Mac, as `claude auth status` says it. "unknown": it runs, but doesn't say. */
@@ -47,8 +49,8 @@ export type SetupDeps = {
   /** A real message has gone out through Lessons Sender. */
   sentOne: () => Promise<boolean>;
   connector: (c: CalendarSettings) => Pick<CalendarConnector, "calendars">;
-  /** The last calendar run since the plugin started failed. */
-  syncFailed: () => boolean;
+  /** Why the last calendar run since the plugin started failed; null when it didn't. */
+  syncError: () => string | null;
   claude: () => Promise<ClaudeStands>;
   /** The one-time study has finished once. */
   studied: () => Promise<boolean>;
@@ -91,14 +93,30 @@ function findCalendar(list: CalendarInfo[], value: string): CalendarInfo | "none
   return found.length === 0 ? "none" : found.length > 1 ? "two" : found[0]!;
 }
 
-/** Why Google gave no list of calendars, from the connector's own words; those can hold a folder, these don't. */
-function calendarWhy(cause: unknown): string {
-  const said = cause instanceof Error ? cause.message : "";
+/** What the connector's own words mean for a person; theirs can hold a folder, these don't. Null: none of the known ones. */
+function googleWhy(said: string): string | null {
   if (/needs access/.test(said)) return "The Google sign-in has no calendar permission: sign in again and tick every box.";
   if (/sign-in has run out/.test(said)) return "The Google sign-in has run out: sign in again.";
   if (/gws is not on this machine/.test(said)) return "The gws command isn't on the Mac the bb server runs on: install it there.";
-  if (/could not be reached|no answer/.test(said)) return "Google could not be reached: check the internet connection, then run bb lessons setup again.";
-  return "Google gave no list of calendars: check that gws is signed in from the account folder in settings.md.";
+  if (/could not be reached|no answer/.test(said)) return "Google could not be reached: check the internet connection.";
+  return null;
+}
+
+const linesOf = (md: string) => settingsNotes(md).split("\n").map((l) => l.trim()).filter((l) => l !== "" && !l.startsWith("#"));
+/**
+ * How settings.md stands against the template it was copied from. `untouched`: the example person, in the
+ * example place, with the example test booking still there. A page made from answers has no such booking,
+ * so a real Alex is never taken for the example. `rules`: whose the rules under the settings are.
+ */
+async function againstTemplate(md: string): Promise<{ untouched: boolean; rules: "own" | "examples" | "none" }> {
+  const from = pluginPart("template", "settings.md");
+  const template = from === null ? "" : await readFile(join(from, "settings.md"), "utf8");
+  const who = (text: string) => {
+    const { name, place } = parseSettings(text, "UTC").settings;
+    return JSON.stringify([name, place, parseHealthCheck(text).health.booking]);
+  };
+  const [examples, rules] = [linesOf(template), linesOf(md)];
+  return { untouched: template !== "" && who(md) === who(template), rules: rules.length === 0 ? "none" : rules.every((l) => examples.includes(l)) ? "examples" : "own" };
 }
 
 /** The next thing for Lessons Sender on one Mac, or null when it is set up. Passing things (locked, in use) are not setup. */
@@ -135,11 +153,11 @@ export function setupChecks(d: SetupDeps): Record<PartId, () => Promise<Finding>
       const problem = [...parseRules(md).problems, ...problems, ...parseOneDayPerWeek(md).problems][0];
       if (problem !== undefined) return started(`Fix settings.md: ${problem}`);
       if (settings.name === null || settings.place === null) return started(`settings.md has no ${settings.name === null ? "name" : "place"}.`);
+      const { untouched, rules } = await againstTemplate(md);
+      if (untouched) return started("settings.md is still the examples: put in the person's own name, place, times, prices and rules.");
       await d.bookings();
       if (!(await d.watching())) return started("Run bb plugin reload lessons, so the page follows its files.");
-      // Only headings: nothing of their own yet.
-      const own = settingsNotes(md).split("\n").some((l) => l.trim() !== "" && !l.startsWith("#"));
-      return done(own ? null : "No rules of their own under the settings yet.");
+      return done(rules === "own" ? null : rules === "none" ? "No rules of their own under the settings yet." : "The rules under the settings are still the examples, and drafts follow them: put in the person's own.");
     },
 
     whatsapp: async () => {
@@ -174,16 +192,22 @@ export function setupChecks(d: SetupDeps): Record<PartId, () => Promise<Finding>
       try {
         list = await d.connector(c).calendars();
       } catch (cause) {
-        return started(calendarWhy(cause));
+        return started(googleWhy(cause instanceof Error ? cause.message : "") ?? "Google gave no list of calendars: check that gws is signed in from the account folder in settings.md.");
       }
       const lessons = findCalendar(list, c.calendarId!);
       if (lessons === "none") return started("The lessons_calendar in settings.md isn't in this Google account: make it, or correct its name.");
       if (lessons === "two") return started("Two calendars have the name under lessons_calendar: put that calendar's id in settings.md instead.");
       if (!lessons.canWrite) return started("This Google account may not write in the calendar under lessons_calendar.");
+      const byId: string[] = [];
       for (const [key, values] of [["days_off_calendars", c.blockedCalendars], ["busy_calendars", c.busyCalendars]] as const) {
-        if (values.some((v) => typeof findCalendar(list, v) === "string")) return started(`A calendar under ${key} in settings.md isn't in this Google account, or two have its name.`);
+        const gone = values.filter((v) => typeof findCalendar(list, v) === "string");
+        // An id is read as it is, in the list or not (idOf in gws-calendar.ts); a name is only found in the list.
+        if (gone.some((v) => !v.includes("@"))) return started(`A calendar under ${key} in settings.md isn't in this Google account, or two have its name.`);
+        if (gone.length > 0) byId.push(`A calendar given by its id under ${key} isn't in this account's list, so it wasn't checked.`);
       }
-      return done(c.blockedCalendars.length === 0 ? "No calendar for days off is set (days_off_calendars)." : null, d.syncFailed() ? "The last sync failed: bb lessons calendar status says why." : null);
+      const failed = d.syncError();
+      if (failed !== null) return started(`The last calendar sync failed: ${googleWhy(failed) ?? failed} Try again with bb lessons calendar sync.`);
+      return done(c.blockedCalendars.length === 0 ? "No calendar for days off is set (days_off_calendars)." : null, ...byId);
     },
 
     sending: async () => {
@@ -284,7 +308,7 @@ export function setupChecks(d: SetupDeps): Record<PartId, () => Promise<Finding>
         const age = d.now().getTime() - Date.parse(m.passAt);
         if (!(age <= PASS_FRESH_MS)) return started(`The last check that passed on the ${m.label} is ${Math.floor(age / DAY_MS)} days old: bb lessons health says why it waits.`);
       }
-      const repair = parseRepairBlock(read.md, d.home);
+      const repair = withTestNumber(parseRepairBlock(read.md, d.home), cfg.number);
       if (repair.problems.length > 0) return started(`Fix repair in settings.md: ${repair.problems[0]}`);
       return done(cfg.number === null ? "No number under health_check, so any client in the test booking would be opened." : null, `The repair AI is ${repair.repair.on ? "on" : "off"}.`);
     },

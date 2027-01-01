@@ -216,6 +216,16 @@ describe("the daily health check", { timeout: 30_000 }, () => {
     expect(rows()[0]).toMatchObject({ chatJid: JID, health: true });
   });
 
+  test("health run on a sender that may not send there names the chat id; the record and the daily check keep the short words", async () => {
+    macs[AIR] = { status: { ...OK, allowJids: [] }, chat: read("88880000111@lid") };
+    await start();
+    const out = await fake.harness.behavior.runCli(["health", "run", "air"]);
+    expect(out.exitCode).toBe(1);
+    expect(out.stderr).toMatch(/not allowed to send to this chat yet\.\nChat id: 88880000111@lid\n/);
+    expect(JSON.stringify(health())).toContain("not allowed to send to this chat yet");
+    expect(JSON.stringify(health())).not.toContain("@lid");
+    expect((await fake.harness.behavior.runCli(["health"])).stdout).not.toContain("@lid");
+  });
   test("a client who is not the test number is never opened by the check or health run; send-test by hand still is", async () => {
     withNumber("+999 599 000 002");
     macs[PRO].status = { ...OK, locked: true };

@@ -56,7 +56,7 @@ import { addGuest, addLesson, deleteLesson, makeLead, parsePrice, partHash, remo
 import { lineDiff, migrateAll } from "./src/migrate";
 import { looksLikeNumber, whatsappDigits } from "./src/whatsapp";
 import { findPeople, PeopleList, tagPeople, type FoundPerson, type MacPeople } from "./src/people";
-import { pickMac, whyNotCreate, type MacCheck, type Pick } from "./src/pick-mac";
+import { allowWords, ChatNotAllowed, noneError, pickMac, whyNotCreate, type MacCheck, type Pick } from "./src/pick-mac";
 import * as creates from "./src/creates";
 import type { CreateRow } from "./src/creates";
 import type { CreateResultOut, Job, JobReply, MacState, TestSwitches } from "./src/send-contract";
@@ -64,7 +64,7 @@ import { CREATE_BUSY, CREATE_LOCKED, defaultGroupName, joinNames, draftIsForWord
 import { createRow, isDuplicate, listRows, lockedRow, newSendId, readRow, textHash, updateRow, type SendRow, type SendState } from "./src/sends";
 import { abandoned, aside, begin, checkRunningWords, busyWords, classifyRefusal, classifyRow, closeDay, dueWhy, ensureMacs, finish, healthView, IDLE_NEED_SECONDS, labelOf, needsRead, notReady, rollDay, SCREEN_HELD, setWaiting, statusLines, whenClose, type DueContext, type HealthLine, type HealthState, type HealthView, type MacHealth, type RunEnd, type RunWhy, type Versions } from "./src/health";
 import { readHealthFile, writeHealthFile } from "./src/health-file";
-import { REPAIR_NEEDS_NUMBER, repairAside, repairRunProblem } from "./src/repair";
+import { repairAside, repairRunProblem, withTestNumber } from "./src/repair";
 import { realRunners } from "./src/repair-runners";
 import { REPAIR_TICK_MS, repairServer } from "./src/repair-server";
 import { bbVersion } from "./src/bb-version";
@@ -1928,9 +1928,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         if (cause.code === "ENOENT") return "";
         throw cause;
       });
-      const block = parseRepairBlock(md, homedir());
-      // Its test runs go to the test number only, so with none it is off, like with any other problem.
-      if (block.repair.on && cfg.number === null) [block.repair.on, block.problems] = [false, [...block.problems, REPAIR_NEEDS_NUMBER]];
+      const block = withTestNumber(parseRepairBlock(md, homedir()), cfg.number);
       return { ...block, healthOn: cfg.on, booking: cfg.booking, timeZone, room, macs };
     },
     plugin: { settings: repairSettings },
@@ -2180,7 +2178,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       // The daily check's own dry run is never held by this; only a real send is.
       // Rows read again: a check may have started while the Macs were being read.
       const pick = opts.dry ? pickMac(pool, chatJid) : pickAside(pool, await listRows(sendsDir), chatJid);
-      if (pick.kind === "none") throw new Error(pick.reason);
+      if (pick.kind === "none") throw noneError(pick.reason, pool, chatJid);
       if (pick.kind === "ask" && opts.confirm !== pick.hostId) return { ask: { hostId: pick.hostId, mac: pick.mac, question: pick.question } };
       const picked = reads.find((r) => r.hostId === pick.hostId)?.read;
       const agrees = groupJid !== null ? held.find((h) => h.hostId === pick.hostId)?.has === true : newChat ? picked !== undefined && picked !== null && noChat(picked) : picked?.newestJid === chatJid;
@@ -3911,7 +3909,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
    * is not ready now (or another test run holds the booking), else failed. An asked run's Mac
    * was found by healthRun (the check may be off, so readHealthConfig found none).
    */
-  async function startHealth(target: { hostId: string; mac: string; label: string }, why: RunWhy, versions: Versions): Promise<{ row: SendRow | null; error: string | null }> {
+  async function startHealth(target: { hostId: string; mac: string; label: string }, why: RunWhy, versions: Versions): Promise<{ row: SendRow | null; error: string | null; /** The chat its sender may not send to. */ chatId?: string }> {
     const { hostId } = target;
     const { cfg, macs, readable, prune } = await readHealthConfig();
     if (!readable) return { row: null, error: SETTINGS_UNREADABLE };
@@ -3961,7 +3959,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       }
       await healthUpdate((s) => finish(s, hostId, classifyRefusal(message, now), new Date()));
       changed();
-      return { row: null, error: message };
+      return { row: null, error: message, ...(cause instanceof ChatNotAllowed ? { chatId: cause.chatId } : {}) };
     } finally {
       healthStarting.delete(hostId);
     }
@@ -4166,8 +4164,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     const checks = await macChecks();
     if (checks.find((c) => c.hostId === hostId)?.state?.screenHeld === true) throw new Error(`The check did not start on the ${label}: ${SCREEN_HELD}`);
     const versions = await healthVersions(checks);
-    const { row, error } = await startHealth({ hostId, mac, label }, "asked", versions[hostId] ?? { whatsapp: null, macos: null, bb: null });
-    if (row === null) throw new Error(`The check did not start on the ${label}: ${error}`);
+    const { row, error, chatId } = await startHealth({ hostId, mac, label }, "asked", versions[hostId] ?? { whatsapp: null, macos: null, bb: null });
+    if (row === null) throw new Error(`The check did not start on the ${label}: ${error}${chatId === undefined ? "" : `\n${allowWords(chatId)}`}`);
     // Like send-test: a row not handed may not have reached the Mac.
     if (row.state !== "handed") throw new Error(`The test run may not have reached the ${label} (${row.code}). Send id ${row.send_id}.`);
     return `Check handed to the ${label}. Send id ${row.send_id}. The result shows in a minute: bb lessons health`;
@@ -4209,7 +4207,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         macChecks,
         sentOne: async () => (await listRows(sendsDir)).some((r) => !r.dry && r.state === "sent"),
         connector: makeConnector,
-        syncFailed: () => calView.error !== null,
+        syncError: () => calView.error,
         claude: deps.claude ?? (async () => readClaude((await settings.get()).claudePath, claudeEnv(process.env))),
         studied: async () => ((await readStudy(autoFolder))?.line ?? null) !== null,
         phoneLink: deps.phoneLink ?? readPhoneLink,
@@ -4771,7 +4769,9 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         const flags = command === "send-test" && args.length > 0 ? sendTestFlags(args.slice(mac === undefined ? 1 : 2)) : null;
         if (flags !== null) {
           const target = await testMac(mac, "send-test", WHATSAPP_OFF_SEND);
-          const out = await startSend(args[0], SEND_TEST_TEXT, null, { dry: true, onlyHost: target.hostId, confirm: target.hostId, ...flags });
+          const out = await startSend(args[0], SEND_TEST_TEXT, null, { dry: true, onlyHost: target.hostId, confirm: target.hostId, ...flags }).catch((cause: unknown) => {
+            throw cause instanceof ChatNotAllowed ? new Error(`${cause.message}\n${allowWords(cause.chatId)}`) : cause;
+          });
           if (!("row" in out)) throw new Error("The test run was not handed.");
           if (out.row.state !== "handed") return { exitCode: 1, stderr: `The test run may not have reached the ${out.row.mac} (${out.row.code}). Send id ${out.row.send_id}.` };
           return { exitCode: 0, stdout: `Test run handed to the ${out.row.mac}. Send id ${out.row.send_id}. Result: bb lessons send-test ${args[0]} --result ${out.row.send_id}` };

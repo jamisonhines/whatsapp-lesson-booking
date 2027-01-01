@@ -286,6 +286,21 @@ describe("review fixes", () => {
 });
 
 describe("bb lessons send-test", () => {
+  const NOT_ALLOWED = "MacBook Air not allowed to send to this chat yet.";
+  test("a sender limited to other chats: the answer names the chat id to allow, as WhatsApp keeps it", async () => {
+    macs[AIR] = { status: { ...OK, allowJids: [JID] }, chat: read(LID) };
+    const r = await fake.harness.behavior.runCli(["send-test", "van-2026-12", "air"]);
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toMatch(new RegExp(`^${NOT_ALLOWED}\\nChat id: ${LID}\\n`));
+    expect(sends()).toHaveLength(0);
+  });
+  test("the page and a real send keep the short words, and other refusals name no id", async () => {
+    for (const m of Object.values(macs)) m.chat = read(LID);
+    macs[AIR].status = { ...OK, allowJids: [JID] };
+    expect(await call("send_check", { id: "van-2026-12", chat: "g1" })).toMatchObject({ available: { kind: "none", reason: `${NOT_ALLOWED.slice(0, -1)}, MacBook Pro locked.` } });
+    await expect(go()).rejects.toThrow(/^MacBook Air not allowed to send to this chat yet, MacBook Pro locked\.$/);
+    expect((await fake.harness.behavior.runCli(["send-test", "van-2026-12", "pro"])).stderr).toBe("MacBook Pro locked.");
+  });
   const cli = (...argv: string[]) => fake.harness.behavior.runCli(argv);
   test("a dry run on the named Mac only, with a fixed text, even when that Mac is in use or WhatsApp is new to it", async () => {
     macs[PRO].status = { ...OK, idleSeconds: 3, versionProven: false };

@@ -89,7 +89,7 @@ test("bad answers and an odd path are refused in plain words", async () => {
 test("a check that hangs leaves the others, and nothing is sent, synced or written", async () => {
   const room = join(base, "room");
   cpSync(join(__dirname, "..", "template"), room, { recursive: true });
-  const md = readFileSync(join(room, "settings.md"), "utf8").replace("\n---\n\n# My", `\ncalendar:\n  connector: gws\n  account: ${base}\n  lessons_calendar: Lessons\n---\n\n# My`);
+  const md = readFileSync(join(room, "settings.md"), "utf8").replace("name: Alex", "name: Robin").replace("\n---\n\n# My", `\ncalendar:\n  connector: gws\n  account: ${base}\n  lessons_calendar: Lessons\n---\n\n# My`);
   writeFileSync(join(room, "settings.md"), md);
   const asked: string[] = [];
   const connector = new Proxy({}, { get: (_, op) => () => (asked.push(String(op)), new Promise(() => {})) }) as never;
