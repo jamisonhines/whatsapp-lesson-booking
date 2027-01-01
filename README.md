@@ -109,7 +109,7 @@ What each line means:
 - `connector`: `gws` turns the sync on. Without a `calendar:` section, or with `connector` left out or set to `off`, the sync stays off.
 - `account`: the folder gws signed in from, as a full path that starts with `/` (no `~`). Required. `echo "$HOME/.config/gws-lessons"` prints it.
 - `lessons_calendar`: the calendar the lessons go into. Required. Use the calendar's name or its id.
-- `days_off_calendars`: calendars where every event is a day off. Optional. While this is set and the sync is on, your days off live in that calendar, and `bb lessons off add` and `off remove` refuse.
+- `days_off_calendars`: calendars where every event is a day off. Optional. While this is set and the sync is on, your days off live in that calendar: make a time or a day [busy or free on the page](#making-a-time-or-a-day-busy), or add an event there yourself. `bb lessons off add` and `off remove` refuse.
 - `busy_calendars`: calendars whose timed events block a lesson time when Google shows them as busy. Optional, `[primary]` if left out.
 - `all_day_blocks`: calendars whose all-day events block the whole day. Optional, `[primary]` if left out.
 - `color_id`: the Google Calendar color for lesson events, a number from 1 to 11. Optional.
@@ -118,6 +118,15 @@ What each line means:
 Each calendar can be named by its name or its id; `primary` is your main calendar. `settings.md` also needs `time_zone` once the calendar is on. The older keys `calendar_id` and `blocked_calendars` still work.
 
 Check it with `bb lessons calendar sync --dry-run` (lists every change it would make and makes none) and `bb lessons calendar status`. You don't need to reload the plugin after editing `settings.md`.
+
+### Making a time or a day busy
+
+On the Overview, with or without the Google Calendar sync:
+
+- **Timeline:** tap a day. Each time that is free or busy gets a toggle, and the day gets one for all of it: on is free. Days folded into one line ("all free") unfold with a tap first.
+- **Calendar:** hold a day, slide to the last one and let go. If the first day has a free time, all of them become busy; if it is busy, they open. A short tap still opens the day.
+
+Lessons never change. With the sync on it is written to the first of your `days_off_calendars`, as an event called "Busy" that invites nobody; opening a time shortens or removes the events there. Without one it goes into `days-off.md`. A time blocked by another calendar, by an event with guests, or by your one-day-a-week rule has no toggle, and the line under it says where to change it.
 
 ### Sharing your open times with other instructors
 

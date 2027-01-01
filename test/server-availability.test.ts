@@ -1,31 +1,13 @@
 // Busy and free from the page, wired into the server: what is written where, and what the page then gets.
 // Google is a fake connector; the date is pinned so the lessons stay inside the window.
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import plugin from "../server";
-import type { LessonEvent } from "../src/connector";
-import { partHash } from "../src/lessons";
-import type { Rules } from "../src/rules";
 import { fakeConnector, type FakeConnector } from "./fake-connector";
 import { TEST_RULES_YAML } from "./helpers/rules";
-
-/** Runs once, just before the next list read of the bookings: the gap after a save's write. */
-const store = vi.hoisted(() => ({ beforeList: null as null | (() => void) }));
-vi.mock("../src/store", async (original) => {
-  const actual = await original<typeof import("../src/store")>();
-  return {
-    ...actual,
-    listBookings: async (dir: string, rules: Rules) => {
-      const hook = store.beforeList;
-      store.beforeList = null;
-      hook?.();
-      return actual.listBookings(dir, rules);
-    },
-  };
-});
 
 let root: string;
 let host: ReturnType<typeof createFakePluginHost> | null;
@@ -34,10 +16,7 @@ let fake: FakeConnector;
 const SETTINGS = (account: string) => `---\nname: Ann\nplace: Zermatt\ntime_zone: Asia/Dubai\n${TEST_RULES_YAML}calendar:\n  connector: gws\n  account: ${account}\n  calendar_id: cal@x\n---\n`;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const call = (method: string, input: unknown = null) => host!.harness.behavior.callRpc(method, input);
-const cli = (...argv: string[]) => host!.harness.behavior.runCli(argv);
-const file = (id: string) => readFileSync(join(root, "bookings", `${id}.md`), "utf8");
 const ops = (op: string) => fake.calls.filter((c) => c.op === op).length;
-const signals = () => host!.harness.inspection.realtimeSignals.filter((s) => s.channel === "lessons-changed");
 
 /** Waits until `ok` holds (real time), at most `ms`. */
 async function until(ok: () => boolean, ms = 3000): Promise<void> {
@@ -50,19 +29,18 @@ async function until(ok: () => boolean, ms = 3000): Promise<void> {
 }
 
 /** A real booking with one lesson. */
-function booked(id: string, date: string, o: { client?: string; status?: string; sample?: boolean; email?: string | null; sport?: string } = {}) {
-  const client = o.client ?? "Tomas";
+function booked(id: string, date: string) {
   writeFileSync(
     join(root, "bookings", `${id}.md`),
-    `---\nformat: 2\nclient: "${client}"\nwhatsapp: "+999 555 000001"\nsport: "${o.sport ?? "snowboard"}"\nguests: [{"id":"g1","name":"${client}","whatsapp":"+999 555 000001","level":null}]\nslots: [{"id":"l1","date":"${date}","start":"10:00","status":"${o.status ?? "booked"}","sport":"${o.sport ?? "snowboard"}","guests":["g1"]}]\ndraft: null\nemail: ${o.email ? `"${o.email}"` : "null"}\nsample: ${o.sample ?? false}\ncreated: "2026-12-18T08:00:00Z"\nupdated: "2026-12-18T08:00:00Z"\n---\n\n## Notes\n`,
+    `---\nformat: 2\nclient: "Tomas"\nwhatsapp: "+999 555 000001"\nsport: "snowboard"\nguests: [{"id":"g1","name":"Tomas","whatsapp":"+999 555 000001","level":null}]\nslots: [{"id":"l1","date":"${date}","start":"10:00","status":"booked","sport":"snowboard","guests":["g1"]}]\ndraft: null\nemail: null\nsample: false\ncreated: "2026-12-18T08:00:00Z"\nupdated: "2026-12-18T08:00:00Z"\n---\n\n## Notes\n`,
   );
 }
 
-/** Starts the plugin, with a data folder of its own (the fake host's default is shared by every run and test file); with `idle`, the start run is waited for. */
-async function begin(o: { idle?: boolean } = {}) {
+/** Starts the plugin, with a data folder of its own (the fake host's default is shared by every run and test file), and waits for its first run. */
+async function begin() {
   host = createFakePluginHost({ pluginId: "lessons", dataDir: mkdtempSync(join(tmpdir(), "lessons-cal-data-")), settings: { lessonsPath: root } } as unknown as Parameters<typeof createFakePluginHost>[0]);
   await plugin(host.bb, { connector: () => fake });
-  if (o.idle !== false) await until(() => ops("list") >= 1).then(() => sleep(100));
+  await until(() => ops("list") >= 1).then(() => sleep(100));
 }
 
 beforeEach(() => {
@@ -72,7 +50,6 @@ beforeEach(() => {
   writeFileSync(join(root, "settings.md"), SETTINGS(join(root, "gws")));
   fake = fakeConnector();
   host = null;
-  store.beforeList = null;
 });
 
 afterEach(async () => {

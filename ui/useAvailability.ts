@@ -31,8 +31,11 @@ export function useAvailability(o: { rpc: Rpc; refetch: () => void | Promise<voi
       }
       await refetch();
       setWaiting((w) => w.filter((x) => x.n !== n));
+      if (failed === null) return;
+      // It is still open, so the next tap closes it with the same reason.
+      if (sent.what !== undefined) reasons.current.set(key, sent.what);
       // After the read: a read that works clears the page's last error.
-      if (failed !== null) report(failed.cause);
+      report(failed.cause);
     },
     [rpc, refetch, report, shown, ctx],
   );

@@ -593,7 +593,7 @@ test("booking_patch: a settings.md that can't be read refuses the save (no price
 
 // ---- The Agent's commands hear about clashes ----
 
-const BLOCKED_MESSAGE = "Days off live in your Google calendar now. Add the day there.";
+const BLOCKED_MESSAGE = "Days off live in your Google calendar. Make the day busy or free in the Timeline: tap the day, then its toggle.";
 
 /** Settings with a No lessons calendar, which holds `events`; nothing else is on the main one. */
 function noLessons(events = [WEEKEND]) {

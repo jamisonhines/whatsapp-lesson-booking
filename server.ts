@@ -4185,7 +4185,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       /** Once a calendar holds the days off, days-off.md is no longer the place to change them. */
       const refuseDaysOffChange = async () => {
         const { settings: s, problems } = await readSettings();
-        if (syncState(s, problems).on && s.calendar.blockedCalendars.length > 0) throw new Error("Days off live in your Google calendar now. Add the day there.");
+        if (syncState(s, problems).on && s.calendar.blockedCalendars.length > 0) throw new Error("Days off live in your Google calendar. Make the day busy or free in the Timeline: tap the day, then its toggle.");
       };
       try {
         const d = await dir();
