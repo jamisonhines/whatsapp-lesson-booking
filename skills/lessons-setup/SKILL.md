@@ -15,6 +15,7 @@ You do the work; the user answers a few questions and does only what Google or t
 - When the user must act, begin with **Your turn**, have the right window already open, and name the exact buttons. One thing at a time, never two.
 - Say a part works only after `bb lessons setup` says `done`. `phone` never does, because no program can see a home screen: when its line says only the icon is left, ask the user.
 - If they are unsure what they see, ask for a picture of the screen. If a picture shows a code called Client Secret, don't repeat it.
+- If they ask for a booking or a change in between, do it with the `lessons` skill, then go on.
 - After each part: what works now, then the next part. They can say "later" to any part. Don't push.
 
 ## The parts

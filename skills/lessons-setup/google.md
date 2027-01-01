@@ -25,7 +25,7 @@ open 'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,task
 >
 > Two codes show too. Don't copy them, I only need the download.
 
-Watch `~/Downloads` in the background for a `client_secret*.json` newer than the time you noted, so they don't have to tell you. If you can't watch, or nothing comes in 5 minutes, ask. Then move it without opening it, and close it to others:
+Watch `~/Downloads` in the background for a `client_secret*.json` newer than the time you noted, so they don't have to tell you. If you can't watch, or nothing comes in 5 minutes, ask. If they come back later and there are several, take the newest. Then move it without opening it, and close it to others:
 
 ```sh
 mv -n "<the file>" "$FOLDER/client_secret.json" && chmod 600 "$FOLDER/client_secret.json"
@@ -37,7 +37,7 @@ If Google says they have no permission to create a project, the account belongs 
 
 ## 3. Second stop: sign in
 
-Run this in the background. It prints a link and waits:
+Run this in the background, with its output in a file only the user can read. It prints a link and waits:
 
 ```sh
 S=https://www.googleapis.com/auth
@@ -50,13 +50,13 @@ All permissions are asked for at once, so sharing with other instructors needs n
 
 If Google shows a warning, ask for a picture. A page that says Google hasn't checked this app is about the app they just made for themselves: **Advanced**, then the link that goes on. Anything else: stop and read it with them.
 
-Then run `GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$FOLDER" gws auth status` and check that the calendar permissions are in the list. One missing means a box was left empty: sign in again.
+Then run `GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$FOLDER" gws auth status` and check that the calendar permissions are in the list. One missing means a box was left empty: sign in again. Its answer, and the calendar list, hold their email address: don't repeat it.
 
 ## 4. The calendars and the settings
 
-1. List their calendars: `gws calendar calendarList list` (with the folder set, as above). If there is no **Lessons** calendar, make it: `gws calendar calendars insert --json '{"summary":"Lessons"}'`. The same for **No lessons**, where days off go. If one of those names is already there, ask whether to use it.
+1. List their calendars: `gws calendar calendarList list` (with the folder set, as above). If there is no **Lessons** calendar, make it: `gws calendar calendars insert --json '{"summary":"Lessons","timeZone":"<time_zone in settings.md>"}'` (without the time zone it gets UTC). The same for **No lessons**, where days off go. If one of those names is already there, ask whether to use it.
 2. Ask which other calendars should block a lesson time. Their main one does by default.
-3. Add this inside the block between the two `---` lines of `settings.md`, with the real full path. Keep `connector: off` for now: with `gws` there, the plugin starts to sync seconds after you save.
+3. Add this inside the block between the two `---` lines of `settings.md`, with the real full path, in place of the comment that says there is no calendar section. Keep `connector: off` for now: with `gws` there, the plugin starts to sync seconds after you save.
 
    ```yaml
    calendar:
