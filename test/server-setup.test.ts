@@ -58,10 +58,10 @@ test("the page from the answers: made, set, and done after a reload", async () =
   expect(out).toMatchObject({ exitCode: 0, stdout: expect.stringMatching(/Run next: bb plugin reload lessons\n/) });
   const folder = join(base, "Lessons");
   // The setting is the plugin's own work: the page part finds the folder now.
-  expect((await parts())[0]).toEqual({ id: "page", state: "started", missing: expect.stringContaining("bb plugin reload lessons") });
+  expect((await parts()).find((p) => p.id === "page")).toEqual({ id: "page", state: "started", missing: expect.stringContaining("bb plugin reload lessons") });
   await host.harness.lifecycle.dispose();
   await start({ lessonsPath: folder });
-  expect((await parts())[0]).toMatchObject({ id: "page", state: "done" });
+  expect((await parts()).find((p) => p.id === "page")).toMatchObject({ id: "page", state: "done" });
   expect(await cli(["list"])).toMatchObject({ exitCode: 0, stdout: "" });
   // A second one is refused, wherever it would go.
   for (const at of [folder, join(base, "Other")]) expect((await cli(page(at))).exitCode).toBe(1);
@@ -100,7 +100,7 @@ test("a check that hangs leaves the others, and nothing is sent, synced or writt
   const files = () => readdirSync(room, { recursive: true }).map(String).sort();
   const was = files();
   const found = await parts();
-  expect(found.map((p) => [p.id, p.state])).toEqual([["page", "done"], ["whatsapp", "started"], ["calendar", "started"], ["sending", "started"], ["drafts", "off"], ["agent", "done"], ["phone", "off"], ["instructors", "off"], ["check", "off"]]);
+  expect(found.map((p) => [p.id, p.state])).toEqual([["whatsapp", "started"], ["page", "done"], ["calendar", "started"], ["sending", "started"], ["drafts", "off"], ["agent", "done"], ["phone", "off"], ["instructors", "off"], ["check", "off"]]);
   expect(found[2]).toMatchObject({ missing: expect.stringContaining("gave no answer") });
   expect(asked.slice(before)).toEqual(["calendars"]);
   expect(new Set(calls.map((c) => c.method))).toEqual(new Set(["readGroup", "status"]));

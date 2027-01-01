@@ -71,6 +71,7 @@ describe("nothing set at all", () => {
     over.phoneLink = async () => ({ url: null, why: "off" });
     for (const id of ["page", "whatsapp", "calendar", "sending", "drafts", "agent", "phone", "instructors", "check"] as const) expect(await look(id), id).toMatchObject(state("off", /./));
     expect(await look("page")).toMatchObject(state("off", /bb lessons setup page/));
+    expect(await look("calendar")).toMatchObject(state("off", /sign-in can be done now/));
   });
 });
 

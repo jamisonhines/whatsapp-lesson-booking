@@ -4,6 +4,7 @@
 // database), readGroup (one group chat), newest (the newest message of each
 // watched chat), sharedGroups (the groups shared with some numbers),
 // listPeople (every private chat's number, name and last message time),
+// searchChats (the private chats that hold one of some words, never their text),
 // studyRead (the instructor's own messages across every chat, for the
 // one-time study), lookupName, readPhoto, and status (what this Mac says about itself before
 // a send). Writes: send hands one job file to Lessons Sender,
@@ -16,7 +17,7 @@ import { experimental_defineHostEntry } from "@get-bb/plugin-sdk";
 import { hostContract } from "./src/chat";
 import { issuedTooLongAgo, readCreateResult, readRepairEvidence, readResult, writeCreateJob, writeJob } from "./src/job-files";
 import { readMacState } from "./src/mac-status";
-import { listPeople, lookupName, newestMessages, readChat, readGroup, readPhoto, sharedGroups, studyRead } from "./src/wa-read";
+import { listPeople, lookupName, newestMessages, readChat, readGroup, readPhoto, searchChats, sharedGroups, studyRead } from "./src/wa-read";
 
 export default experimental_defineHostEntry({
   contract: hostContract,
@@ -27,6 +28,7 @@ export default experimental_defineHostEntry({
     sharedGroups: ({ phones }, context) => sharedGroups(phones, { signal: context.signal }),
     studyRead: ({ skip, perChat }, context) => studyRead(skip, perChat, { signal: context.signal }),
     listPeople: (_input, context) => listPeople({ signal: context.signal }),
+    searchChats: ({ words, days }, context) => searchChats(words, days, { signal: context.signal }),
     lookupName: ({ phone }, context) => lookupName(phone, { signal: context.signal }),
     readPhoto: ({ phone }, context) => readPhoto(phone, { signal: context.signal }),
     status: () => readMacState(),

@@ -74,6 +74,7 @@ const done = (...notes: (string | null)[]): Finding => {
 const started = (missing: string, note?: string): Finding => ({ state: "started", missing, ...(note === undefined ? {} : { note }) });
 const off = (missing: string): Finding => ({ state: "off", missing });
 
+const SIGN_IN_NOW = "No Google Calendar yet. The Google sign-in can be done now; the calendar block waits for settings.md, which comes with the page.";
 const PAGE_FIRST = "The page comes first: see the page line.";
 const SETTINGS_FIRST = "Fix settings.md first: the page line says what is wrong.";
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
@@ -187,6 +188,7 @@ export function setupChecks(d: SetupDeps): Record<PartId, () => Promise<Finding>
     },
 
     calendar: async () => {
+      if ((await folderOf()) === "") return off(SIGN_IN_NOW);
       const read = await settingsText();
       if ("stop" in read) return read.stop;
       const block = frontmatter(read.md).calendar;

@@ -3,7 +3,7 @@
 // bookings and instructors. No I/O.
 
 import type { Booking } from "./booking";
-import type { PeopleRead, PersonRow } from "./chat";
+import { SEARCH_MAX, type PeopleRead, type PersonRow, type SearchRead, type SearchRow } from "./chat";
 import type { Instructor } from "./instructors";
 import type { NameKind } from "./people-names";
 import { whatsappDigits } from "./whatsapp";
@@ -38,6 +38,13 @@ export function mergePeople(reads: MacPeople[]): Person[] {
     const lastAt = [...rows].sort(byNewest)[0].lastAt;
     return { ...best, lastAt };
   }).sort(byNewest);
+}
+
+/** The Macs' searches as one: a number once, with the most hits any Mac has (they hold the same chats). `dropped`: left out past SEARCH_MAX. */
+export function mergeSearch(reads: { mac: string; read: SearchRead | null; error: string | null }[]): { people: SearchRow[]; dropped: number } {
+  const rows = reads.flatMap((r) => r.read?.people ?? []);
+  const people = mergePeople(reads).map((p) => ({ ...p, hits: Math.max(...rows.filter((r) => r.phone === p.phone).map((r) => r.hits)) }));
+  return { people: people.slice(0, SEARCH_MAX), dropped: Math.max(0, people.length - SEARCH_MAX, ...reads.map((r) => r.read?.dropped ?? 0)) };
 }
 
 const theMacs = (reads: MacPeople[], joint: string) => reads.map((r) => `the ${r.mac}`).join(joint);

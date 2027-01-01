@@ -2,7 +2,7 @@
 // are printed. What each check looks at is in setup-checks.ts. Pure: no files, no calls.
 
 /** In the order a person sets them up. The ids are in the --json output: keep them. */
-export const PART_IDS = ["page", "whatsapp", "calendar", "sending", "drafts", "agent", "phone", "instructors", "check"] as const;
+export const PART_IDS = ["whatsapp", "page", "calendar", "sending", "drafts", "agent", "phone", "instructors", "check"] as const;
 export type PartId = (typeof PART_IDS)[number];
 /** `missing`: the one next thing. `note`: what is worth knowing besides, also when the part is done. */
 export type Finding = { state: "done"; note?: string } | { state: "started" | "off"; missing: string; note?: string };

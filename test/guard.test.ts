@@ -138,9 +138,9 @@ describe.skipIf(PYTHON === null)("guard.py", () => {
       expect(reason(c), c).toContain("bb lessons repair may only be read by the Agent (bb lessons repair, or bb lessons repair log <id>).");
     }
   });
-  test("bb lessons whatsapp find is refused for the Agent", () => {
+  test("bb lessons whatsapp (find, search, read) is refused for the Agent", () => {
     const reason = (command: string): string => JSON.parse(run(JSON.stringify({ tool_name: "Bash", tool_input: { command } }))).hookSpecificOutput.permissionDecisionReason;
-    for (const c of ["bb lessons whatsapp find ana", "bb lessons 'whatsapp' find ana", "bb lessons --json whatsapp find ana"]) {
+    for (const c of ["bb lessons whatsapp find ana", "bb lessons 'whatsapp' find ana", "bb lessons --json whatsapp find ana", "bb lessons whatsapp search lesson,ski", "bb lessons whatsapp search 'lesson*' --days 30", "bb lessons whatsapp read +999555010101", "bb lessons whatsapp"]) {
       expect(bash(c), c).toBe("deny");
       expect(reason(c), c).toContain("bb lessons whatsapp is not one of the Agent's commands.");
     }

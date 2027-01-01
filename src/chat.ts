@@ -166,6 +166,40 @@ export const peopleOut = z
 export type PersonRow = z.infer<typeof personRow>;
 export type PeopleRead = z.infer<typeof peopleOut>;
 
+/** The most chats one search names; past it the newest are kept. */
+export const SEARCH_MAX = 50;
+/** The most words in one search, and how many days back it may look. */
+export const SEARCH_WORDS_MAX = 30;
+export const SEARCH_DAYS_MAX = 365;
+/** Scripts that write without spaces, where two letters can be a word. */
+const NO_SPACES = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;
+export const writtenWithoutSpaces = (word: string): boolean => NO_SPACES.test(word);
+/**
+ * One word (or a few) to look for. A star at the end: any word that starts like this. At least 3
+ * letters, so a search can't name nearly every chat.
+ */
+export const searchWord = z
+  .string()
+  .max(40)
+  .refine((w) => !/\p{Cc}/u.test(w) && !/\*./u.test(w) && (w.match(/[\p{L}\p{M}]/gu) ?? []).length >= (writtenWithoutSpaces(w) ? 2 : 3), "Each word needs at least 3 letters; a * only at its end");
+/** One person whose private chat holds the words. Never message text, and never which word. */
+export const searchRow = personRow.extend({
+  /** How many messages hold one of the words; lastAt is the newest of these. */
+  hits: z.number().int().min(1),
+});
+export const searchOut = z
+  .object({
+    /** Newest hit first. */
+    people: z.array(searchRow).max(SEARCH_MAX),
+    /** People past SEARCH_MAX, left out. */
+    dropped: z.number().int().min(0),
+    /** Private chats with the words but no number found anywhere, left out. */
+    noNumber: z.number().int().min(0),
+  })
+  .strict();
+export type SearchRow = z.infer<typeof searchRow>;
+export type SearchRead = z.infer<typeof searchOut>;
+
 export const hostContract = defineRpcContract({
   readChat: {
     input: z.object({ phone: phoneDigits, limit: z.number().int().min(1).max(200) }).strict(),
@@ -210,6 +244,12 @@ export const hostContract = defineRpcContract({
   listPeople: {
     input: z.object({}).strict(),
     output: peopleOut,
+    experimental_retryable: true,
+  },
+  /** The private chats with one of these words in the last `days`: number, name, newest hit, how many. Read-only. */
+  searchChats: {
+    input: z.object({ words: z.array(searchWord).min(1).max(SEARCH_WORDS_MAX), days: z.number().int().min(1).max(SEARCH_DAYS_MAX) }).strict(),
+    output: searchOut,
     experimental_retryable: true,
   },
   /** What this Mac says about itself before a send. Read-only. */

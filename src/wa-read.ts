@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve, sep } from "node:path";
-import { APPLE_EPOCH, GROUP_JID, HIDDEN_TYPES, MAX_CHATS, MIN_MINE, NAMES_MAX, PEOPLE_MAX, SAMPLE_CHARS, appleToIso, toMessage, type ChatMessage, type ChatRead, type GroupRead, type NewestRead, type PeopleRead, type RawMessageRow, type SharedGroups, type StudyRead } from "./chat";
+import { APPLE_EPOCH, GROUP_JID, HIDDEN_TYPES, MAX_CHATS, MIN_MINE, NAMES_MAX, PEOPLE_MAX, SAMPLE_CHARS, SEARCH_MAX, appleToIso, toMessage, writtenWithoutSpaces, type ChatMessage, type ChatRead, type GroupRead, type NewestRead, type PeopleRead, type RawMessageRow, type SearchRead, type SharedGroups, type StudyRead } from "./chat";
 import { cleanWaName, numberOnly, pickName, pushNameOk } from "./people-names";
 
 export const WHATSAPP_FOLDER = join(homedir(), "Library", "Group Containers", "group.net.whatsapp.WhatsApp.shared");
@@ -577,6 +577,14 @@ function addTo<V>(map: Map<string, V[]>, key: string, value: V): void {
  * ContactsV2.sqlite that can't be read for any reason only drops the address book's names and numbers.
  */
 export async function listPeople(opts: ReadOpts = {}): Promise<PeopleRead> {
+  return (await privateChats(opts)).read;
+}
+
+/**
+ * listPeople's read, and which number each chat row (Z_PK) belongs to; null when none was found.
+ * Rows listPeople leaves out (removed, the instructor's own, not a person) are not in the map.
+ */
+async function privateChats(opts: ReadOpts): Promise<{ read: PeopleRead; phones: Map<number, string | null> }> {
   const folder = opts.folder ?? WHATSAPP_FOLDER;
   const sqlite3 = opts.sqlite3 ?? SQLITE3;
   const chatDb = join(folder, "ChatStorage.sqlite");
@@ -589,10 +597,10 @@ export async function listPeople(opts: ReadOpts = {}): Promise<PeopleRead> {
     opts.signal,
   );
   const pinnedAfter = Math.floor((opts.now?.() ?? new Date()).getTime() / 1000 - APPLE_EPOCH + PINNED_AHEAD);
-  const sessions = await query<{ jid: unknown; name: unknown; last: number | null }>(
+  const sessions = await query<{ pk: number; jid: unknown; name: unknown; last: number | null }>(
     sqlite3,
     chatDb,
-    `SELECT s.ZCONTACTJID AS jid, s.ZPARTNERNAME AS name,` +
+    `SELECT s.Z_PK AS pk, s.ZCONTACTJID AS jid, s.ZPARTNERNAME AS name,` +
       ` CASE WHEN s.ZLASTMESSAGEDATE IS NULL OR s.ZLASTMESSAGEDATE > ${pinnedAfter}` +
       ` THEN (SELECT max(ZMESSAGEDATE) FROM ZWAMESSAGE WHERE ZCHATSESSION = s.Z_PK AND ${VISIBLE}) ELSE s.ZLASTMESSAGEDATE END AS last` +
       ` FROM ZWACHATSESSION s WHERE s.ZSESSIONTYPE = 0${Number(removed) > 0 ? " AND COALESCE(s.ZREMOVED, 0) = 0" : ""} ORDER BY s.Z_PK`,
@@ -629,15 +637,18 @@ export async function listPeople(opts: ReadOpts = {}): Promise<PeopleRead> {
   // One person per number.
   type Person = { phone: string; lids: string[]; saved: unknown[]; last: number | null };
   const people = new Map<string, Person>();
+  const phones = new Map<number, string | null>();
   let noNumber = 0;
   for (const c of chats) {
     if (own.has(c.jid)) continue;
     const phone = phoneOf(c.jid);
     if (phone === null) {
+      phones.set(Number(c.pk), null);
       noNumber += 1;
       continue;
     }
     if (ownPhones.has(phone)) continue;
+    phones.set(Number(c.pk), phone);
     const person = people.get(phone) ?? { phone, lids: [], saved: [], last: null };
     people.set(phone, person);
     if (JID_LID.test(c.jid)) person.lids.push(c.jid);
@@ -657,7 +668,7 @@ export async function listPeople(opts: ReadOpts = {}): Promise<PeopleRead> {
   for (const r of lidNames) if (typeof r.jid === "string") addTo(lidName, r.jid, r.name);
 
   const sorted = [...people.values()].sort((a, b) => (a.last === null ? 1 : 0) - (b.last === null ? 1 : 0) || (b.last ?? 0) - (a.last ?? 0) || a.phone.localeCompare(b.phone));
-  return {
+  const read: PeopleRead = {
     people: sorted.slice(0, PEOPLE_MAX).map((p) => {
       const named = pickName({
         // The saved name from either chat: the first that is more than a number.
@@ -671,6 +682,7 @@ export async function listPeople(opts: ReadOpts = {}): Promise<PeopleRead> {
     dropped: Math.max(0, sorted.length - PEOPLE_MAX),
     noNumber,
   };
+  return { read, phones };
 }
 
 /** Each @lid id's phone number through LID.sqlite; empty when it is missing or can't be read. */
@@ -692,6 +704,82 @@ async function lidPhones(sqlite3: string, folder: string, lids: string[], signal
 
 /** A text message with text: the only rows the study reads. */
 const TEXT_ROW = "COALESCE(ZMESSAGETYPE, 0) IN (0, 7) AND ZTEXT IS NOT NULL AND ZTEXT <> ''";
+
+/** Text as an SQL string. */
+const sqlText = (text: string) => `'${text.replace(/'/g, "''")}'`;
+
+/** A search word without its star, spaces made single. */
+const bareWord = (word: string) => word.normalize("NFC").replace(/\*$/, "").trim().replace(/\s+/g, " ");
+
+/**
+ * The LIKE patterns that let through every text a word can be in, and some it isn't in (wordTest
+ * decides). LIKE knows upper and lower case for A to Z only, so other letters go in as each is written.
+ */
+export function likePatterns(word: string): string[] {
+  const bare = bareWord(word);
+  const lower = bare.toLowerCase();
+  const first = (w: string) => w.replace(/^./u, (c) => c.toUpperCase());
+  const ways = /^[\x20-\x7e]*$/.test(bare) ? [lower] : [bare, lower, bare.toUpperCase(), first(lower), lower.split(" ").map(first).join(" ")];
+  return [...new Set(ways.flatMap((w) => [w, w.normalize("NFD")]))].map((w) => `%${w.replace(/[\\%_]/g, "\\$&").replace(/ /g, "%")}%`);
+}
+
+/**
+ * Whether a text holds a word as a word: "ski" is not in "asking" or "skip". With a star, a word that
+ * starts like it. Scripts without spaces have no word edges, so there it is anywhere.
+ */
+export function wordTest(word: string): (text: string) => boolean {
+  const core = bareWord(word).replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&").replace(/ /g, "\\s+");
+  const letter = "[\\p{L}\\p{M}\\p{N}]";
+  const loose = writtenWithoutSpaces(word);
+  const re = new RegExp(`${loose ? "" : `(?<!${letter})`}${core}${loose || word.endsWith("*") ? "" : `(?!${letter})`}`, "iu");
+  return (text) => re.test(text.normalize("NFC"));
+}
+
+/**
+ * The private chats where one of the words was written (by either side) in the last `days`: one row per
+ * number, newest hit first, at most SEARCH_MAX. The texts are looked at here, on this Mac; what goes
+ * out is the name, the number, when and how many, never the text. Groups, removed chats and the
+ * instructor's own chat are left out. The words are checked by the host contract (searchWord).
+ */
+export async function searchChats(words: string[], days: number, opts: ReadOpts = {}): Promise<SearchRead> {
+  const { read, phones } = await privateChats(opts);
+  const since = Math.floor((opts.now?.() ?? new Date()).getTime() / 1000 - APPLE_EPOCH - Math.trunc(days) * 86_400);
+  const like = [...new Set(words.flatMap(likePatterns))].map((p) => `ZTEXT LIKE ${sqlText(p)} ESCAPE '\\'`).join(" OR ");
+  const rows = await query<{ chat: number; at: number; text: string }>(
+    opts.sqlite3 ?? SQLITE3,
+    join(opts.folder ?? WHATSAPP_FOLDER, "ChatStorage.sqlite"),
+    `SELECT ZCHATSESSION AS chat, ZMESSAGEDATE AS at, ZTEXT AS text FROM ZWAMESSAGE` +
+      ` WHERE ZCHATSESSION IN (SELECT Z_PK FROM ZWACHATSESSION WHERE ZSESSIONTYPE = 0) AND ZMESSAGEDATE >= ${since} AND ${TEXT_ROW} AND (${like})`,
+    opts.signal,
+  );
+  const tests = words.map(wordTest);
+  const found = new Map<string, { hits: number; last: number }>();
+  const noNumber = new Set<number>();
+  for (const r of rows) {
+    const chat = Number(r.chat);
+    const phone = phones.get(chat);
+    if (phone === undefined || !tests.some((t) => t(String(r.text)))) continue;
+    if (phone === null) {
+      noNumber.add(chat);
+      continue;
+    }
+    const was = found.get(phone);
+    found.set(phone, { hits: (was?.hits ?? 0) + 1, last: Math.max(was?.last ?? Number(r.at), Number(r.at)) });
+  }
+  const named = new Map(read.people.map((p) => [p.phone, p]));
+  const sorted = [...found].sort(([a, x], [b, y]) => y.last - x.last || a.localeCompare(b));
+  return {
+    people: sorted.slice(0, SEARCH_MAX).map(([phone, { hits, last }]) => ({
+      phone,
+      name: named.get(phone)?.name ?? null,
+      nameKind: named.get(phone)?.nameKind ?? "number",
+      lastAt: appleToIso(last),
+      hits,
+    })),
+    dropped: Math.max(0, sorted.length - SEARCH_MAX),
+    noNumber: noNumber.size,
+  };
+}
 
 /** At most SAMPLE_CHARS characters (not UTF-16 units, so an emoji is never cut in half). */
 const cutSample = (text: string) => Array.from(text).slice(0, SAMPLE_CHARS).join("");
