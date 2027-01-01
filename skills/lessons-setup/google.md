@@ -6,7 +6,7 @@ Two parts: **sign in** (step 2 of the setup, before the page) and **turn on** (s
 
 # Part 1: sign in
 
-Nothing is written in their calendar in this part. To see whether it was done before: `GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$FOLDER" gws auth status`. If it names the calendar permissions, this part is done.
+Nothing is written in their calendar in this part. To see whether it was done before: `GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$FOLDER" gws auth status`. If it names the calendar permissions, this part is done: ask once if that sign-in is the Google account where their lessons should go (say the address only if they ask).
 
 ## Before the first stop
 
@@ -62,8 +62,8 @@ Say that the sign-in works and that nothing was added to their calendar. Then go
 
 Only when the page is there and the clients they picked are on it: then the list in step 4 below is their last look before anything lands in Google.
 
-1. List their calendars: `gws calendar calendarList list` (with the folder set, as above). If there is no **Lessons** calendar, make it: `gws calendar calendars insert --json '{"summary":"Lessons","timeZone":"<time_zone in settings.md>"}'` (without the time zone it gets UTC). The same for **No lessons**, where days off go. If one of those names is already there, ask whether to use it.
-2. Ask which other calendars should block a lesson time. Their main one does by default.
+1. List their calendars: `gws calendar calendarList list` (with the folder set, as above). If there is no **Lessons** calendar, make it: `gws calendar calendars insert --json '{"summary":"Lessons","timeZone":"<time_zone in settings.md>"}'` (without the time zone it gets UTC). The same for **No lessons**, where days off go. If one of those names is already there, ask whether to use it. If its `timeZone` isn't the one in `settings.md`, that is fine: each lesson carries its own.
+2. Ask which other calendars should block a lesson time. Their main one does by default. If they put other lessons or plans in the Lessons calendar by hand, those don't block a time: say so.
 3. Add this inside the block between the two `---` lines of `settings.md`, with the real full path, in place of the comment that says there is no calendar section. Keep `connector: off` for now: with `gws` there, the plugin starts to sync seconds after you save.
 
    ```yaml
@@ -76,8 +76,12 @@ Only when the page is there and the clients they picked are on it: then the list
      all_day_blocks: [primary]
    ```
 
-4. `bb lessons calendar sync --dry-run` lists what it would do and changes nothing. It works while the connector is off. Say in one line what will be added. If they already have one of these lessons in their calendar by hand, say that it will show twice, and name which. Wait for a yes. Then change `connector: off` to `connector: gws`, and check with `bb lessons calendar status` and `bb lessons setup`.
-5. Lessons they had put in by hand: after the sync, offer to delete those events, with a list of each one's day, time and name. Delete only the ones they say yes to, one by one, and never anything else in their calendar.
+4. `bb lessons calendar sync --dry-run` lists what it would do and changes nothing. It works while the connector is off. Say in one line what will be added. It doesn't look for doubles, so read their calendar again for those days (the command is in [look.md](look.md)). If they already put one of these lessons in by hand, say that it will show twice, and name which. Wait for a yes. Then change `connector: off` to `connector: gws`, and check with `bb lessons calendar status` and `bb lessons setup`.
+5. Lessons they had put in by hand: after the sync, offer to delete those events, with a list of each one's day, time and name. Delete only the ones they say yes to, one by one, and never anything else in their calendar. At that time there are two events now, and only theirs may go: get it with its `extendedProperties` and check that there is no `lessons_app` in it (the plugin's own have that), and that it has no guests. Then:
+
+   ```sh
+   GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$FOLDER" gws calendar events delete --params '{"calendarId":"<id>","eventId":"<id>","sendUpdates":"none"}'
+   ```
 
 ## If Google asks again later
 

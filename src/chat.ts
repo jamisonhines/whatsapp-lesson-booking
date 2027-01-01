@@ -181,7 +181,7 @@ export const writtenWithoutSpaces = (word: string): boolean => NO_SPACES.test(wo
 export const searchWord = z
   .string()
   .max(40)
-  .refine((w) => !/\p{Cc}/u.test(w) && !/\*./u.test(w) && (w.match(/[\p{L}\p{M}]/gu) ?? []).length >= (writtenWithoutSpaces(w) ? 2 : 3), "Each word needs at least 3 letters; a * only at its end");
+  .refine((w) => !/\p{Cc}/u.test(w) && !/\*./u.test(w) && (w.normalize("NFC").match(/[\p{L}\p{M}]/gu) ?? []).length >= (writtenWithoutSpaces(w) ? 2 : 3), "Each word needs at least 3 letters; a * only at its end");
 /** One person whose private chat holds the words. Never message text, and never which word. */
 export const searchRow = personRow.extend({
   /** How many messages hold one of the words; lastAt is the newest of these. */

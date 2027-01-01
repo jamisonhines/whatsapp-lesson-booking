@@ -156,7 +156,7 @@ describe("whatsapp", () => {
 describe("calendar", () => {
   const google = (calendars: () => Promise<typeof LIST>) => (over.connector = () => ({ calendars }));
   test("off with no block, or one that is off", async () => {
-    expect(await look("calendar")).toMatchObject(state("off", /No Google Calendar yet/));
+    expect(await look("calendar")).toMatchObject(state("off", /no calendar block yet/));
     settings(CALENDAR.replace("gws", "off"));
     expect(await look("calendar")).toMatchObject(state("off", /connector: off/));
   });

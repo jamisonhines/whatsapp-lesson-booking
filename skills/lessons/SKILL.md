@@ -17,7 +17,7 @@ A booking holds its people once (`guests`: g1, g2, ...) and one lesson per slot 
 - Booking fields: `bb lessons set <id> client=.. whatsapp=.. sport=.. draft='..' email=..`. `sport` is the default for new lessons. Put a draft in single quotes: inside double quotes the shell turns `$140` into `40`.
 - Lessons:
   - Lessons start only at the times in `starts` in settings.md; any other start is refused, and the error names the allowed times.
-  - `bb lessons lesson add <id> 2027-01-14@10:00 [--status booked] [--sport ski] [--guests g1,g2] [--meet "Gondola 1"]`. A request with no date yet: `none@none` (only a Requested lesson may have no date). With no `--guests`, the client is on it. For a time that is not in `starts`, say when it ends too: `2027-01-14@10:30 --end 13:00`. Do that only when the user or an instructor's request gives those hours.
+  - `bb lessons lesson add <id> 2027-01-14@10:00 [--status booked] [--sport ski] [--guests g1,g2] [--meet "Gondola 1"]`. A request with no date yet: `none@none`; with a day but no time: `2027-01-14@none` (only a Requested lesson may have no date). With no `--guests`, the client is on it. For a time that is not in `starts`, say when it ends too: `2027-01-14@10:30 --end 13:00`. Do that only when the user or an instructor's request gives those hours.
   - `bb lessons lesson set <id> l2 status=paid date=2027-01-15 start=12:00 sport=snowboard meet="Top station"`. Its own hours: `start=10:30 end=13:00`; back to the usual length: `end=usual`. A moved lesson keeps its length.
   - `bb lessons lesson delete <id> l2`.
   - Statuses: requested, offered, booked, done, paid, cancelled. Mark a lesson `paid` when the user is paid for it.

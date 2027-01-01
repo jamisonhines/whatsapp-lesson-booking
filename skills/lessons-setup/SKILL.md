@@ -9,7 +9,7 @@ You do the work; the user answers a few questions and does only what Google or t
 
 Connect first, then fill in. Once WhatsApp and Google are connected you can find most answers yourself, so the user reviews instead of typing.
 
-**Start every time, also for "continue my setup", with `bb lessons setup`.** It checks each part for real and says what is missing. Trust it over the chat. Go to the first step that is not done, leaving out what they put off and `phone` once they said the icon works. In a new chat you can't see what they put off: ask once, in one line. Two steps have no line of their own: the Google sign-in (`gws auth status`, see [google.md](google.md)) and clients (`bb lessons list`).
+**Start every time, also for "continue my setup", with `bb lessons setup`.** It checks each part for real and says what is missing. Trust it over the chat. Go to the first step that is not done, leaving out what they put off and `phone` once they said the icon works. When they come back in a new chat you can't see what they put off: ask once, in one line. On a first setup, don't ask. Two steps have no line of their own: the Google sign-in (`gws auth status`, see [google.md](google.md)) and clients (`bb lessons list`).
 
 ## How to talk
 
@@ -35,6 +35,8 @@ Connect first, then fill in. Once WhatsApp and Google are connected you can find
 
 Any step can wait. Without WhatsApp, sending, drafts and the check wait too. Without Google, step 7 and sharing open times wait. Without either, or with a no to looking, go on with what you know and ask the rest: the page never has to wait.
 
+After step 7 many people stop for the day. Then close with: what works now, who is still waiting for an answer from them, what is left, and "say *continue my setup* when you're back".
+
 Then offer the rest, one at a time, each in one line:
 
 | Part | What it gives | Read before you start it |
@@ -59,6 +61,7 @@ Then offer the rest, one at a time, each in one line:
    If the Mac asks whether bb may use the Documents folder, the user clicks **Allow**.
 3. Do what the command prints next. Then check with `bb lessons setup`, and tell them to open **Lessons** in bb's sidebar.
 4. Their own rules, in their words: what the price includes, how they are paid, the youngest age. Use the ones they reviewed; ask once if there are none. Write them under **My own rules** at the end of `settings.md`. Drafts and the Agent follow them.
+   A start they use only now and then: tell them every start in the list shows as free each day, and ask whether it goes in.
 5. Prices are as fast to change on the page: **Settings**, in the overview. Say so once.
 
 ## Never

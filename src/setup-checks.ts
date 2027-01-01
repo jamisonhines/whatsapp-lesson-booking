@@ -192,7 +192,7 @@ export function setupChecks(d: SetupDeps): Record<PartId, () => Promise<Finding>
       const read = await settingsText();
       if ("stop" in read) return read.stop;
       const block = frontmatter(read.md).calendar;
-      if (block === undefined || block === null) return off("No Google Calendar yet: sign in to Google first, then add the calendar block to settings.md.");
+      if (block === undefined || block === null) return off("settings.md has no calendar block yet. If the Google sign-in works already, add the block now; else sign in first.");
       const { settings, problems } = parseSettings(read.md, d.macZone);
       const c = settings.calendar;
       if (problems.length > 0) return started(`Fix settings.md: ${problems[0]}`);

@@ -32,7 +32,8 @@ export function query<T>(sqlite3: string, path: string, sql: string, signal?: Ab
       { timeout: 10_000, maxBuffer: 16 * 1024 * 1024, signal },
       (error, stdout, stderr) => {
         if (error) {
-          reject(new Error(plainSqliteError(String(stderr || error.message))));
+          // Only SQLite's own words are looked at: Node's message holds the whole query.
+          reject(new Error(error.killed || (error as NodeJS.ErrnoException).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" ? TOO_MUCH : plainSqliteError(String(stderr))));
           return;
         }
         const text = stdout.trim();
@@ -45,6 +46,9 @@ export function query<T>(sqlite3: string, path: string, sql: string, signal?: Ab
     );
   });
 }
+
+/** query's error for an answer over its size limit. */
+const TOO_MUCH = "That is more of WhatsApp's messages than can be read at once. In a search, use fewer or rarer words, or fewer days.";
 
 /** query's error for a missing table or column: another WhatsApp version. */
 const SHAPE_CHANGED = "WhatsApp's database has changed shape (a WhatsApp update?). The reader needs a look.";
@@ -711,16 +715,25 @@ const sqlText = (text: string) => `'${text.replace(/'/g, "''")}'`;
 /** A search word without its star, spaces made single. */
 const bareWord = (word: string) => word.normalize("NFC").replace(/\*$/, "").trim().replace(/\s+/g, " ");
 
+/** Every way one letter of a word can begin in a text: either case, with its marks or without (they can follow it). */
+function letterWays(letter: string): string[] {
+  const [base = "", ...marks] = letter.normalize("NFD");
+  const built = [base, ...marks.map((m) => (base + m).normalize("NFC")), ...marks.map((_, i) => (base + marks.slice(0, i + 1).join("")).normalize("NFC"))];
+  return [...new Set(built.flatMap((w) => [w, w.toLowerCase(), w.toUpperCase()]))].filter((w) => Array.from(w).length === 1);
+}
+
 /**
- * The LIKE patterns that let through every text a word can be in, and some it isn't in (wordTest
- * decides). LIKE knows upper and lower case for A to Z only, so other letters go in as each is written.
+ * The GLOB pattern that lets through every text a word can be in, and some it isn't in (wordTest
+ * decides). SQLite knows upper and lower case for A to Z only, so each letter goes in as a set of its
+ * ways; a letter with marks can have them apart, so anything may follow it.
  */
-export function likePatterns(word: string): string[] {
-  const bare = bareWord(word);
-  const lower = bare.toLowerCase();
-  const first = (w: string) => w.replace(/^./u, (c) => c.toUpperCase());
-  const ways = /^[\x20-\x7e]*$/.test(bare) ? [lower] : [bare, lower, bare.toUpperCase(), first(lower), lower.split(" ").map(first).join(" ")];
-  return [...new Set(ways.flatMap((w) => [w, w.normalize("NFD")]))].map((w) => `%${w.replace(/[\\%_]/g, "\\$&").replace(/ /g, "%")}%`);
+export function globPattern(word: string): string {
+  const parts = Array.from(bareWord(word)).map((c) => {
+    if (c === " ") return "*";
+    if (/\p{L}/u.test(c)) return `[${letterWays(c).join("")}]${c.normalize("NFD") === c ? "" : "*"}`;
+    return /[*?[]/.test(c) ? `[${c}]` : /\p{M}/u.test(c) ? "*" : c;
+  });
+  return `*${parts.join("")}*`;
 }
 
 /**
@@ -744,7 +757,7 @@ export function wordTest(word: string): (text: string) => boolean {
 export async function searchChats(words: string[], days: number, opts: ReadOpts = {}): Promise<SearchRead> {
   const { read, phones } = await privateChats(opts);
   const since = Math.floor((opts.now?.() ?? new Date()).getTime() / 1000 - APPLE_EPOCH - Math.trunc(days) * 86_400);
-  const like = [...new Set(words.flatMap(likePatterns))].map((p) => `ZTEXT LIKE ${sqlText(p)} ESCAPE '\\'`).join(" OR ");
+  const like = [...new Set(words.map(globPattern))].map((p) => `ZTEXT GLOB ${sqlText(p)}`).join(" OR ");
   const rows = await query<{ chat: number; at: number; text: string }>(
     opts.sqlite3 ?? SQLITE3,
     join(opts.folder ?? WHATSAPP_FOLDER, "ChatStorage.sqlite"),

@@ -7,7 +7,7 @@ import Database from "better-sqlite3";
 import { beforeAll, describe, expect, test } from "vitest";
 import { APPLE_EPOCH, hostContract, SEARCH_MAX, searchOut, searchWord } from "../src/chat";
 import { mergeSearch } from "../src/people";
-import { likePatterns, searchChats, wordTest } from "../src/wa-read";
+import { globPattern, searchChats, wordTest } from "../src/wa-read";
 
 const NOW = new Date("2027-01-01T12:00:00Z");
 const at = (iso: string) => Date.parse(iso) / 1000 - APPLE_EPOCH;
@@ -92,6 +92,17 @@ describe("searchChats", () => {
     expect(await names(["lyžařský".normalize("NFD")])).toEqual(["Zuzana"]);
     expect(await names(["滑雪"])).toEqual(["Li"]);
   });
+  test("every text the word test accepts gets through to it, whatever its case or accents", async () => {
+    const pairs = [
+      ["сноуборд урок", "Хочу СНОУБОРД урок"], ["горные лыжи", "наши горные Лыжи"], ["санкт-петербург", "в Санкт-Петербург"], ["урок", "УРок"],
+      ["lyžařský", "LYŽařský kurz"], ["tiếng", "ti\u00ea\u0301ng viet"], ["tiếng", "TI\u1ebeNG"], ["tiếng", "tie\u0302\u0301ng"], ["йога*", "Й\u043eгаx".normalize("NFD")], ["스키", "스키".normalize("NFD")],
+    ] as const;
+    const all = makeFolder(pairs.map(([, text], i) => ({ jid: `99955503${1000 + i}@s.whatsapp.net`, name: `P${i}`, texts: [text] })));
+    for (const [i, [word, text]] of pairs.entries()) {
+      expect(wordTest(word)(text), text).toBe(true);
+      expect((await searchChats([word], 90, { folder: all, now: () => NOW })).people.map((p) => p.name), text).toContain(`P${i}`);
+    }
+  });
   test("only the days asked for", async () => {
     expect(await names(["ski"], 365)).toEqual(["Ana", "Old Otto"]);
     expect(await names(["ski"], 11)).toEqual(["Ana"]);
@@ -126,15 +137,15 @@ describe("searchChats", () => {
 describe("the words", () => {
   const ok = (w: string) => searchWord.safeParse(w).success;
   test("too short, only signs, a star inside or a control character are refused", () => {
-    for (const w of ["", "a", "ok", "%%%", "***", "___", "12345", "o*", "le*son", "les\nson", "ski\u0000", "x".repeat(41), "滑"]) expect(ok(w), JSON.stringify(w)).toBe(false);
+    for (const w of ["", "a", "ok", "%%%", "***", "___", "12345", "o*", "le*son", "les\nson", "ski\u0000", "x".repeat(41), "滑", "이".normalize("NFD"), "ế*".normalize("NFD")]) expect(ok(w), JSON.stringify(w)).toBe(false);
     for (const w of ["ski", "ski*", "лыж*", "滑雪", "스키", "private lesson"]) expect(ok(w), w).toBe(true);
     const input = hostContract.searchChats.input;
     expect(input.safeParse({ words: ["ski"], days: 90 }).success).toBe(true);
     for (const bad of [{ words: [], days: 90 }, { words: ["ski"], days: 0 }, { words: ["ski"], days: 366 }, { words: ["ski"], days: 1.5 }, { words: Array(31).fill("ski"), days: 1 }, { words: ["ab"], days: 1 }]) expect(input.safeParse(bad).success).toBe(false);
   });
-  test("patterns escape what LIKE reads as a sign, and tests what a regex does", () => {
-    expect(likePatterns("A_b%\\")).toEqual(["%a\\_b\\%\\\\%"]);
-    expect(likePatterns("урок*")).toEqual(["%урок%", "%УРОК%", "%Урок%"]);
+  test("patterns escape what GLOB reads as a sign, and tests what a regex does", () => {
+    expect(globPattern("a?[1]*")).toBe("*[aA][?][[]1]*");
+    expect(globPattern("ур к")).toBe("*[уУ][рР]*[кК]*");
     expect(wordTest("a.c")("abc")).toBe(false);
     expect(wordTest("c++ lesson")("a C++  LESSON.")).toBe(true);
   });

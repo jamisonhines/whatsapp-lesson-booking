@@ -1,6 +1,6 @@
 # WhatsApp and sending
 
-Both are about one Mac: it has the WhatsApp desktop app, linked to the user's phone, and bb. Before you start, read "WhatsApp: read this first" in the plugin's README and tell the user in two lines what it says about the risk. Go on only after their yes.
+Both are about one Mac: it has the WhatsApp desktop app, linked to the user's phone, and bb. Before you start, see that WhatsApp is on this Mac (`ls -d /Applications/WhatsApp.app`). Then read "WhatsApp: read this first" in the plugin's README and tell the user in a few short lines what it says about the risk. Go on only after their yes. After a no, go to step 2 and don't bring it up again.
 
 The plugin's folder is `rootDir` in `bb plugin list --json`, in the entry with id `lessons`.
 
@@ -14,6 +14,7 @@ The plugin's folder is `rootDir` in `bb plugin list --json`, in the entry with i
    bb plugin reload lessons
    ```
 
+   The reload may answer `needs-configuration` and that Lessons isn't set up yet: that is normal until the page is made.
 3. `bb lessons setup`. If it finds no chats, first open WhatsApp (`open -a WhatsApp`) and ask whether their chats show there. A QR code means it still has to be linked: step 1. If the chats show, or if it says they can't be opened, open the settings page:
 
    ```sh
