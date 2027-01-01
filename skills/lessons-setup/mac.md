@@ -23,7 +23,7 @@ The plugin's folder is `rootDir` in `bb plugin list --json`, in the entry with i
    > **Your turn.** I opened a Mac settings page called Full Disk Access. Turn on the switch next to **bb**. This lets me read your chats on this Mac. If bb is not in the list: the **+** under it, Applications, bb.
 
    If the Mac asks to quit and reopen bb, they do that and then say "continue my setup".
-4. Check again. Then ask who asked them for a lesson lately, find them with `bb lessons whatsapp find <name>`, and add only the people they pick.
+4. Check again. Don't read any chat yet: that is step 3 of the setup, after its own yes.
 
 ## Sending: messages go out from the page
 

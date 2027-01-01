@@ -1,16 +1,20 @@
 # Google Calendar
 
-The user has two short stops at Google. You do the rest. The plugin uses the `gws` command on the Mac the bb server runs on; do all of this on that Mac.
+Two parts: **sign in** (step 2 of the setup, before the page) and **turn on** (step 7, once the lessons are on the page). The user has two short stops at Google, both in part 1. You do the rest. The plugin uses the `gws` command on the Mac the bb server runs on; do all of this on that Mac.
 
 `FOLDER` below is `$HOME/.config/gws-lessons`: set it in every command (`FOLDER="$HOME/.config/gws-lessons"; ...`). Use it even if `gws` is already signed in somewhere else on this Mac: leave other sign-ins alone.
 
-## 1. Before the first stop
+# Part 1: sign in
+
+Nothing is written in their calendar in this part. To see whether it was done before: `GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$FOLDER" gws auth status`. If it names the calendar permissions, this part is done.
+
+## Before the first stop
 
 1. `gws --version`. If it is missing: `npm install -g @googleworkspace/cli`, or with Homebrew `brew install googleworkspace-cli`. With neither, take the download for this Mac from https://github.com/googleworkspace/cli/releases.
 2. Make the folder: `mkdir -p "$FOLDER" && chmod 700 "$FOLDER"`. If it already has a `client_secret.json`, keep it: skip the first stop and go to "Second stop" below.
 3. Both stops happen in the browser on this Mac. If their Google is on another computer, they sign in to it here first.
 
-## 2. First stop: a sign-in file (about a minute)
+## First stop: a sign-in file (about a minute)
 
 Note the time, then open the page in the user's own browser, not one inside an app:
 
@@ -35,7 +39,7 @@ Keep this file: the sign-in needs it later too.
 
 If Google says they have no permission to create a project, the account belongs to a school or company: use a personal account, or ask its admin.
 
-## 3. Second stop: sign in
+## Second stop: sign in
 
 Run this in the background, with its output in a file only the user can read. It prints a link and waits:
 
@@ -52,7 +56,11 @@ If Google shows a warning, ask for a picture. A page that says Google hasn't che
 
 Then run `GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$FOLDER" gws auth status` and check that the calendar permissions are in the list. One missing means a box was left empty: sign in again. Its answer, and the calendar list, hold their email address: don't repeat it.
 
-## 4. The calendars and the settings
+Say that the sign-in works and that nothing was added to their calendar. Then go on with step 3 of the setup, [look.md](look.md).
+
+# Part 2: turn on
+
+Only when the page is there and the clients they picked are on it: then the list in step 4 below is their last look before anything lands in Google.
 
 1. List their calendars: `gws calendar calendarList list` (with the folder set, as above). If there is no **Lessons** calendar, make it: `gws calendar calendars insert --json '{"summary":"Lessons","timeZone":"<time_zone in settings.md>"}'` (without the time zone it gets UTC). The same for **No lessons**, where days off go. If one of those names is already there, ask whether to use it.
 2. Ask which other calendars should block a lesson time. Their main one does by default.
@@ -68,11 +76,12 @@ Then run `GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$FOLDER" gws auth status` and check t
      all_day_blocks: [primary]
    ```
 
-4. `bb lessons calendar sync --dry-run` lists what it would do and changes nothing. It works while the connector is off. Say in one line what will be added, and wait for a yes. Then change `connector: off` to `connector: gws`, and check with `bb lessons calendar status` and `bb lessons setup`.
+4. `bb lessons calendar sync --dry-run` lists what it would do and changes nothing. It works while the connector is off. Say in one line what will be added. If they already have one of these lessons in their calendar by hand, say that it will show twice, and name which. Wait for a yes. Then change `connector: off` to `connector: gws`, and check with `bb lessons calendar status` and `bb lessons setup`.
+5. Lessons they had put in by hand: after the sync, offer to delete those events, with a list of each one's day, time and name. Delete only the ones they say yes to, one by one, and never anything else in their calendar.
 
 ## If Google asks again later
 
-The page then says the calendar is not signed in. Do step 3 again; the file is still there. Google may end a sign-in after a while; how long this kind lasts is not known yet. Always ask for the whole list of permissions again, or the others are lost.
+The page then says the calendar is not signed in. Do the second stop again; the file is still there. Google may end a sign-in after a while; how long this kind lasts is not known yet. Always ask for the whole list of permissions again, or the others are lost.
 
 ## Mail and Drive too, if they ask
 
