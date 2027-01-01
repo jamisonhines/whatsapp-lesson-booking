@@ -182,6 +182,23 @@ describe("the toggles", () => {
     expect(toggles()).toEqual([]);
   });
 
+  test("a tap on a time shows them, and the next one switches it, but not a double tap", () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1000);
+    const onChange = show([off()]);
+    const at = (start: string) => within(screen.getByRole("article", { name: "Wed 20 Jan" })).getByText(start);
+    fireEvent.click(at("12:00"));
+    expect(toggles()).toHaveLength(4);
+    fireEvent.click(at("12:00"));
+    expect(onChange).not.toHaveBeenCalled();
+    now.mockReturnValue(1500);
+    fireEvent.click(at("12:00"));
+    fireEvent.click(at("15:00"));
+    // The toggle itself: once, not also by its row.
+    fireEvent.click(screen.getByRole("switch", { name: "Wed 20 Jan 10:00 free" }));
+    expect(onChange.mock.calls.map(([c]) => `${c.start} ${c.open}`)).toEqual(["12:00 false", "15:00 true", "10:00 false"]);
+    now.mockRestore();
+  });
+
   test("a lesson has none; a full day and one that is over can't be tapped", () => {
     const at = (date: string, ...starts: string[]) => starts.map((s, i) => L(`l${date.slice(8)}${i}`, date, s));
     show([], [booking("tomas-2026-12", "Tomas", [...at("2027-01-19", "10:00"), ...at("2027-01-21", "10:00", "12:00", "15:00"), ...at("2027-01-17", "10:00")])]);

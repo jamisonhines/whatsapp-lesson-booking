@@ -3,7 +3,8 @@
 // tapped in the Calendar (highlighted), else today. Tapping a name opens that
 // booking's chat. A lesson an instructor asks him about stands in its own block, with the answer in it
 // (AskBlock in ui/Requests.tsx). A tap on a day's header shows a toggle on each of its times that is free or
-// busy, and one for the whole day: on is free. One day at a time. Lessons have none and never change.
+// busy, and one for the whole day: on is free. A tap on a free or busy time shows them too, and then switches it.
+// One day at a time. Lessons have none and never change.
 import { useEffect, useRef, useState } from "react";
 import { blocksAt, blockWords, locked, type Block, type DayChange } from "../src/availability";
 import type { CalDay, CalSlot, SlotLesson } from "../src/free";
@@ -71,7 +72,7 @@ const ARROW = (
 );
 
 /** `off`: what blocks this start. `onFree`: set while the day's toggles show. */
-function Slot({ s, minutes, tags, onOpen, off, label, onFree }: { s: CalSlot; minutes: number; tags: Tags; onOpen: (id: string) => void; off: Block[]; label: string; onFree?: (free: boolean) => void }) {
+function Slot({ s, minutes, tags, onOpen, off, label, onFree, onRow }: { s: CalSlot; minutes: number; tags: Tags; onOpen: (id: string) => void; off: Block[]; label: string; onFree?: (free: boolean) => void; /** A tap on the row, beside the toggle. */ onRow?: () => void }) {
   if (s.lessons.length > 0) {
     return (
       <>
@@ -84,7 +85,7 @@ function Slot({ s, minutes, tags, onOpen, off, label, onFree }: { s: CalSlot; mi
   }
   const words = blockWords(off, onFree !== undefined);
   return (
-    <div className={cn(ROW_BASE, ROW[s.color])}>
+    <div className={cn(ROW_BASE, ROW[s.color], onRow !== undefined && "cursor-pointer")} onClick={(e) => ((e.target as Element).closest(".tgl") === null ? onRow?.() : undefined)}>
       <div className={TIME}>{s.start}</div>
       <div className="min-w-0 flex-1 py-2 pr-2 text-[13px] [overflow-wrap:anywhere]">
         <b>{s.color === "away" ? "Busy" : "Free"}</b>
@@ -133,6 +134,17 @@ function DayCard({ day, today, past, focused, off, minutes, starts, onOpen, othe
   const words = wholeOff ? blockWords(off.filter((b) => b.from === null || b.to === null || own.some((s) => offAt(s).includes(b))), false) : null;
   const counts = slotCounts(day, asks.length);
   const change = (start: string | null, open: boolean) => onChange({ from: day.date, to: day.date, start, open });
+  // A double tap on a time shows the toggles and stops there, as on the header (.tgl in ui/style.ts).
+  const openedAt = useRef(0);
+  const tap = () => {
+    openedAt.current = Date.now();
+    onTap();
+  };
+  const onRow = (s: CalSlot) => {
+    if (past || s.lessons.length > 0) return undefined;
+    if (!opened) return tap;
+    return offAt(s).some(locked) ? undefined : () => void (Date.now() - openedAt.current >= 400 && change(s.start, s.color !== "free"));
+  };
   return (
     <article
       aria-label={name}
@@ -147,7 +159,7 @@ function DayCard({ day, today, past, focused, off, minutes, starts, onOpen, othe
             <span className="dayct">{counts}</span>
           </div>
         ) : (
-          <button type="button" aria-expanded={opened} aria-label={`${name}, ${counts}`} onClick={onTap}>
+          <button type="button" aria-expanded={opened} aria-label={`${name}, ${counts}`} onClick={tap}>
             <span>{name}</span>
             {opened ? null : (
               <span className="dayct">
@@ -162,7 +174,7 @@ function DayCard({ day, today, past, focused, off, minutes, starts, onOpen, othe
       <div className="flex flex-col gap-1.5 px-2">
         {wholeOff ? (
           <>
-            <div className={cn(ROW_BASE, ROW.away)}>
+            <div className={cn(ROW_BASE, ROW.away, !past && "cursor-pointer")} onClick={past ? undefined : tap}>
               <div className={cn(TIME, "whitespace-nowrap pl-2 tracking-tight")}>all day</div>
               <div className="min-w-0 flex-1 py-2 pr-2 text-[13px] [overflow-wrap:anywhere]">
                 <b>Busy</b>
@@ -178,7 +190,7 @@ function DayCard({ day, today, past, focused, off, minutes, starts, onOpen, othe
             <div key={r.key} className="contents">
               {r.gap ? <p className="pl-14 text-[11px] text-muted-foreground">break</p> : null}
               {r.over ? <p className="px-1 text-xs font-semibold text-[var(--org)]">Overlaps the one above</p> : null}
-              {r.a === undefined ? <Slot s={r.s!} minutes={minutes} tags={tags} onOpen={onOpen} off={offAt(r.s!)} label={`${name} ${r.s!.start} free`} onFree={opened ? (open) => change(r.s!.start, open) : undefined} /> : <AskBlock ask={r.a} />}
+              {r.a === undefined ? <Slot s={r.s!} minutes={minutes} tags={tags} onOpen={onOpen} off={offAt(r.s!)} label={`${name} ${r.s!.start} free`} onFree={opened ? (open) => change(r.s!.start, open) : undefined} onRow={onRow(r.s!)} /> : <AskBlock ask={r.a} />}
             </div>
           ))
         )}
