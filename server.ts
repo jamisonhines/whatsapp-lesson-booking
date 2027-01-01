@@ -4207,7 +4207,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         macChecks,
         sentOne: async () => (await listRows(sendsDir)).some((r) => !r.dry && r.state === "sent"),
         connector: makeConnector,
-        syncError: () => calView.error,
+        lastSync: () => (!calView.on || calView.lastRun === null ? null : { error: calView.error, failed: syncFailures.length }),
         claude: deps.claude ?? (async () => readClaude((await settings.get()).claudePath, claudeEnv(process.env))),
         studied: async () => ((await readStudy(autoFolder))?.line ?? null) !== null,
         phoneLink: deps.phoneLink ?? readPhoneLink,

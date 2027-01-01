@@ -49,8 +49,8 @@ export type SetupDeps = {
   /** A real message has gone out through Lessons Sender. */
   sentOne: () => Promise<boolean>;
   connector: (c: CalendarSettings) => Pick<CalendarConnector, "calendars">;
-  /** Why the last calendar run since the plugin started failed; null when it didn't. */
-  syncError: () => string | null;
+  /** The last calendar run since the plugin started: why it failed as a whole, and how many lessons did not get in. Null: none has finished. */
+  lastSync: () => { error: string | null; failed: number } | null;
   claude: () => Promise<ClaudeStands>;
   /** The one-time study has finished once. */
   studied: () => Promise<boolean>;
@@ -205,8 +205,10 @@ export function setupChecks(d: SetupDeps): Record<PartId, () => Promise<Finding>
         if (gone.some((v) => !v.includes("@"))) return started(`A calendar under ${key} in settings.md isn't in this Google account, or two have its name.`);
         if (gone.length > 0) byId.push(`A calendar given by its id under ${key} isn't in this account's list, so it wasn't checked.`);
       }
-      const failed = d.syncError();
-      if (failed !== null) return started(`The last calendar sync failed: ${googleWhy(failed) ?? failed} Try again with bb lessons calendar sync.`);
+      const last = d.lastSync();
+      if (last === null) return started("No calendar sync has finished since the plugin started: one runs by itself in a few seconds, or run bb lessons calendar sync.");
+      if (last.error !== null) return started(`The last calendar sync failed: ${googleWhy(last.error) ?? last.error} Try again with bb lessons calendar sync.`);
+      if (last.failed > 0) return started(`The last sync could not write ${count(last.failed, "lesson")}: bb lessons calendar status says which and why.`);
       return done(c.blockedCalendars.length === 0 ? "No calendar for days off is set (days_off_calendars)." : null, ...byId);
     },
 

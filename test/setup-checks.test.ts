@@ -55,7 +55,7 @@ const look = (id: PartId): Promise<Finding> =>
     macChecks: async () => [mac({})],
     sentOne: async () => true,
     connector: () => ({ calendars: async () => LIST }),
-    syncError: () => null,
+    lastSync: () => ({ error: null, failed: 0 }),
     claude: async () => "ready",
     studied: async () => true,
     phoneLink: async () => ({ url: "https://someone.example.com/phone" }),
@@ -170,10 +170,19 @@ describe("calendar", () => {
     ['Google Calendar can\'t read or write the calendar "robin@example.com". Check the calendars in settings.md.', /^The last calendar sync failed: .*can't read or write/],
   ])("started when the last sync failed with: %s", async (said, words) => {
     settings(CALENDAR);
-    over.syncError = () => said;
+    over.lastSync = () => ({ error: said, failed: 0 });
     const [, , part] = await checkParts({ ...Object.fromEntries(PART_IDS.map((id) => [id, async () => ({ state: "done" })])), calendar: () => look("calendar") } as never);
     expect(part).toMatchObject(state("started", words));
     expect(JSON.stringify(part)).not.toMatch(/robin/);
+  });
+  test.each<[{ error: null; failed: number } | null, RegExp]>([
+    [null, /^No calendar sync has finished/],
+    [{ error: null, failed: 1 }, /could not write 1 lesson: .*calendar status/],
+    [{ error: null, failed: 3 }, /could not write 3 lessons/],
+  ])("started until a sync has put every lesson in: %j", async (last, words) => {
+    settings(CALENDAR);
+    over.lastSync = () => last;
+    expect(await look("calendar")).toMatchObject(state("started", words));
   });
   test("a busy or days-off calendar given by its id, and not in the list, is a note: the sync reads it by that id", async () => {
     for (const line of ["  busy_calendars: [primary, sam@example.com]\n", "  days_off_calendars: [sam@example.com]\n"]) {
