@@ -1,7 +1,8 @@
 // The Calendar: a month per block, scrolling down. Each day is a square with
 // one bar per lesson and per start no lesson takes (earliest on top) in the slot colors; no names. An orange dot: a lesson
 // there waits for an answer.
-// Tapping a day opens the Timeline on it. Read-only. The row on top shows another
+// Tapping a day opens the Timeline on it. Holding one and sliding makes those days busy, or opens them when the
+// held one is busy (ui/useHoldDays). The row on top shows another
 // instructor's times instead: only open or taken, on the days that were read.
 import { useEffect, useRef } from "react";
 import type { CalDay } from "../src/free";
@@ -10,6 +11,8 @@ import { cn } from "@/lib/utils";
 import { dayLooks, type TheirTimes } from "../src/their-times";
 import { addDays } from "../src/tz";
 import { onStart, type Ask } from "../src/request-view";
+import { blocksAt, locked, type Block, type DayChange } from "../src/availability";
+import { useHoldDays } from "./useHoldDays";
 import { ASKED, BAR, LOOK, SAY } from "./slotStyle";
 
 const monday = (date: string) => addDays(date, -((new Date(`${date}T00:00:00Z`).getUTCDay() + 6) % 7));
@@ -25,11 +28,19 @@ const WEEKDAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 /** An instructor whose times can be shown. */
 export type Other = { id: string; name: string; times: TheirTimes };
 
-export function CalendarView({ days, months, today, onDay, others = [], who = null, onWho, starts = [], alone = false, asks = [], minutes = 120 }: { days: CalDay[]; months: MonthBlock[]; today: string; onDay: (date: string) => void; others?: Other[]; /** Whose times: an instructor's id, or null for his own. */ who?: string | null; onWho?: (id: string | null) => void; /** His lesson starts. */ starts?: string[]; /** What instructors ask him, not answered yet. */ asks?: Ask[]; /** How long his lessons are. */ minutes?: number; /** Only the one in `who`, on their own tab: nobody else to pick, and the tab scrolls, not a box in it. */ alone?: boolean }) {
+export function CalendarView({ days, months, today, onDay, others = [], who = null, onWho, starts = [], alone = false, asks = [], minutes = 120, off = [], onChange }: { /** Everything that blocks a day or a time. */ off?: Block[]; /** Several days at once: make them busy or free. None: a hold does nothing. */ onChange?: (c: DayChange) => void; days: CalDay[]; months: MonthBlock[]; today: string; onDay: (date: string) => void; others?: Other[]; /** Whose times: an instructor's id, or null for his own. */ who?: string | null; onWho?: (id: string | null) => void; /** His lesson starts. */ starts?: string[]; /** What instructors ask him, not answered yet. */ asks?: Ask[]; /** How long his lessons are. */ minutes?: number; /** Only the one in `who`, on their own tab: nobody else to pick, and the tab scrolls, not a box in it. */ alone?: boolean }) {
   // One who is no longer there gives way to his own.
   const other = others.find((o) => o.id === who);
   const byDate = new Map(days.map((d) => [d.date, d]));
   const current = useRef<HTMLElement | null>(null);
+  const slide = (from: string, to: string, held: string) => {
+    const own = (byDate.get(held)?.slots ?? []).filter((s) => s.lessons.length === 0);
+    // The held day decides. One that can't be opened here counts as free: closing is what is left to do.
+    const open = !own.some((s) => s.color === "free") && own.some((s) => !blocksAt(off, held, s.start, s.minutes).some(locked));
+    onChange?.({ from, to, start: null, open });
+  };
+  const mine = onChange !== undefined && other === undefined && !alone;
+  const hold = useHoldDays(mine ? slide : null, today);
   useEffect(() => {
     if (!alone) current.current?.scrollIntoView({ block: "start" });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -56,7 +67,8 @@ export function CalendarView({ days, months, today, onDay, others = [], who = nu
           )}
         </div>
       )}
-      <div className={alone ? "max-w-xl pb-2" : "min-h-0 flex-1 overflow-y-auto px-3 pb-6"}>
+      <div ref={hold.ref} className={cn(alone ? "max-w-xl pb-2" : "min-h-0 flex-1 overflow-y-auto px-3 pb-6", mine && "holdable")}>
+      {mine ? <p className="pt-3 text-xs text-muted-foreground">Hold a day and slide to make several busy or free.</p> : null}
       {(alone ? months.map((m) => knownWeeks(m, today, other?.times.to ?? today)) : months).map((m) => (
         <section key={m.month} ref={m.month === today.slice(0, 7) ? current : undefined} aria-labelledby={`cal-${m.month}`} className="pt-3">
           <h3 id={`cal-${m.month}`} className="mb-2 text-[15px] font-semibold">
@@ -86,6 +98,8 @@ export function CalendarView({ days, months, today, onDay, others = [], who = nu
                 <button
                   key={date}
                   type="button"
+                  data-day={date}
+                  data-held={hold.held(date) ? "" : undefined}
                   aria-label={label}
                   aria-current={date === today ? "date" : undefined}
                   data-past={past ? "true" : "false"}

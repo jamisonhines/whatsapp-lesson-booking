@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { Block } from "../src/availability";
 import { calendarDays } from "../src/free";
 import { monthBlocks } from "../src/calendar";
 import { CalendarView } from "../ui/CalendarView";
@@ -62,28 +63,12 @@ describe("CalendarView", () => {
 });
 
 describe("TimelineView", () => {
-  const show = (opts: { focus?: string | null; bookings?: ReturnType<typeof booking>[]; availability?: boolean } = {}) => {
+  const show = (opts: { focus?: string | null; bookings?: ReturnType<typeof booking>[] } = {}) => {
     const onOpen = vi.fn();
     const { days } = data(opts.bookings ?? [tomas], "2027-01-17", "2027-01-31");
-    render(<TimelineView days={days} today="2027-01-18" focus={opts.focus ?? null} onOpen={onOpen} availability={opts.availability ?? false} minutes={TEST_RULES.lessonMinutes} starts={TEST_RULES.starts} />);
+    render(<TimelineView days={days} today="2027-01-18" focus={opts.focus ?? null} onOpen={onOpen} minutes={TEST_RULES.lessonMinutes} starts={TEST_RULES.starts} />);
     return onOpen;
   };
-
-  test("each day card links Availability to that day in Google Calendar, in a new tab", () => {
-    show({ availability: true });
-    const cards = screen.getAllByRole("article");
-    expect(screen.getAllByRole("link", { name: "Availability" })).toHaveLength(cards.length);
-    const link = within(screen.getByRole("article", { name: "Fri 22 Jan" })).getByRole("link", { name: "Availability" });
-    expect(link.getAttribute("href")).toBe("https://calendar.google.com/calendar/r/day/2027/01/22");
-    expect(link.getAttribute("target")).toBe("_blank");
-    expect(link.getAttribute("rel")).toBe("noreferrer");
-    expect(link.closest("header")).toBeTruthy();
-  });
-
-  test("no Availability link while the sync is off", () => {
-    show({ availability: false });
-    expect(screen.queryByRole("link", { name: "Availability" })).toBeNull();
-  });
 
   test("a lesson shows who, sport, people and status; the name opens the chat", () => {
     const onOpen = show();
@@ -94,7 +79,7 @@ describe("TimelineView", () => {
     expect(within(card).getAllByText("Free")).toHaveLength(2);
     fireEvent.click(within(card).getByRole("button", { name: /Tomas/ }));
     expect(onOpen).toHaveBeenCalledWith("tomas-2026-12");
-    expect(within(card).getAllByRole("button")).toHaveLength(1);
+    expect(within(card).getAllByRole("button")).toHaveLength(2);
   });
 
   test("empty days fold into one line", () => {
@@ -151,23 +136,129 @@ describe("TimelineView", () => {
 
   test("a break shows only where one lesson ends before the next start, from settings.md", () => {
     const friend = calendarDays([], [], "2027-01-18", "2027-01-18", FRIEND_RULES).days;
-    render(<TimelineView days={friend} today="2027-01-18" focus={null} onOpen={vi.fn()} availability={false} minutes={FRIEND_RULES.lessonMinutes} starts={FRIEND_RULES.starts} />);
+    render(<TimelineView days={friend} today="2027-01-18" focus={null} onOpen={vi.fn()} minutes={FRIEND_RULES.lessonMinutes} starts={FRIEND_RULES.starts} />);
     const card = screen.getByRole("article", { name: /18 Jan/ });
     expect(within(card).getAllByText("break")).toHaveLength(1);
     expect(card.textContent).toMatch(/10:00.*break.*12:30.*14:30/);
     cleanup();
     const back = calendarDays([], [], "2027-01-18", "2027-01-18", { ...TEST_RULES, starts: ["10:00", "12:00", "14:00"] }).days;
-    render(<TimelineView days={back} today="2027-01-18" focus={null} onOpen={vi.fn()} availability={false} minutes={120} starts={TEST_RULES.starts} />);
+    render(<TimelineView days={back} today="2027-01-18" focus={null} onOpen={vi.fn()} minutes={120} starts={TEST_RULES.starts} />);
     expect(screen.queryByText("break")).toBeNull();
   });
 
-  test("a day off shows what it is, and is not a button", () => {
+  test("a day off shows what it is; only its header can be tapped", () => {
     const onOpen = vi.fn();
     const { days } = calendarDays([], [{ date: "2027-01-20", from: null, to: null, what: "Mia's checkup" }], "2027-01-18", "2027-01-20", TEST_RULES);
-    render(<TimelineView days={days} today="2027-01-18" focus={null} onOpen={onOpen} availability={false} minutes={TEST_RULES.lessonMinutes} starts={TEST_RULES.starts} />);
+    render(<TimelineView days={days} off={[{ date: "2027-01-20", from: null, to: null, what: "Mia's checkup" }]} today="2027-01-18" focus={null} onOpen={onOpen} minutes={TEST_RULES.lessonMinutes} starts={TEST_RULES.starts} />);
     const card = screen.getByRole("article", { name: "Wed 20 Jan" });
     expect(within(card).getByText("Mia's checkup")).toBeTruthy();
-    expect(within(card).queryAllByRole("button")).toHaveLength(0);
+    expect(within(card).getAllByRole("button").map((b) => b.getAttribute("aria-label"))).toEqual(["Wed 20 Jan, busy"]);
+  });
+});
+
+describe("the toggles", () => {
+  const show = (off: Block[] = [], bookings: ReturnType<typeof booking>[] = []) => {
+    const onChange = vi.fn();
+    const { days } = calendarDays(bookings, off, "2027-01-17", "2027-01-24", TEST_RULES);
+    render(<TimelineView days={days} off={off} onChange={onChange} today="2027-01-18" focus={null} onOpen={vi.fn()} minutes={120} starts={TEST_RULES.starts} />);
+    return onChange;
+  };
+  const toggles = () => screen.queryAllByRole("switch").map((t) => `${t.getAttribute("aria-label")} ${t.getAttribute("aria-checked")}`);
+  const off = (o: Partial<Block> = {}): Block => ({ date: "2027-01-20", from: "15:00", to: "17:00", what: "Blocked: Family", kind: "blocked", title: "Family", ...o });
+  const head = (name: RegExp) => screen.getByRole("button", { name });
+
+  test("a tap on a day shows them, another day takes over, a second tap hides them", () => {
+    const onChange = show([off()]);
+    expect(toggles()).toEqual([]);
+    fireEvent.click(head(/^Wed 20 Jan, 2 free/));
+    expect(toggles()).toEqual(["Wed 20 Jan free true", "Wed 20 Jan 10:00 free true", "Wed 20 Jan 12:00 free true", "Wed 20 Jan 15:00 free false"]);
+    expect(screen.getByText("Family")).toBeTruthy();
+    fireEvent.click(screen.getByRole("switch", { name: "Wed 20 Jan 15:00 free" }));
+    fireEvent.click(screen.getByRole("switch", { name: "Wed 20 Jan free" }));
+    expect(onChange.mock.calls.map(([c]) => c)).toEqual([{ from: "2027-01-20", to: "2027-01-20", start: "15:00", open: true }, { from: "2027-01-20", to: "2027-01-20", start: null, open: false }]);
+    fireEvent.click(head(/^Today/));
+    expect(toggles()[0]).toBe("Today, Mon 18 Jan free true");
+    fireEvent.click(head(/^Today/));
+    expect(toggles()).toEqual([]);
+  });
+
+  test("a lesson has none; a full day and one that is over can't be tapped", () => {
+    const at = (date: string, ...starts: string[]) => starts.map((s, i) => L(`l${date.slice(8)}${i}`, date, s));
+    show([], [booking("tomas-2026-12", "Tomas", [...at("2027-01-19", "10:00"), ...at("2027-01-21", "10:00", "12:00", "15:00"), ...at("2027-01-17", "10:00")])]);
+    fireEvent.click(head(/^Tue 19 Jan/));
+    expect(toggles()).toEqual(["Tue 19 Jan free true", "Tue 19 Jan 12:00 free true", "Tue 19 Jan 15:00 free true"]);
+    expect(screen.queryByRole("button", { name: /^(Thu 21|Sun 17) Jan/ })).toBeNull();
+  });
+
+  test("what can't be opened here has none, and says where it is from", () => {
+    show([off({ from: null, to: null, kind: "busy", title: "Dentist" })]);
+    fireEvent.click(head(/^Wed 20 Jan, busy/));
+    expect(toggles()).toEqual([]);
+    expect(screen.getAllByText("In another calendar: Dentist. Change it there.")).toHaveLength(3);
+  });
+
+  test("a folded run unfolds to its days", () => {
+    show();
+    fireEvent.click(screen.getByRole("button", { name: "Tue 19 to Sun 24 Jan: all free" }));
+    expect(screen.getAllByRole("article")).toHaveLength(7);
+  });
+});
+
+describe("hold and slide in the Calendar", () => {
+  afterEach(() => vi.useRealTimers());
+  const show = (off: Block[] = []) => {
+    vi.useFakeTimers();
+    const [onDay, onChange] = [vi.fn(), vi.fn()];
+    const { days } = calendarDays([], off, "2027-01-01", "2027-01-31", TEST_RULES);
+    render(<CalendarView days={days} off={off} onChange={onChange} months={monthBlocks("2027-01-01", "2027-01-31")} today="2027-01-18" onDay={onDay} />);
+    return { onDay, onChange };
+  };
+  const at = (d: number) => document.querySelector(`[data-day="2027-01-${d}"]`)!;
+  const send = (type: string, el: Element, o: object = {}) => {
+    document.elementFromPoint = () => el;
+    const e = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, detail: 1, ...o });
+    act(() => void el.dispatchEvent(Object.assign(e, { pointerId: 1, pointerType: "touch" })));
+  };
+  const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
+  const slide = (a: number, b: number) => {
+    send("pointerdown", at(a));
+    wait(300);
+    send("pointermove", at(b), { clientY: 50 });
+    send("pointerup", at(b));
+  };
+
+  test("free days become busy, in either direction, and the days are not opened", () => {
+    const { onDay, onChange } = show();
+    slide(22, 20);
+    send("click", at(22));
+    expect(onChange.mock.calls).toEqual([[{ from: "2027-01-20", to: "2027-01-22", start: null, open: false }]]);
+    expect(onDay).not.toHaveBeenCalled();
+    expect(document.querySelector("[data-held]")).toBeNull();
+  });
+  test("from a busy day they open; from one blocked elsewhere they close", () => {
+    const busy: Block = { date: "2027-01-20", from: null, to: null, what: "Trip" };
+    const { onChange } = show([busy, { ...busy, date: "2027-01-25", kind: "rule" }]);
+    slide(20, 21);
+    slide(25, 26);
+    expect(onChange.mock.calls.map(([c]) => c.open)).toEqual([true, false]);
+  });
+  test("a short tap opens the day; a scroll, a lost touch and a day that is over change nothing", () => {
+    const { onDay, onChange } = show();
+    send("pointerdown", at(20));
+    wait(100);
+    send("pointerup", at(20));
+    send("click", at(20));
+    expect(onDay).toHaveBeenCalledWith("2027-01-20");
+    send("pointerdown", at(20));
+    send("pointermove", at(27), { clientY: 30 });
+    wait(400);
+    send("pointerup", at(27));
+    send("pointerdown", at(20));
+    wait(300);
+    send("pointercancel", at(20));
+    send("pointerup", at(21));
+    slide(15, 20);
+    expect(onChange).not.toHaveBeenCalled();
   });
 });
 
@@ -216,14 +307,14 @@ describe("another instructor's times", () => {
     const { days } = data([tomas], "2027-01-17", "2027-02-05");
     const at = (focus: string | null) => {
       cleanup();
-      render(<TimelineView days={days} today="2027-01-18" focus={focus} onOpen={vi.fn()} availability={false} minutes={120} starts={TEST_RULES.starts} others={[nino]} />);
+      render(<TimelineView days={days} today="2027-01-18" focus={focus} onOpen={vi.fn()} minutes={120} starts={TEST_RULES.starts} others={[nino]} />);
     };
     at("2027-01-22");
     expect(within(screen.getByRole("article", { name: "Fri 22 Jan" })).getByText("Nino looks open: 12:00")).toBeTruthy();
     expect(screen.getAllByText(/Nino/)).toHaveLength(1);
     // His own starts, not the hours his lessons have that day.
     cleanup();
-    render(<TimelineView days={data([own("Vera", "10:30", 90)]).days} today="2027-01-18" focus="2027-01-22" onOpen={vi.fn()} availability={false} minutes={120} starts={TEST_RULES.starts} others={[nino]} />);
+    render(<TimelineView days={data([own("Vera", "10:30", 90)]).days} today="2027-01-18" focus="2027-01-22" onOpen={vi.fn()} minutes={120} starts={TEST_RULES.starts} others={[nino]} />);
     expect(screen.getByText("Nino looks open: 12:00")).toBeTruthy();
     at("2027-01-25");
     expect(screen.getByText("Nino: nothing open")).toBeTruthy();

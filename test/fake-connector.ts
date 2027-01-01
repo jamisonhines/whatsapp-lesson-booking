@@ -1,5 +1,6 @@
 // A calendar held in memory, standing in for Google in the sync's tests.
 import type { CalendarConnector, CalendarInfo, LessonEvent, OtherEvent } from "../src/connector";
+import type { Span } from "../src/availability";
 import type { EventBody } from "../src/lesson-event";
 
 type Call = { op: string; id?: string; notify?: boolean };
@@ -50,6 +51,9 @@ export function fakeConnector(ids = "ev"): FakeConnector {
   };
   const fields = (e: EventBody) => ({ marker: e.marker, title: e.title, startUtc: e.startUtc, endUtc: e.endUtc, location: e.location, description: e.description });
 
+  const blocksOf = (calendarId: string) => byCalendar.get(calendarId) ?? others;
+  const block = (title: string, s: Span): OtherEvent => ({ id: `off${++made}`, title, allDay: s.allDay, start: s.allDay ? s.start : s.startUtc, end: s.allDay ? s.end : s.endUtc, busy: false, myAnswer: "none", ours: false });
+
   return {
     events_,
     calls,
@@ -97,6 +101,18 @@ export function fakeConnector(ids = "ev"): FakeConnector {
     markConfirmed: (id) =>
       doing({ op: "markConfirmed", id }, () => {
         must(id).confirmed = true;
+      }),
+    blockAdd: (calendarId, title, span) =>
+      doing({ op: "blockAdd", id: calendarId }, () => {
+        blocksOf(calendarId).push(block(title, span));
+      }),
+    blockCut: (calendarId, seen, left) =>
+      doing({ op: "blockCut", id: seen.id }, () => {
+        const list = blocksOf(calendarId);
+        const i = list.findIndex((e) => e.id === seen.id);
+        if (i === -1) throw new Error("That event was just changed in Google Calendar. Look again.");
+        const [old] = list.splice(i, 1);
+        list.push(...left.map((span, n) => ({ ...block(old.title, span), ...(n === 0 ? { id: old.id } : {}) })));
       }),
     events: (calendarIds) => doing({ op: "events", id: calendarIds.join(",") }, () => byCalendar.get(calendarIds[0]) ?? others),
   };

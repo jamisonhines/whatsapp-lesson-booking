@@ -44,4 +44,4 @@ export const WORD: Record<Exclude<SlotColor, "free" | "away">, string> = {
 };
 
 /** Screen-reader words for a slot. */
-export const SAY: Record<SlotColor, string> = { free: "free", away: "day off", requested: "requested", offered: "offered", booked: "booked", done: "done", paid: "paid" };
+export const SAY: Record<SlotColor, string> = { free: "free", away: "busy", requested: "requested", offered: "offered", booked: "booked", done: "done", paid: "paid" };

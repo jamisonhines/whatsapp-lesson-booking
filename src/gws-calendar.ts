@@ -3,13 +3,15 @@
 // the paging loop were copied from the Calls plugin (src/calendar.ts), and
 // searchPath from its src/mail.ts, both at commit 74909ae.
 //
-// Nothing is written to an event without the app's marker: every change reads
-// the event first. Only an invite, or a change the caller asks to announce,
+// Nothing is written to an event without the app's marker, except on a days-off
+// calendar when he opens a day or a time (blockCut): every change reads the event
+// first. Only an invite, or a change the caller asks to announce,
 // sends email. Signing in or out is never done here.
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
+import type { Span } from "./availability";
 import type { Answer, CalendarConnector, CalendarInfo, LessonEvent, OtherEvent } from "./connector";
 import { BAD_MARKER, MARKER, type EventBody } from "./lesson-event";
 import type { CalendarSettings } from "./settings";
@@ -100,12 +102,16 @@ type RawEvent = {
   description?: string;
   htmlLink?: string;
   transparency?: string;
+  colorId?: string;
+  visibility?: string;
+  eventType?: string;
   attendees?: RawGuest[];
   extendedProperties?: { private?: Record<string, string> };
 };
 
 const FIELDS = "id,status,summary,start,end,location,description,htmlLink,attendees(email,responseStatus,self,organizer),extendedProperties";
 const OTHER_FIELDS = "id,status,summary,start,end,transparency,attendees(self,responseStatus),extendedProperties";
+const BLOCK_FIELDS = `${OTHER_FIELDS},description,location,colorId,visibility,eventType`;
 
 type ListedCalendar = { id?: string; summary?: string; summaryOverride?: string; accessRole?: string; primary?: boolean; description?: string; dataOwner?: string };
 
@@ -128,9 +134,8 @@ const LIST_KEPT_MS = 10 * 60_000;
 /** The list read for each account folder, kept a while. Reads that start together share it. */
 const lists = new Map<string, { at: number; list: Promise<ListedCalendar[]> }>();
 
-/** The id of a calendar as settings.md names it: an id (it has an @, or is primary) as it is, anything else looked up by name. Never another calendar in its place. */
-async function idOf(c: CalendarSettings, value: string): Promise<string> {
-  if (value === "primary" || value.includes("@")) return value;
+/** The account's calendars, read at most every 10 minutes. */
+async function listOf(c: CalendarSettings): Promise<ListedCalendar[]> {
   const account = c.account ?? "";
   let kept = lists.get(account);
   if (kept === undefined || Date.now() - kept.at >= LIST_KEPT_MS) {
@@ -142,7 +147,13 @@ async function idOf(c: CalendarSettings, value: string): Promise<string> {
     kept = { at: Date.now(), list };
     lists.set(account, kept);
   }
-  const calendars = await kept.list;
+  return kept.list;
+}
+
+/** The id of a calendar as settings.md names it: an id (it has an @, or is primary) as it is, anything else looked up by name. Never another calendar in its place. */
+async function idOf(c: CalendarSettings, value: string): Promise<string> {
+  if (value === "primary" || value.includes("@")) return value;
+  const calendars = await listOf(c);
   const name = value.trim();
   const called = (same: (summary: string) => boolean) => calendars.filter((x) => x.id && same((x.summary ?? "").trim()));
   let found = called((s) => s === name);
@@ -199,23 +210,30 @@ function lessonEvent(e: RawEvent): LessonEvent | null {
   };
 }
 
-function otherEvent(e: RawEvent): OtherEvent | null {
+const MOVED = "That event was just changed in Google Calendar. Look again.";
+
+/** `main`: it is on the account's main calendar. */
+function otherEvent(e: RawEvent, main: boolean): OtherEvent | null {
   if (e.status === "cancelled") return null;
   const allDay = e.start?.date !== undefined;
   const start = allDay ? e.start?.date : e.start?.dateTime && iso(e.start.dateTime);
   const end = allDay ? e.end?.date : e.end?.dateTime && iso(e.end.dateTime);
   if (!start || !end) return null;
   const me = e.attendees?.find((a) => a.self);
-  return { title: e.summary ?? "", allDay, start, end, busy: e.transparency !== "transparent", myAnswer: me ? answerOf(me.responseStatus) : "none", ours: e.extendedProperties?.private?.lessons_app === "1" };
+  const fixed = e.attendees?.some((a) => !a.self) ? ("guests" as const) : main && e.extendedProperties?.private?.lessons_off !== "1" ? ("main" as const) : null;
+  return { ...(e.id ? { id: e.id } : {}), ...(fixed === null ? {} : { fixed }), title: e.summary ?? "", allDay, start, end, busy: e.transparency !== "transparent", myAnswer: me ? answerOf(me.responseStatus) : "none", ours: e.extendedProperties?.private?.lessons_app === "1" };
 }
 
-/** The lesson's own words and time, as Google takes them: the wall-clock time and the zone. */
+/** An instant as Google takes it: the wall-clock time and the zone. */
+function wallTime(utc: string, timeZone: string) {
+  const wall = utcToWall(utc, timeZone);
+  return { dateTime: `${wall.date}T${wall.time}:00`, timeZone };
+}
+const spanTimes = (s: Span) => (s.allDay ? { start: { date: s.start }, end: { date: s.end } } : { start: wallTime(s.startUtc, s.timeZone), end: wallTime(s.endUtc, s.timeZone) });
+
+/** The lesson's own words and time, as Google takes them. */
 function eventFields(c: CalendarSettings, e: EventBody) {
-  const at = (utc: string) => {
-    const wall = utcToWall(utc, e.timeZone);
-    return { dateTime: `${wall.date}T${wall.time}:00`, timeZone: e.timeZone };
-  };
-  return { summary: e.title, description: e.description, start: at(e.startUtc), end: at(e.endUtc), ...(c.colorId ? { colorId: c.colorId } : {}) };
+  return { summary: e.title, description: e.description, start: wallTime(e.startUtc, e.timeZone), end: wallTime(e.endUtc, e.timeZone), ...(c.colorId ? { colorId: c.colorId } : {}) };
 }
 
 export function gwsConnector(c: CalendarSettings): CalendarConnector {
@@ -253,6 +271,30 @@ export function gwsConnector(c: CalendarSettings): CalendarConnector {
 
   const patch = async (eventId: string, sendUpdates: "all" | "none", body: unknown) =>
     ask(c, ["events", "patch", "--params", JSON.stringify({ calendarId: await calendar(), eventId, sendUpdates }), "--json", JSON.stringify(body)]);
+
+  /** Whether a calendar, as settings.md names it, is the account's main one. */
+  async function isMain(value: string): Promise<boolean> {
+    if (value === "primary") return true;
+    const id = await idOf(c, value);
+    return (await listOf(c)).some((x) => x.id === id && x.primary === true);
+  }
+
+  /** The id of a days-off calendar to write to: never the lessons' own. */
+  async function daysOffCalendar(value: string): Promise<string> {
+    if (!c.blockedCalendars.includes(value)) throw new Error("That is not a calendar for days off.");
+    const [id, lessons, list] = [await idOf(c, value), c.calendarId ? await calendar() : null, await listOf(c)];
+    const real = (x: string | null) => (x === "primary" ? (list.find((l) => l.primary)?.id ?? x) : x);
+    if (real(id) === real(lessons)) throw new Error("Days off and bookings use the same calendar. Pick another one for days off in Settings.");
+    return id;
+  }
+
+  async function insertBlock(value: string, calendarId: string, words: Record<string, unknown>, span: Span): Promise<void> {
+    const body = { ...words, ...spanTimes(span), extendedProperties: { private: { lessons_off: "1" } }, reminders: { useDefault: false, overrides: [] } };
+    const out = (await ask(c, ["events", "insert", "--params", JSON.stringify({ calendarId, sendUpdates: "none" }), "--json", JSON.stringify(body)]).catch((cause: unknown) => {
+      throw cause instanceof CalendarError && cause.refused ? new Error(cantUse(value)) : cause;
+    })) as { id?: string };
+    if (!out.id) throw new Error("Google Calendar did not say the event was made. Look in the calendar before trying again.");
+  }
 
   return {
     async calendars() {
@@ -326,9 +368,43 @@ export function gwsConnector(c: CalendarSettings): CalendarConnector {
       const all: OtherEvent[] = [];
       for (const id of calendarIds) {
         const items = await pages(c, id, { timeMin: fromUtc, timeMax: toUtc }, OTHER_FIELDS);
-        all.push(...items.flatMap((e) => otherEvent(e) ?? []));
+        // Only events of the days-off calendars are ever changed here, so only there does it matter.
+        const main = items.length > 0 && c.blockedCalendars.includes(id) && (await isMain(id));
+        all.push(...items.flatMap((e) => otherEvent(e, main) ?? []));
       }
       return all;
+    },
+    async blockAdd(value, title, span) {
+      await insertBlock(value, await daysOffCalendar(value), { summary: title, transparency: "transparent" }, span);
+    },
+    async blockCut(value, seen, left) {
+      const calendarId = await daysOffCalendar(value);
+      if (!seen.id) throw new Error(MOVED);
+      const raw = (await ask(c, ["events", "get", "--params", JSON.stringify({ calendarId, eventId: seen.id, fields: BLOCK_FIELDS })]).catch((cause: unknown) => {
+        throw cause instanceof CalendarError && cause.gone ? new Error(MOVED) : cause;
+      })) as RawEvent;
+      const now = otherEvent(raw, await isMain(value));
+      if (now === null || now.id !== seen.id || now.allDay !== seen.allDay || now.start !== seen.start || now.end !== seen.end) throw new Error(MOVED);
+      if (now.ours || now.fixed !== undefined || (raw.eventType ?? "default") !== "default") throw new Error("That event can't be changed here. Change it in Google Calendar.");
+      const words = { summary: raw.summary, description: raw.description, location: raw.location, colorId: raw.colorId, visibility: raw.visibility, transparency: raw.transparency };
+      // The new pieces first: a failure halfway leaves too much blocked, never too little.
+      for (const span of left.slice(1)) await insertBlock(value, calendarId, words, span);
+      const params = { calendarId, eventId: seen.id, sendUpdates: "none" };
+      const first = left[0];
+      try {
+        if (first === undefined) {
+          await run(c, ["events", "delete", "--params", JSON.stringify(params)]);
+          return;
+        }
+        const { start, end } = spanTimes(first);
+        // From a date to a time, or back: Google keeps the other one unless it is cleared, and refuses both.
+        const clear = first.allDay === now.allDay ? {} : first.allDay ? { dateTime: null, timeZone: null } : { date: null };
+        const out = (await ask(c, ["events", "patch", "--params", JSON.stringify(params), "--json", JSON.stringify({ start: { ...clear, ...start }, end: { ...clear, ...end } })])) as RawEvent;
+        if (out.id !== seen.id) throw new Error("Google Calendar did not confirm the change.");
+      } catch (cause) {
+        if (cause instanceof CalendarError && cause.gone && first === undefined) return; // gone already
+        throw cause;
+      }
     },
   };
 }

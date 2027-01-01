@@ -1,15 +1,11 @@
 import { describe, expect, test } from "vitest";
-import { calendarRange, googleDayUrl, monthBlocks, slotCounts, timelineItems } from "../src/calendar";
+import { calendarRange, monthBlocks, slotCounts, timelineItems } from "../src/calendar";
 import { calendarDays } from "../src/free";
 import { pb, TEST_RULES } from "./helpers/rules";
 
 const b = (id: string, slots: unknown[], sample = false) =>
   pb(id, `---\nformat: 2\nclient: "C"\nwhatsapp: null\nsport: "ski"\nguests: [{"id":"g1","name":"C","whatsapp":null,"level":null}]\nslots: ${JSON.stringify(slots)}\nsample: ${sample}\n---\n`);
 const lesson = (id: string, date: string | null, start: string | null, status = "booked") => ({ id, date, start, status, sport: "ski", guests: ["g1"] });
-
-test("googleDayUrl is Google Calendar's day view of that date", () => {
-  expect(googleDayUrl("2027-01-12")).toBe("https://calendar.google.com/calendar/r/day/2027/01/12");
-});
 
 describe("calendarRange", () => {
   test("one month back to three months ahead", () => {
@@ -84,7 +80,7 @@ describe("slotCounts", () => {
     expect(slotCounts(one([lesson("l1", "2027-01-18", "10:00", "offered")]))).toBe("1 offered, 2 free");
     expect(slotCounts(one([lesson("l1", "2027-01-18", "10:00", "requested"), lesson("l2", "2027-01-18", "12:00", "requested")]))).toBe("2 requested, 1 free");
     expect(slotCounts(one([lesson("l1", "2027-01-18", "10:00", "paid")]))).toBe("1 lesson, 2 free");
-    expect(slotCounts(one([], [{ date: "2027-01-18", from: null, to: null, what: "x" }]))).toBe("day off");
+    expect(slotCounts(one([], [{ date: "2027-01-18", from: null, to: null, what: "x" }]))).toBe("busy");
     expect(slotCounts(one([lesson("l1", "2027-01-18", "10:00")]), 1)).toBe("1 lesson, 2 free, 1 to answer");
   });
 });

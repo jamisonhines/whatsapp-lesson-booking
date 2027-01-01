@@ -7,6 +7,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { Rpc } from "../app";
 import type { AutoStatus, Booking } from "../server";
 import { listGroup } from "../src/board";
+import type { Block } from "../src/availability";
 import { calendarRange, dayText, monthBlocks } from "../src/calendar";
 import type { DayOff } from "../src/daysoff";
 import type { HealthView } from "../src/health";
@@ -26,6 +27,7 @@ import { Notices } from "./Notices";
 import { SettingsPanel } from "./SettingsView";
 import { RequestsContext } from "./Requests";
 import { TimelineView } from "./TimelineView";
+import { useAvailability } from "./useAvailability";
 import { BackArrow } from "./icons";
 
 type Tab = "timeline" | "calendar" | "commission" | "settings";
@@ -36,7 +38,7 @@ const TABS: { key: Tab; label: string }[] = [
   { key: "settings", label: "Settings" },
 ];
 
-const NO_BUSY: DayOff[] = [];
+const NO_BUSY: Block[] = [];
 
 /** The first day from today on with a booked lesson; samples are not real lessons. */
 function nextLesson(rows: Booking[], today: string): string | null {
@@ -90,7 +92,6 @@ export function Overview({
   daysOff,
   calendarBusy = NO_BUSY,
   oneDay = null,
-  availability,
   board,
   day,
   onBoard,
@@ -109,15 +110,13 @@ export function Overview({
   book: InstructorBook;
   rpc: Rpc;
   report: (cause: unknown) => void;
-  refetch: () => void;
+  refetch: () => void | Promise<void>;
   today: string | null;
   daysOff: DayOff[];
   /** Times the instructor's other calendars block (bookings_list). */
-  calendarBusy?: DayOff[];
+  calendarBusy?: Block[];
   /** settings.md's one_day_per_week rule (bookings_list). */
   oneDay?: OneDayRule | null;
-  /** The calendar sync is on: each Timeline day links to Google Calendar. */
-  availability: boolean;
   board: Board;
   /** The day opened from the Calendar. */
   day: string | null;
@@ -155,13 +154,19 @@ export function Overview({
   const requests = useContext(RequestsContext)?.requests;
   const asks = useMemo(() => (requests === undefined || today === null ? [] : toAnswer(requests, book, today)), [requests, book, today]);
   const tags = useMemo(() => lessonTags(rows ?? [], requests ?? [], book), [rows, requests, book]);
+  const range = useMemo(() => (rows === null || today === null ? null : calendarRange(today, rows, asks.map((a) => a.date))), [rows, today, asks]);
+  // Everything that blocks a time, with what he just tapped.
+  const blocks = useMemo((): Block[] => [...daysOff, ...calendarBusy, ...(rows === null || range === null ? [] : pairBlocks(rows, oneDay, range.from, range.to).map((b) => ({ ...b, kind: "rule" as const })))], [rows, range, daysOff, calendarBusy, oneDay]);
+  const ctx = useMemo(() => (rows === null || today === null || rules === null ? null : { rows, rules, today }), [rows, rules, today]);
+  const availability = useAvailability({ rpc, refetch, report, off: blocks, ctx });
+  const { off } = availability;
   // The days of the views and the lessons left off them, which Notices counts.
   const calendar = useMemo(() => {
-    if (rows === null || today === null || rules === null) return null;
-    const { from, to } = calendarRange(today, rows, asks.map((a) => a.date));
-    const data = calendarDays(rows, [...daysOff, ...calendarBusy, ...pairBlocks(rows, oneDay, from, to)], from, to, rules);
+    if (rows === null || range === null || rules === null) return null;
+    const { from, to } = range;
+    const data = calendarDays(rows, off, from, to, rules);
     return { days: data.days, months: monthBlocks(from, to), items: placeItems(rows, [...data.unplaced, ...farLessons(rows, to)]) };
-  }, [rows, rules, today, daysOff, calendarBusy, oneDay, asks]);
+  }, [rows, rules, range, off]);
   // Opening a view jumps to today inside it, which also moves the box around it
   // when that overflows: this column on a wide page, .main on a phone or a short
   // page. Put both back, so the counts stay in sight. A tapped day keeps the jump.
@@ -203,9 +208,9 @@ export function Overview({
         ) : tab === "settings" ? (
           <SettingsPanel rpc={rpc} report={report} onOpen={(id) => onOpen(id, "chat")} share={share} book={book} onInstructor={(id) => onOpen(instructorChatId(id), "calendar")} refetch={refetch} />
         ) : tab === "calendar" ? (
-          <CalendarView days={calendar.days} months={calendar.months} today={today} onDay={onDay} others={others} who={who} onWho={setWho} starts={rules.starts} asks={asks} minutes={rules.lessonMinutes} />
+          <CalendarView days={calendar.days} months={calendar.months} today={today} onDay={onDay} others={others} who={who} onWho={setWho} starts={rules.starts} asks={asks} minutes={rules.lessonMinutes} off={off} onChange={availability.change} />
         ) : (
-          <TimelineView days={calendar.days} today={today} focus={day} availability={availability} minutes={rules.lessonMinutes} starts={rules.starts} onOpen={(id) => onOpen(id, "chat")} others={others} asks={asks} tags={tags} />
+          <TimelineView days={calendar.days} today={today} focus={day} off={off} onChange={availability.change} minutes={rules.lessonMinutes} starts={rules.starts} onOpen={(id) => onOpen(id, "chat")} others={others} asks={asks} tags={tags} />
         )}
       </div>
     </div>

@@ -309,9 +309,9 @@ describe("events", () => {
       page([{ id: "4", start: { dateTime: "2027-01-23T06:00:00Z" }, end: { dateTime: "2027-01-23T08:00:00Z" }, extendedProperties: mine() }]),
     );
     expect(await gws.events(["primary", "other@x"], "2027-01-01T00:00:00Z", "2027-02-01T00:00:00Z")).toEqual([
-      { title: "Trip", allDay: true, start: "2027-01-22", end: "2027-01-24", busy: false, myAnswer: "none", ours: false },
-      { title: "Dentist", allDay: false, start: "2027-01-22T06:00:00Z", end: "2027-01-22T07:00:00Z", busy: true, myAnswer: "declined", ours: false },
-      { title: "", allDay: false, start: "2027-01-23T06:00:00Z", end: "2027-01-23T08:00:00Z", busy: true, myAnswer: "none", ours: true },
+      { id: "1", title: "Trip", allDay: true, start: "2027-01-22", end: "2027-01-24", busy: false, myAnswer: "none", ours: false },
+      { id: "2", fixed: "guests", title: "Dentist", allDay: false, start: "2027-01-22T06:00:00Z", end: "2027-01-22T07:00:00Z", busy: true, myAnswer: "declined", ours: false },
+      { id: "4", title: "", allDay: false, start: "2027-01-23T06:00:00Z", end: "2027-01-23T08:00:00Z", busy: true, myAnswer: "none", ours: true },
     ]);
     expect(calls().map((c) => params(c).calendarId)).toEqual(["primary", "primary", "other@x"]);
     expect(params(calls()[0]!)).toMatchObject({ singleEvents: true, timeMin: "2027-01-01T00:00:00Z", timeMax: "2027-02-01T00:00:00Z" });
@@ -484,5 +484,81 @@ describe("calendars by name", () => {
   test("an answer that is not a calendar list is an error", async () => {
     answer({});
     await expect(named().create(lesson)).rejects.toThrow("did not give a list of calendars");
+  });
+});
+
+describe("days off changed from the page", () => {
+  const OFF = "off@x";
+  const calendars = { kind: "calendar#calendarList", items: [{ id: "cal@x", summary: "Lessons", accessRole: "owner" }, { id: OFF, summary: "No lessons", accessRole: "owner" }, { id: "me@x", summary: "me@x", accessRole: "owner", primary: true }] };
+  const allDay = (start: string, end: string) => ({ allDay: true as const, start, end });
+  const trip = { id: "t1", status: "confirmed", summary: "Trip", colorId: "5", transparency: "transparent", start: { date: "2027-01-20" }, end: { date: "2027-01-24" } };
+  const seen = { id: "t1", title: "Trip", allDay: true, start: "2027-01-20", end: "2027-01-24", busy: false, myAnswer: "none" as const, ours: false };
+  const noon = { allDay: false as const, startUtc: "2027-01-21T08:00:00Z", endUtc: "2027-01-21T10:00:00Z", timeZone: "Asia/Dubai" };
+  let off: CalendarConnector;
+  let n = 0;
+  // An account of its own each time: the list of calendars is kept for a while.
+  const use = (over: Partial<CalendarSettings> = {}) => (off = gwsConnector({ ...settings, account: `/tmp/off${++n}`, blockedCalendars: [OFF], ...over }));
+  beforeEach(() => void use());
+
+  test("a block: marked, free in Google, no reminder, nobody emailed", async () => {
+    answer(calendars, { id: "new" });
+    await off.blockAdd(OFF, "Busy", noon);
+    const c = calls()[1]!;
+    expect(verb(c)).toBe("calendar events insert");
+    expect(params(c)).toEqual({ calendarId: OFF, sendUpdates: "none" });
+    expect(body(c)).toEqual({ summary: "Busy", transparency: "transparent", start: { dateTime: "2027-01-21T12:00:00", timeZone: "Asia/Dubai" }, end: { dateTime: "2027-01-21T14:00:00", timeZone: "Asia/Dubai" }, extendedProperties: { private: { lessons_off: "1" } }, reminders: { useDefault: false, overrides: [] } });
+  });
+
+  test("one day out of a trip: the days after are made first, then the trip is shortened", async () => {
+    answer(calendars, trip, { id: "new" }, { id: "t1" });
+    await off.blockCut(OFF, seen, [allDay("2027-01-20", "2027-01-21"), allDay("2027-01-22", "2027-01-24")]);
+    expect(calls().map(verb)).toEqual(["calendar calendarList list", "calendar events get", "calendar events insert", "calendar events patch"]);
+    expect(body(calls()[2]!)).toMatchObject({ summary: "Trip", colorId: "5", start: { date: "2027-01-22" }, end: { date: "2027-01-24" } });
+    expect(params(calls()[3]!)).toEqual({ calendarId: OFF, eventId: "t1", sendUpdates: "none" });
+    expect(body(calls()[3]!)).toEqual({ start: { date: "2027-01-20" }, end: { date: "2027-01-21" } });
+  });
+
+  test("a whole day that becomes a time has its date cleared; nothing left deletes it", async () => {
+    answer(calendars, trip, { id: "t1" });
+    await off.blockCut(OFF, seen, [noon]);
+    expect(body(calls()[2]!).start).toEqual({ date: null, dateTime: "2027-01-21T12:00:00", timeZone: "Asia/Dubai" });
+    answer(trip, { raw: "" });
+    await off.blockCut(OFF, seen, []);
+    expect(verb(calls()[4]!)).toBe("calendar events delete");
+    expect(params(calls()[4]!)).toEqual({ calendarId: OFF, eventId: "t1", sendUpdates: "none" });
+  });
+
+  test("the days after can't be made: the trip is left whole", async () => {
+    answer(calendars, trip, { fail: "error[api]: 500" });
+    await expect(off.blockCut(OFF, seen, [allDay("2027-01-20", "2027-01-21"), allDay("2027-01-22", "2027-01-24")])).rejects.toThrow("failed");
+    expect(calls().map(verb).at(-1)).toBe("calendar events insert");
+  });
+
+  test.each([
+    ["moved meanwhile", { end: { date: "2027-01-25" } }, "just changed"],
+    ["deleted meanwhile", { status: "cancelled" }, "just changed"],
+    ["a guest", { attendees: [{ email: "o@x" }] }, "can't be changed here"],
+    ["a lesson", { extendedProperties: mine() }, "can't be changed here"],
+    ["a birthday", { eventType: "birthday" }, "can't be changed here"],
+  ])("%s: refused, nothing written", async (_, over, why) => {
+    answer(calendars, { ...trip, ...over });
+    await expect(off.blockCut(OFF, seen, [])).rejects.toThrow(why);
+    expect(calls()).toHaveLength(2);
+  });
+
+  test("never the lessons' own calendar, by any name, nor one that is not for days off", async () => {
+    for (const over of [{ blockedCalendars: ["Lessons"] }, { blockedCalendars: ["primary"], calendarId: "me@x" }]) {
+      use(over);
+      answer(calendars);
+      await expect(off.blockAdd(over.blockedCalendars[0]!, "Busy", noon)).rejects.toThrow("same calendar");
+    }
+    await expect(off.blockAdd("other@x", "Busy", noon)).rejects.toThrow("not a calendar for days off");
+    expect(calls().map(verb)).toEqual(["calendar calendarList list", "calendar calendarList list"]);
+  });
+
+  test("days off in the main calendar: his own events there are fixed, a block made here is not", async () => {
+    use({ blockedCalendars: ["me@x"] });
+    answer(page([trip, { ...trip, id: "t2", extendedProperties: { private: { lessons_off: "1" } } }]), calendars);
+    expect((await off.events(["me@x"], "a", "b")).map((e) => [e.id, e.fixed])).toEqual([["t1", "main"], ["t2", undefined]]);
   });
 });

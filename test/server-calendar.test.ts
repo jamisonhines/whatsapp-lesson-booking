@@ -442,9 +442,8 @@ test("bookings_list: a lesson on a No lessons day gets Blocked: Weekend, and cal
   await begin();
   const out = await listedAfterRead();
   expect(headsUpOf(out, "tomas-2027-01").l1).toEqual([{ kind: "blocked", text: "Weekend" }]);
-  // Plain day-off entries: no kind, no title.
-  expect(out.calendarBusy).toContainEqual({ date: "2027-01-23", from: null, to: null, what: "Blocked: Weekend" });
-  expect(out.calendarBusy.every((d) => Object.keys(d).sort().join() === "date,from,to,what")).toBe(true);
+  // With where it is from, for the Timeline's toggles.
+  expect(out.calendarBusy).toContainEqual({ date: "2027-01-23", from: null, to: null, what: "Blocked: Weekend", kind: "blocked", title: "Weekend" });
 });
 
 test("the instructor's settings: with busy_calendars and all_day_blocks empty, only No lessons is asked, and a main-calendar event shows nowhere", async () => {

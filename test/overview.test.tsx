@@ -31,7 +31,7 @@ const sample = booking("lena-fischer-2027-01", "Lena Fischer", [L("l1", "2027-01
 const commission = () => ({ book: { default_percent: 20, instructors: [] }, rpc: { call: vi.fn() } as never, report: vi.fn(), refetch: vi.fn() });
 
 function show(rows: Booking[] | null, over: Partial<Parameters<typeof Overview>[0]> = {}) {
-  const props = { rows, rules: TEST_RULES, ...commission(), today: "2026-12-23", daysOff: [], availability: false, board: "timeline" as const, day: null, onBoard: vi.fn(), onDay: vi.fn(), onOpen: vi.fn(), onBack: vi.fn(), ...over };
+  const props = { rows, rules: TEST_RULES, ...commission(), today: "2026-12-23", daysOff: [], board: "timeline" as const, day: null, onBoard: vi.fn(), onDay: vi.fn(), onOpen: vi.fn(), onBack: vi.fn(), ...over };
   const { container } = render(<Overview {...props} />);
   return { props, container };
 }
@@ -41,10 +41,10 @@ describe("his other calendars", () => {
   test("busy times show on the Timeline beside the days off", () => {
     show([tomas], {
       daysOff: [{ date: "2027-01-20", from: null, to: null, what: "Checkup" }],
-      calendarBusy: [{ date: "2027-01-21", from: null, to: null, what: "busy: Laax" }],
+      calendarBusy: [{ date: "2027-01-21", from: null, to: null, what: "busy: Laax", kind: "busy", title: "Laax" }],
     });
     expect(screen.getByText("Checkup")).toBeTruthy();
-    expect(screen.getByText("busy: Laax")).toBeTruthy();
+    expect(screen.getByText("Laax")).toBeTruthy();
   });
 });
 
@@ -54,11 +54,11 @@ describe("one day of a pair per week", () => {
 
   test("the Timeline shows the other day of the pair as blocked", () => {
     show([tomas], { oneDay: { days: ["mon", "fri"], prefer: "mon" } });
-    expect(within(monday()).getByText("Blocked: one of Mon/Fri")).toBeTruthy();
+    expect(within(monday()).getByText("Only one of Mon/Fri")).toBeTruthy();
   });
   test("no rule: nothing is blocked", () => {
     show([tomas]);
-    expect(screen.queryByText("Blocked: one of Mon/Fri")).toBeNull();
+    expect(screen.queryByText("Only one of Mon/Fri")).toBeNull();
   });
   test("the page passes the rule from bookings_list to the Timeline", async () => {
     const app = await loadPluginApp(appModule);
@@ -66,7 +66,7 @@ describe("one day of a pair per week", () => {
     renderSlot(panel as never, { subPath: "overview" } as never, {
       rpc: { bookings_list: () => ({ rules: TEST_RULES, blocked: null, rows: [tomas], today: "2026-12-23", drafting: {}, daysOff: [], oneDay: { days: ["mon", "fri"], prefer: null } }) } as never,
     });
-    await waitFor(() => expect(within(monday()).getByText("Blocked: one of Mon/Fri")).toBeTruthy());
+    await waitFor(() => expect(within(monday()).getByText("Only one of Mon/Fri")).toBeTruthy());
   });
 });
 
@@ -124,7 +124,7 @@ describe("more on the right side than fits", () => {
   function inMain(over: Partial<Parameters<typeof Overview>[0]>) {
     const main = document.body.appendChild(document.createElement("main"));
     main.className = "main";
-    const props = { rows: [tomas], rules: TEST_RULES, ...commission(), today: "2026-12-23", daysOff: [], availability: false, board: "timeline" as const, day: null, onBoard: vi.fn(), onDay: vi.fn(), onOpen: vi.fn(), onBack: vi.fn(), ...over };
+    const props = { rows: [tomas], rules: TEST_RULES, ...commission(), today: "2026-12-23", daysOff: [], board: "timeline" as const, day: null, onBoard: vi.fn(), onDay: vi.fn(), onOpen: vi.fn(), onBack: vi.fn(), ...over };
     render(<Overview {...props} />, { container: main });
     return { main, column: main.firstElementChild as HTMLElement };
   }
@@ -430,14 +430,6 @@ describe("Overview on the page: where its taps go", () => {
     expect(from.navs()).toEqual(["settings"]);
   });
 
-  test("the Timeline has Availability links only while the calendar sync is on", async () => {
-    for (const on of [true, false]) {
-      const { main } = await page("overview", { on });
-      expect(main.queryAllByRole("link", { name: "Availability" }).length > 0, String(on)).toBe(on);
-      cleanup();
-    }
-  });
-
   test('Pick a date opens the Lessons tab; from a board it keeps the way back', async () => {
     for (const [from, to] of [
       ["", "snowbox-co-2026-12/lessons"],
@@ -593,7 +585,7 @@ test("whose times: only instructors whose calendar is known, and the pick outliv
   const card = (id: string, name: string) => ({ id, name, percent: null, sample: false, whatsapp: null, google: null, their_calendar: null });
   const at = { open: [], from: "2026-12-23", to: "2027-02-21" };
   const share = { people: {}, others: [], old: null, needsOk: false, offers: {}, me: null, starts: [], calendar: null, theirs: { nino: { state: "ok" as const, ...at }, ben: { state: "not-shared" as const, ...at } } };
-  const props = { rows: [tomas], rules: TEST_RULES, ...commission(), book: { default_percent: 20, instructors: [card("nino", "Nino"), card("ben", "Ben")] }, today: "2026-12-23", daysOff: [], availability: false, day: null, onBoard: vi.fn(), onDay: vi.fn(), onOpen: vi.fn(), onBack: vi.fn(), share };
+  const props = { rows: [tomas], rules: TEST_RULES, ...commission(), book: { default_percent: 20, instructors: [card("nino", "Nino"), card("ben", "Ben")] }, today: "2026-12-23", daysOff: [], day: null, onBoard: vi.fn(), onDay: vi.fn(), onOpen: vi.fn(), onBack: vi.fn(), share };
   const { rerender } = render(<Overview {...props} board="calendar" />);
   const who = () => within(screen.getByRole("group", { name: "Whose times" })).getAllByRole("button");
   expect(who().map((b) => b.textContent)).toEqual(["You", "Nino"]);

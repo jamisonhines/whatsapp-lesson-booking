@@ -16,11 +16,6 @@ export function dayText(date: string): string {
   return `${fmt(date, { weekday: "short" })} ${at(date).getUTCDate()} ${fmt(date, { month: "short" })}`;
 }
 
-/** Google Calendar's day view of that date. */
-export function googleDayUrl(date: string): string {
-  return `https://calendar.google.com/calendar/r/day/${date.replaceAll("-", "/")}`;
-}
-
 /**
  * One month back to three months ahead of today, widened to take in any month
  * with a real lesson that is not cancelled, but never past a year either way:
@@ -66,7 +61,7 @@ export function monthBlocks(from: string, to: string): MonthBlock[] {
   return out;
 }
 
-export type TimelineItem = { kind: "day"; day: CalDay; past: boolean; today: boolean } | { kind: "free-run"; from: string; to: string; label: string; past: boolean };
+export type TimelineItem = { kind: "day"; day: CalDay; past: boolean; today: boolean } | { kind: "free-run"; from: string; to: string; days: string[]; label: string; past: boolean };
 
 const empty = (d: CalDay) => d.slots.every((s) => s.color === "free");
 
@@ -77,19 +72,19 @@ function runLabel(from: string, to: string): string {
   return `${start} to ${dayText(to)}: all free`;
 }
 
-/** Day cards in order; a run of days with nothing in them folds into one line. Today, the day opened from the Calendar, and the days in `asked` always get a card. */
-export function timelineItems(days: CalDay[], today: string, focus: string | null = null, asked: ReadonlySet<string> = new Set()): TimelineItem[] {
+/** Day cards in order; a run of days with nothing in them folds into one line. Today, the day opened from the Calendar, and the days in `shown` (asked about, or opened by hand) always get a card. */
+export function timelineItems(days: CalDay[], today: string, focus: string | null = null, shown: ReadonlySet<string> = new Set()): TimelineItem[] {
   const out: TimelineItem[] = [];
   let run: string[] = [];
   const flush = () => {
     if (run.length === 0) return;
     const from = run[0];
     const to = run[run.length - 1];
-    out.push({ kind: "free-run", from, to, label: runLabel(from, to), past: to < today });
+    out.push({ kind: "free-run", from, to, days: run, label: runLabel(from, to), past: to < today });
     run = [];
   };
   for (const day of days) {
-    if (empty(day) && day.date !== today && day.date !== focus && !asked.has(day.date)) {
+    if (empty(day) && day.date !== today && day.date !== focus && !shown.has(day.date)) {
       run.push(day.date);
       continue;
     }
@@ -102,7 +97,7 @@ export function timelineItems(days: CalDay[], today: string, focus: string | nul
 
 const n = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** A day card's header: "2 lessons, 1 free", "1 offered, 2 free", "day off", and ", 1 to answer" when he is asked about that day. */
+/** A day card's header: "2 lessons, 1 free", "1 offered, 2 free", "busy", and ", 1 to answer" when he is asked about that day. */
 export function slotCounts(day: CalDay, asked = 0): string {
   const own = ownCounts(day);
   return asked === 0 ? own : `${own}, ${asked} to answer`;
@@ -113,14 +108,12 @@ function ownCounts(day: CalDay): string {
   const lessons = count("booked", "done", "paid");
   const offered = count("offered");
   const requested = count("requested");
-  const away = count("away");
   const free = count("free");
-  if (day.wholeDayOff !== null && lessons + offered + requested === 0) return "day off";
+  if (lessons + offered + requested + free === 0) return "busy";
   const parts: string[] = [];
   if (lessons > 0) parts.push(n(lessons, "lesson", "lessons"));
   if (offered > 0) parts.push(`${offered} offered`);
   if (requested > 0) parts.push(`${requested} requested`);
-  if (away > 0) parts.push(`${away} off`);
   if (free > 0) parts.push(`${free} free`);
   return parts.join(", ");
 }

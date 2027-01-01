@@ -18,6 +18,7 @@ import { definePluginApp, useBbNavigate, useRealtime, useRealtimeConnectionState
 import type { AutoStatus, Booking, DraftJob, rpcContract } from "./server";
 import type { HealthView } from "./src/health";
 import type { CalendarView } from "./src/calsync";
+import type { Block } from "./src/availability";
 import type { DayOff } from "./src/daysoff";
 import type { InstructorBook } from "./src/instructors";
 import type { OneDayRule, PlaceSettings } from "./src/settings";
@@ -54,7 +55,7 @@ function useBookings() {
   const [daysOff, setDaysOff] = useState<DayOff[]>([]);
   const [instructors, setInstructors] = useState<InstructorBook>({ default_percent: 20, instructors: [] });
   const [place, setPlace] = useState<PlaceSettings>();
-  const [calendarBusy, setCalendarBusy] = useState<DayOff[]>([]);
+  const [calendarBusy, setCalendarBusy] = useState<Block[]>([]);
   const [oneDay, setOneDay] = useState<OneDayRule | null>(null);
   const [calendar, setCalendar] = useState<CalendarView>(NO_CALENDAR);
   const [drafting, setDrafting] = useState<Record<string, DraftJob>>({});
@@ -184,7 +185,6 @@ export function LessonsPage({ subPath }: { subPath: string }) {
       daysOff={daysOff}
       calendarBusy={calendarBusy}
       oneDay={oneDay}
-      availability={calendar.on}
       board={board}
       day={day}
       onBoard={(tab) => go(boardPath(tab))}

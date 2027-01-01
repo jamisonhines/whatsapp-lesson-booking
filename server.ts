@@ -27,6 +27,7 @@ import { calendarBlocks, type CalBlock } from "./src/busy";
 import { fillHeadsUp, headsUpText, type HeadsUpCalendar } from "./src/headsup";
 import { calendarLink } from "./src/callink";
 import { parseAutoDrafts, parseHealthCheck, parseOneDayPerWeek, parseRepairBlock, parseSettings, resolveFile, settingsNotes, syncState, testNumberProblem, type AutoSettings, type CalendarSettings, type HealthCheck, type OneDayRule, type PlaceSettings, type Settings } from "./src/settings";
+import { availabilityContract, availabilityHandlers } from "./src/availability-rpc";
 import { describeAction, keptFirst, planSync, runSync, sameEvent, tells, type Action, type CalendarView, type Confirmation } from "./src/calsync";
 import type { Answer, CalendarConnector, LessonEvent } from "./src/connector";
 import { BAD_MARKER, eventFor, frozen, inWindow, MARKER, markerOf, WINDOW_AHEAD_DAYS, WINDOW_BACK_DAYS } from "./src/lesson-event";
@@ -235,6 +236,8 @@ export const rpcContract = defineRpcContract({
   ...shareContract,
   /** Lesson requests between instructors (src/requests.ts). Only from the page too; none of them sends. */
   ...requestsContract,
+  /** Making a time or a day busy or free (src/availability-rpc.ts). Only from the page too. */
+  ...availabilityContract,
   /** The addresses the client wrote in their own private chat. */
   calendar_email_find: { input: z.object({ id }), output: z.object({ found: z.array(z.string()), unreadable: z.boolean(), note: z.string().nullable() }) },
   /** The instructor pressed Invite by email: Google emails the client. `source`: where the page got the address it showed. */
@@ -256,7 +259,7 @@ export const rpcContract = defineRpcContract({
       /** settings.md's one_day_per_week rule; null with none or a bad one. */
       oneDay: z.custom<OneDayRule>((v) => typeof v === "object").nullable(),
       /** Lesson slots the instructor's other calendars block, from the last read; empty while none has finished or the sync is off. */
-      calendarBusy: z.array(z.object({ date: z.string(), from: z.string().nullable(), to: z.string().nullable(), what: z.string() })),
+      calendarBusy: z.array(z.object({ date: z.string(), from: z.string().nullable(), to: z.string().nullable(), what: z.string(), kind: z.enum(["blocked", "busy"]), title: z.string(), fixed: z.enum(["guests", "main"]).optional() })),
       instructors: instructorBookOut,
       place: z.object({ name: z.string().nullable(), place: z.string().nullable(), timeZone: z.string() }),
       calendar: z.custom<CalendarView>((v) => typeof v === "object" && v !== null),
@@ -1596,6 +1599,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   /** By the days and the settings asked for. A failed read is kept too, so it isn't tried again at once. */
   const busyCache = new Map<string, Kept>();
   const busyReading = new Map<string, Promise<Busy>>();
+  /** Counts the changes made from the page: a read begun before one may hold what was there before it. */
+  let busyChanges = 0;
   /** The settings that change what a read finds. */
   const busySettings = (s: Settings) => JSON.stringify([s.timeZone, s.calendar.account, s.calendar.busyCalendars, s.calendar.allDayBlocks, s.calendar.blockedCalendars]);
   const busyKey = (s: Settings, rules: Rules, from: string, to: string) => JSON.stringify([from, to, busySettings(s)]);
@@ -1606,6 +1611,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     const key = busyKey(s, rules, from, to);
     const running = busyReading.get(key);
     if (running !== undefined) return running;
+    const changesThen = busyChanges;
     const read = (async (): Promise<Busy> => {
       let out: Busy;
       try {
@@ -1620,6 +1626,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         out = { at: Date.now(), blocks: busyCache.get(key)?.blocks ?? [], error: errorText(cause) };
       }
       for (const [k, v] of busyCache) if (Date.now() - v.at > 60 * 60_000) busyCache.delete(k);
+      // Kept for the page to show, but never as fresh.
+      if (changesThen !== busyChanges) out.at -= BUSY_FRESH_MS;
       busyCache.set(key, { ...out, from, to, settings: busySettings(s) });
       busyReading.delete(key);
       return out;
@@ -1660,6 +1668,20 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       });
     const had = exact ?? coveringRead(ask, shown);
     return { blocks: had?.blocks ?? [], unchecked: had === undefined || had.error !== null };
+  }
+
+  /** After a change made from the page: no kept read is fresh any more, and the page's own days are read again. Never throws. */
+  async function rereadBusy(): Promise<void> {
+    busyChanges++;
+    for (const kept of busyCache.values()) kept.at = Math.min(kept.at, Date.now() - BUSY_FRESH_MS);
+    try {
+      const ask = await busyAsk(await listBookings(await dir(), await needRules()));
+      if (ask === null) return;
+      await busyReading.get(ask.key);
+      await readBusy(ask.s, ask.rules, ask.from, ask.to);
+    } catch (cause) {
+      bb.log.warn(`The calendars could not be read again after a change: ${errorText(cause)}`);
+    }
   }
 
   /** pageCalendar's days and cache, but waits for a read when there is no fresh one. */
@@ -3500,6 +3522,19 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     }),
     ...sharing.handlers,
     ...requests.handlers,
+    ...availabilityHandlers({
+      oneAtATime,
+      settings: readSettings,
+      rules: needRules,
+      rows: async (rules) => listBookings(await dir(), rules),
+      makeConnector,
+      daysOff: { read: readDaysOff, write: async (md) => writeAtomic(await daysOffPath(), md) },
+      refresh: rereadBusy,
+      changed: () => {
+        changed();
+        syncSoon();
+      },
+    }),
     bookings_list: async () => {
       // While settings.md's rules have a problem, nothing is priced: no rows, and the page says what to fix.
       // A folder with no bookings/ is an error; no lessons folder yet reads as a rules problem (NO_FOLDER): no rows, and the page says what to set.
@@ -3524,7 +3559,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         drafting: Object.fromEntries(drafting),
         daysOff,
         oneDay: (await readOneDay()).rule,
-        calendarBusy: (cal?.blocks ?? []).map(({ date, from, to, what }) => ({ date, from, to, what })),
+        calendarBusy: cal?.blocks ?? [],
         instructors: (await readInstructors()).book,
         calendar: await calendarView(),
         whatsapp: (await whatsappOff()) ? ("off" as const) : ("on" as const),
