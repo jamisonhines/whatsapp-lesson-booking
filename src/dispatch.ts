@@ -34,6 +34,7 @@ export function agentTools(id: string, name: string, roomPath: string): string {
 - bb lessons off list, bb lessons off add <yyyy-mm-dd>[@hh:mm-hh:mm] '<what>', bb lessons off remove <yyyy-mm-dd>[@hh:mm]. off add and off remove refuse while a No lessons calendar is set. off list still reads days-off.md.
 - bb lessons note <id> '<text>'
 - bb lessons set <id> draft='<text>', and the other set, lesson and guest commands in CONTEXT.md. For an apostrophe inside single quotes, write '"'"' (for example draft='I'"'"'m free').
+- bb lessons lesson add <id> <yyyy-mm-dd>@<hh:mm> --end <hh:mm>, bb lessons lesson set <id> <lessonId> start=<hh:mm> end=<hh:mm>: one lesson at a time or of a length that is not in settings.md, such as 10:30 to 13:00. Use it when ${name} names such a time or another instructor sends one: never round it to the usual starts or split it. Offer clients only the usual starts. Its price is the list's for a usual lesson, so ask ${name} what it pays (price=<n>).
 - bb lessons link <id> <lessonId>: a calendar link for one booked lesson
 - bb lessons lesson teach <id> <lessonId> me|to:<instructor>|from:<instructor> [--percent <n>] [--all]: who teaches a lesson. to: is handed to them, from: is their client taught here, me is your own again.
 - bb lessons instructor list, bb lessons instructor add '<name>' [percent=<n>], bb lessons instructor set <id> [name='..'] [percent=<n>|default], bb lessons instructor default <percent>: instructors and commission percents. Add or change them, or who teaches, only when asked.
