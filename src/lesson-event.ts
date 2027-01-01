@@ -3,6 +3,7 @@
 // inside the private marker. Pure: no file access, no Google.
 import type { Booking, Lesson } from "./booking";
 import type { PlaceSettings } from "./settings";
+import { lessonLength } from "./format";
 import { addDays, wallToUtc } from "./tz";
 
 export const WINDOW_BACK_DAYS = 60;
@@ -49,13 +50,13 @@ export function whyNot(b: Booking, l: Lesson, today: string, invited: ReadonlySe
   return reason(b, l, today, invited, instructorName);
 }
 
-/** The event for a wanted lesson (it has a date and a start), `minutes` long (settings.md). */
+/** The event for a wanted lesson (it has a date and a start), `minutes` long (settings.md) unless it has its own length. */
 export function eventFor(b: Booking, l: Lesson, s: PlaceSettings, minutes: number): EventBody {
   const onLesson = [...b.guests, ...b.past_guests].filter((g) => l.guests.includes(g.id)).map((g) => g.name);
   const names = onLesson.length > 0 ? onLesson : [b.client];
   const sport = l.sport === "ski" ? "Ski" : "Snowboard";
   const startUtc = wallToUtc(l.date!, l.start!, s.timeZone);
-  const endUtc = new Date(Date.parse(startUtc) + minutes * 60_000).toISOString().replace(".000Z", "Z");
+  const endUtc = new Date(Date.parse(startUtc) + lessonLength(l, minutes) * 60_000).toISOString().replace(".000Z", "Z");
   const description = [`${sport} lesson`, `With: ${names.join(", ")}`, ...(l.meeting_point ? [`Meeting point: ${l.meeting_point}`] : []), "Lift pass and rental not included."];
   return {
     marker: markerOf(b.id, l.id),

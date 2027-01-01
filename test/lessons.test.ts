@@ -90,25 +90,45 @@ describe("the starts in settings.md", () => {
   });
 });
 
-describe("only three lesson starts", () => {
-  const REFUSE = "Lessons start at 10:00, 12:00 or 15:00 only";
-  test("a new lesson must start at 10:00, 12:00 or 15:00", () => {
+describe("lesson starts", () => {
+  const REFUSE = "Lessons start at 10:00, 12:00 or 15:00 only. For another time, say when the lesson ends too";
+  const LENGTH = "A lesson's length must be whole minutes, from 1 to 1440";
+  test("a new lesson starts at a usual time, or has its own length too", () => {
     expect(() => addLesson(part(), { date: "2027-01-22", start: "10:30", sport: "ski" }, TEST_RULES)).toThrow(REFUSE);
     expect(addLesson(part(), { date: "2027-01-22", start: "15:00", sport: "ski" }, TEST_RULES).slots[1].start).toBe("15:00");
     expect(addLesson(part(), { date: null, start: null, sport: "ski" }, TEST_RULES).slots[1].start).toBeNull();
+    expect(addLesson(part(), { date: "2027-01-22", start: "10:30", minutes: 150, sport: "ski" }, TEST_RULES).slots[1]).toMatchObject({ start: "10:30", minutes: 150 });
   });
 
-  test("changing a start to an odd time is refused", () => {
+  test("a move is the same: an odd time needs a length, and the length stays until it is changed", () => {
     expect(() => updateLesson(part(), "l1", { start: "11:00" }, TEST_RULES)).toThrow(REFUSE);
+    const own = updateLesson(part(), "l1", { start: "10:30", minutes: 150 }, TEST_RULES);
+    expect(own.slots[0]).toMatchObject({ start: "10:30", minutes: 150 });
+    expect(updateLesson(own, "l1", { start: "11:00" }, TEST_RULES).slots[0]).toMatchObject({ start: "11:00", minutes: 150 });
+    expect("minutes" in updateLesson(own, "l1", { start: "12:00", minutes: null }, TEST_RULES).slots[0]).toBe(false);
+    expect(() => updateLesson(own, "l1", { start: "11:00", minutes: null }, TEST_RULES)).toThrow(REFUSE);
   });
 
-  test("an old odd start does not block other changes", () => {
+  test("a length is whole minutes, at most a day", () => {
+    for (const minutes of [0, -1, 1.5, 1441, NaN]) {
+      expect(() => updateLesson(part(), "l1", { minutes }, TEST_RULES)).toThrow(LENGTH);
+      expect(() => addLesson(part(), { date: "2027-01-22", start: "10:00", minutes, sport: "ski" }, TEST_RULES)).toThrow(LENGTH);
+    }
+    const p = part({ slots: [L({ minutes: 0 })] });
+    expect(() => checkPart({ guests: p.guests, slots: p.slots, client: p.client, whatsapp: p.whatsapp }, [], TEST_RULES)).toThrow(LENGTH);
+  });
+
+  test("a lesson at an old start can still be changed, and a whole booking may hold any time", () => {
     const old = part({ slots: [L({ start: "10:22" })] });
     expect(updateLesson(old, "l1", { status: "done" }, TEST_RULES).slots[0]).toMatchObject({ status: "done", start: "10:22" });
-    const whole = (start: string) => checkPart({ guests: old.guests, slots: [L({ start, status: "done" })], client: old.client, whatsapp: old.whatsapp }, old.slots, TEST_RULES);
-    expect(whole("10:22").slots[0].start).toBe("10:22");
-    expect(() => whole("10:30")).toThrow(REFUSE);
-    expect(() => checkPart({ guests: old.guests, slots: [L({ start: "10:22" })], client: old.client, whatsapp: old.whatsapp }, [], TEST_RULES)).toThrow(REFUSE);
+    const whole = checkPart({ guests: old.guests, slots: [L({ start: "10:22" }), L({ id: "l2", start: "10:30", minutes: 150 })], client: old.client, whatsapp: old.whatsapp }, [], TEST_RULES);
+    expect(whole.slots.map((s) => [s.start, s.minutes])).toEqual([["10:22", undefined], ["10:30", 150]]);
+    expect("minutes" in whole.slots[0]).toBe(false);
+  });
+
+  test("landedLesson: another length at the same time counts as moved, for the heads-up", () => {
+    expect(landedLesson(part(), updateLesson(part(), "l1", { minutes: 150 }, TEST_RULES))).toBe("l1");
+    expect(landedLesson(part(), updateLesson(part(), "l1", { status: "done" }, TEST_RULES))).toBeNull();
   });
 });
 
@@ -116,6 +136,14 @@ describe("addLessonSameDay", () => {
   test("starts 2 hours later with the same people, sport and meeting point", () => {
     const p = addLessonSameDay(part({ slots: [L({ guests: ["g1", "g2"], sport: "snowboard", meeting_point: "Gondola 1" })] }), "l1", TEST_RULES);
     expect(p.slots[1]).toEqual({ id: "l2", date: "2027-01-05", start: "12:00", status: "booked", sport: "snowboard", guests: ["g1", "g2"], meeting_point: "Gondola 1" });
+  });
+
+  test("after a longer one, the next start it leaves free", () => {
+    const next = (over: Partial<Lesson>) => addLessonSameDay(part({ slots: [L(over)] }), "l1", TEST_RULES).slots[1];
+    expect(next({ start: "10:30", minutes: 150 })).toMatchObject({ start: "15:00" });
+    expect("minutes" in next({ start: "10:30", minutes: 150 })).toBe(false);
+    expect(next({ start: "08:00", minutes: 60 })).toMatchObject({ start: "10:00" });
+    expect(() => next({ start: "12:45", minutes: 150 })).toThrow("12:45 is the last lesson of the day");
   });
 
   test("a paid, done or cancelled source gives a booked lesson", () => {

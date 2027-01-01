@@ -12,7 +12,7 @@ import { calendarLines } from "../src/cal-words";
 import { calendarLink } from "../src/callink";
 import { dayText } from "../src/calendar";
 import type { CalendarView } from "../src/calsync";
-import { timeRange } from "../src/format";
+import { lessonLength, timeRange } from "../src/format";
 import { inWindow, markerOf } from "../src/lesson-event";
 import type { PlaceSettings } from "../src/settings";
 import { I } from "./icons";
@@ -93,7 +93,7 @@ function Invite({ row, lesson, calendar, rpc, today, minutes }: { row: Booking; 
   const whenOf = (ids: string[]) =>
     ids
       .flatMap((id) => row.slots.filter((l) => l.id === id && l.date !== null && l.start !== null))
-      .map((l) => `${dayText(l.date!)}, ${timeRange(l.start!, minutes)}`)
+      .map((l) => `${dayText(l.date!)}, ${timeRange(l.start!, lessonLength(l, minutes))}`)
       .join(" and ");
   // The question stands only while it still says what would be sent.
   const asking = can && ask !== null && ask.email === email && ask.when === whenOf(ask.ids) ? ask : null;

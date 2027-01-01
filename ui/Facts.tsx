@@ -13,7 +13,7 @@ import { dayHead, lessonDays } from "../src/days";
 import { instructorName, type InstructorBook } from "../src/instructors";
 import type { PlaceSettings } from "../src/settings";
 import { waLink } from "../src/wa-link";
-import { LESSON_DOT, timeRange } from "../src/view";
+import { LESSON_DOT, lessonLength, timeRange } from "../src/view";
 import { CalendarButtons } from "./CalendarButtons";
 import { I } from "./icons";
 import { dateText } from "./LessonCard";
@@ -126,7 +126,7 @@ export function Facts({
                 <button type="button" className={cn("lr", s.status === "cancelled" && "line-through")} onClick={() => onOpenLesson(s.id)}>
                   <i aria-hidden className={cn("ldot", LESSON_DOT[s.status])} />
                   <span className="vh">{`${dayHead(date)}, `}</span>
-                  <span className="tm">{s.start === null ? "time not set" : timeRange(s.start, minutes)}</span>
+                  <span className="tm">{s.start === null ? "time not set" : timeRange(s.start, lessonLength(s, minutes))}</span>
                   <Teaches row={row} lesson={s} book={book} currency={currency} />
                 </button>
                 {s.status === "cancelled" ? null : <CalendarMenu row={row} lesson={s} place={place} calendar={calendar} rpc={rpc} today={today} minutes={minutes} open={menu === s.id} setOpen={setMenu} />}

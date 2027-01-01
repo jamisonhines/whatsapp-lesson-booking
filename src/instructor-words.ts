@@ -7,7 +7,7 @@ import { replyLabel } from "./chat";
 import { cutMoney, lessonCut } from "./commission";
 import { agentIntro, agentTools } from "./dispatch";
 import { DASH_RULE, chatBlock, dateTimeIn, targetLine, targetRules, type DraftInput } from "./draft";
-import { money, shortDate, timeRange } from "./format";
+import { lessonLength, money, shortDate, timeRange } from "./format";
 import { instructorOf } from "./instructor-chat";
 import { sortKey } from "./price";
 import type { Rules } from "./rules";
@@ -28,7 +28,7 @@ export function lessonsBetween(rows: Booking[], instructor: string, name: string
     .sort((x, y) => sortKey(x.s).localeCompare(sortKey(y.s)))
     .flatMap(({ b, s, cut }) => {
       if (cut === null) return [];
-      const when = `${s.date === null ? "date not set" : shortDate(s.date)}${s.start === null ? ", time not set" : ` ${timeRange(s.start, rules.lessonMinutes)}`}`;
+      const when = `${s.date === null ? "date not set" : shortDate(s.date)}${s.start === null ? ", time not set" : ` ${timeRange(s.start, lessonLength(s, rules.lessonMinutes))}`}`;
       const people = `${s.guests.length} ${s.guests.length === 1 ? "person" : "people"}`;
       const [owner, teacher] = cut.way === "out" ? [me, name] : [name, me];
       const whose = `${upper(owner)}'s client, ${teacher} teaches: ${teacher} owes ${owner} ${cut.percent}% (${cutMoney(cut.cut, rules.currency)})`;

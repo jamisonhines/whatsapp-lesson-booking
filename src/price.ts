@@ -60,7 +60,8 @@ export function bookingMoney(slots: Lesson[], rules: Rules): Money {
 
 /**
  * What a draft was written for: the lessons not cancelled, sorted by date then
- * start (no date last), each "<date> <start> <sport> <people> <price>" (the
+ * start (no date last), each "<date> <start> <sport> <people> <price>", with
+ * its own length after the start when it has one ("10:30 150min"; the
  * price in settings.md's currency: "$140", "140 GEL"), joined with " | ".
  * A draft whose draft_for differs is stale.
  */
@@ -69,7 +70,7 @@ export function lessonsFingerprint(b: { slots: Lesson[]; money: Money }, currenc
     .map((s, i) => ({ s, m: b.money.lessons[i] }))
     .filter(({ s }) => s.status !== "cancelled")
     .sort((x, y) => sortKey(x.s).localeCompare(sortKey(y.s)));
-  return rows.map(({ s, m }) => `${s.date ?? "no date"} ${s.start ?? "no time"} ${s.sport} ${m.people} ${money(m.price, currency)}`).join(" | ");
+  return rows.map(({ s, m }) => `${s.date ?? "no date"} ${s.start ?? "no time"}${s.minutes === undefined ? "" : ` ${s.minutes}min`} ${s.sport} ${m.people} ${money(m.price, currency)}`).join(" | ");
 }
 
 /** Date then start; a missing date or time sorts after every real one. */
@@ -101,7 +102,7 @@ export function priceTable(rules: Rules): string {
   });
   return [
     `All prices in ${rules.currency}, per lesson of ${lengthText(rules.lessonMinutes)}, for the whole group (up to ${rules.maxPeople} ${rules.maxPeople === 1 ? "person" : "people"}). The column is the number of lessons in the booking, not cancelled.`,
-    `Lessons start at ${startsText(rules.starts)}, and at no other time.`,
+    `Lessons start at ${startsText(rules.starts)}. A lesson that is written down at another time, or with another length, is right as it is.`,
     "",
     `| ${["People", ...cols].join(" | ")} |`,
     `|${"---|".repeat(cols.length + 1)}`,

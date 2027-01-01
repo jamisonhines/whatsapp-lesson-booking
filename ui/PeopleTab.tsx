@@ -20,7 +20,7 @@ function HandPerson({ text, focus, onAdd }: { text: string; focus?: boolean; onA
         void onAdd(typed);
       }}
     >
-      <input autoFocus={focus} value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Name or WhatsApp number" aria-label="Name or WhatsApp number" className="inp dark" />
+      <input autoFocus={focus} value={typed} onChange={(e) => setTyped(e.target.value)} placeholder="Name or WhatsApp number" aria-label="Name or WhatsApp number" className="inp fld" />
       <button type="submit" className="b">
         Add
       </button>

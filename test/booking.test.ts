@@ -399,32 +399,30 @@ describe("reply_to: the chat message a draft answers", () => {
   });
 });
 
-describe("only the starts in settings.md", () => {
-  test("a lesson at 11:00 gets the problem line listing the starts and keeps its time", () => {
-    const b = pb("maya-torres-2027-01", v2([G1], [S({ date: "2027-01-22", start: "11:00" })]));
-    expect(b.problems).toContain("Lesson l1 (Jan 22): start 11:00 is not 10:00, 12:00 or 15:00.");
-    expect(b.slots[0].start).toBe("11:00");
+describe("a lesson's own time and length", () => {
+  const read = (over: object, rules = TEST_RULES) => parseBooking("maya-torres-2027-01", v2([G1], [S({ date: "2027-01-22", ...over })]), rules);
+  test("a start that is not a usual one is no problem, and stays as written", () => {
+    for (const start of ["11:00", "10:22", "09:00", "15:00"]) {
+      const b = read({ start });
+      expect([b.problems, b.slots[0].start, b.slots[0].minutes]).toEqual([[], start, undefined]);
+    }
   });
-  test("after the starts change, a lesson at an old start lists the new ones and is not moved", () => {
-    const b = parseBooking("maya-torres-2027-01", v2([G1], [S({ date: "2027-01-22", start: "12:00" })]), FRIEND_RULES);
-    expect(b.problems).toContain("Lesson l1 (Jan 22): start 12:00 is not 10:00, 12:30 or 14:30.");
-    expect(b.slots[0].start).toBe("12:00");
-    expect(parseBooking("maya-torres-2027-01", v2([G1], [S({ start: "12:30" })]), FRIEND_RULES).problems).toEqual([]);
+  test("after the starts change, a lesson at an old start stays there with nothing said", () => {
+    const b = read({ start: "12:00" }, FRIEND_RULES);
+    expect([b.problems, b.slots[0].start]).toEqual([[], "12:00"]);
   });
-  test("a lesson at an odd start gets a problem line and keeps its time", () => {
-    const b = pb("maya-torres-2027-01", v2([G1], [S({ date: "2027-01-22", start: "10:22" })]));
-    expect(b.problems.join("\n")).toContain("Lesson l1 (Jan 22): start 10:22 is not 10:00, 12:00 or 15:00.");
-    expect(b.slots[0].start).toBe("10:22");
+  test("its own length is read", () => {
+    const b = read({ start: "10:30", minutes: 150 });
+    expect([b.problems, b.slots[0].minutes]).toEqual([[], 150]);
+    expect(read({ start: "10:30", minutes: null }).problems).toEqual([]);
   });
-  test("a lesson that is over or cancelled keeps an old start without a problem line; one still coming has it", () => {
-    const line = "Lesson l1 (Jan 22): start 09:00 is not 10:00, 12:00 or 15:00.";
-    const at = (status: Lesson["status"]) => pb("maya-torres-2027-01", v2([G1], [S({ date: "2027-01-22", start: "09:00", status })]));
-    for (const status of ["done", "paid", "cancelled"] as const) expect(at(status).problems).toEqual([]);
-    for (const status of ["requested", "offered", "booked"] as const) expect(at(status).problems).toEqual([line]);
-  });
-  test("a usual start gets no problem line", () => {
-    const b = pb("maya-torres-2027-01", v2([G1], [S({ start: "15:00" })]));
-    expect(b.problems).toEqual([]);
+  test("a length that is none is said, and the usual one shown", () => {
+    for (const minutes of [0, -30, 90.5, 1441, "150"]) {
+      const b = read({ start: "10:30", minutes });
+      expect(b.problems.join()).toContain(`length "${minutes}" is not a number of minutes from 1 to 1440. Showing your usual length.`);
+      expect(b.slots[0].minutes).toBeUndefined();
+      expect(b.partProblems).toHaveLength(1);
+    }
   });
 });
 

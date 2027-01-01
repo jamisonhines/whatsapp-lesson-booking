@@ -267,7 +267,7 @@ export async function patchBooking(
   dir: string,
   id: string,
   patch: BookingPatch,
-  opts: { baseHash?: string; baseDraft?: string | null; now?: Date; keepUpdated?: boolean; by?: DraftSource },
+  opts: { baseHash?: string; baseDraft?: string | null; now?: Date; keepUpdated?: boolean; by?: DraftSource; /** The change says nothing new to the client: a draft written for the lessons as they were stays current. */ draftStays?: boolean },
   rules: Rules,
 ): Promise<Booking> {
   checkChatPatch(id, patch);
@@ -332,6 +332,10 @@ export async function patchBooking(
     };
     next = patchBookingText(next, made);
     Object.assign(fields, made);
+  }
+  if (opts.draftStays === true && current.draft_for !== null && current.draft_for === lessonsFingerprint(current, rules.currency)) {
+    fields.draft_for = lessonsFingerprint(parseBooking(id, next, rules), rules.currency);
+    next = patchBookingText(next, { draft_for: fields.draft_for });
   }
   const booking = checked(id, source, next, [...Object.keys(fields), ...Object.keys(stamp)], rules);
   draftChatStaysPut(current, booking, fields);

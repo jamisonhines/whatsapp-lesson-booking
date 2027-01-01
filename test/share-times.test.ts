@@ -12,7 +12,7 @@ const DAY = "2027-01-11"; // a Monday
 const FRIDAY = "2027-01-15";
 const MON_FRI: OneDayRule = { days: ["mon", "fri"], prefer: null };
 
-type L = { date?: string | null; start?: string | null; status?: string; handoff?: unknown };
+type L = { date?: string | null; start?: string | null; minutes?: number; status?: string; handoff?: unknown };
 const booking = (id: string, lessons: L[], sample = false) => {
   const slots = lessons.map((l, i) => ({ id: `l${i + 1}`, date: DAY, start: "10:00", status: "booked", sport: "ski", guests: ["g1"], ...l }));
   return pb(id, `---\nformat: 2\nclient: "Ben"\nwhatsapp: null\nsport: "ski"\nguests: [{"id":"g1","name":"Ben","whatsapp":null,"level":null}]\nslots: ${JSON.stringify(slots)}\nsample: ${sample}\n---\n`);
@@ -57,8 +57,9 @@ describe("takenSpans: lessons", () => {
     for (const status of ["requested", "offered", "cancelled"]) expect(near(spansOf([{ start: null, status }]))).toEqual([]);
     expect(near(spansOf([{ start: null, handoff: out }]))).toEqual([]);
   });
-  test("a lesson at 09:30 takes its real hours and the start it runs into", () => {
-    expect(near(spansOf([{ start: "09:30" }]))).toEqual([`${DAY} 09:30-12:00`]);
+  test("a lesson at another time takes its real hours, its own length too, and no more", () => {
+    expect(near(spansOf([{ start: "09:30" }]))).toEqual([`${DAY} 09:30-11:30`]);
+    expect(near(spansOf([{ start: "10:30", minutes: 150 }]))).toEqual([`${DAY} 10:30-13:00`]);
   });
   test("a lesson at an hour no start touches still takes its real hours, also over midnight", () => {
     expect(near(spansOf([{ start: "18:00" }]))).toEqual([`${DAY} 18:00-20:00`]);
@@ -143,6 +144,8 @@ describe("openSpans", () => {
     expect(wall(openOf(spansOf([{ start: "12:00" }])), DAY)).toEqual(["10:00-12:00", "15:00-17:00"]);
     expect(wall(openOf(spansOf([{ start: "09:30" }])), DAY)).toEqual(["12:00-14:00", "15:00-17:00"]);
     expect(wall(openOf(spansOf([{ start: "13:30" }])), DAY)).toEqual(["10:00-12:00"]);
+    expect(wall(openOf(spansOf([{ start: "10:30", minutes: 150 }])), DAY)).toEqual(["15:00-17:00"]);
+    expect(wall(openOf(spansOf([{ start: "12:45", minutes: 150 }])), DAY)).toEqual(["10:00-12:00"]);
     expect(wall(openOf(spansOf([], { off: [{ date: DAY, from: null, to: null, what: "doctor" }] })), DAY)).toEqual([]);
   });
   test("day 60 is the last with open starts", () => {

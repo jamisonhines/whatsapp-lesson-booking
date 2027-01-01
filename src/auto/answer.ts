@@ -5,7 +5,7 @@
 // instructor; a wrong time or person refuses the whole run. Pure.
 import { isDate, SPORTS, type Booking, type Lesson, type LessonStatus, type Sport } from "../booking";
 import { cleanReply, MAX_DRAFT } from "../draft";
-import { shortDate, startsText } from "../format";
+import { lessonLength, shortDate, startsText } from "../format";
 import { MAX_LESSONS } from "../price";
 import type { Rules } from "../rules";
 import type { SlotView } from "./inputs";
@@ -159,7 +159,7 @@ export function planApply(
     if (slot === undefined || slot.view === "taken" || slot.taken) refuse(`${when} is taken.`);
     // An own time is free only for the very lesson that holds it.
     const at = minutes(start);
-    const holds = (l: Lesson) => l.status !== "cancelled" && l.date === date && l.start !== null && Math.abs(minutes(l.start) - at) < rules.lessonMinutes;
+    const holds = (l: Lesson) => l.status !== "cancelled" && l.date === date && l.start !== null && minutes(l.start) < at + rules.lessonMinutes && at < minutes(l.start) + lessonLength(l, rules.lessonMinutes);
     if (slot!.view === "own" && (self === null || b.slots.some((l) => l.id !== self && holds(l)))) refuse(`${when} already has a lesson on this booking.`);
     if (used.has(`${date} ${start}`)) refuse(`${when} is used twice.`);
     used.add(`${date} ${start}`);
@@ -198,6 +198,8 @@ export function planApply(
     // The sync would move the invite's event, and Google would email the client.
     if (invited.has(lesson.id) && (after.date !== before.date || after.start !== before.start)) return left(`Wanted to move ${lesson.id}, which has a calendar invite`);
     if (after.date === before.date && after.start === before.start && after.status === before.status) return;
+    // Only the usual starts are known to be free or not.
+    if (lesson.minutes !== undefined || (lesson.start !== null && !rules.starts.includes(lesson.start))) return left(`Wanted to change ${lesson.id}, which has its own time`);
     if (changed.has(lesson.id)) refuse(`${lesson.id} is changed twice.`);
     changed.add(lesson.id);
     checkTime(after.date, after.start, after.status, lesson.id);

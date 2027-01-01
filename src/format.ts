@@ -21,6 +21,17 @@ export function endTime(start: string, minutes: number): string | null {
   return `${String(Math.floor(end / 60)).padStart(2, "0")}:${String(end % 60).padStart(2, "0")}`;
 }
 
+/** How long a lesson is: its own length, else the usual one (settings.md's lesson_minutes). */
+export const lessonLength = (l: { minutes?: number }, usual: number): number => l.minutes ?? usual;
+
+/** Minutes from one time of day to a later one; 00:00 as the end is midnight. */
+export function minutesTo(start: string, end: string): number {
+  const at = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+  const ends = at(end) || 1440;
+  if (ends <= at(start)) throw new Error("A lesson must end after it starts");
+  return ends - at(start);
+}
+
 /** A lesson of `minutes`: "10:00" with 120 as "10:00 to 12:00" (or with another separator, such as a dash). Falls back to the raw text. */
 export function timeRange(start: string, minutes: number, sep = " to "): string {
   const end = endTime(start, minutes);

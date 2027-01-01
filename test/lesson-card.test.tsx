@@ -11,7 +11,7 @@ import type { ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { installTestPluginRuntime } from "@get-bb/plugin-sdk/testing/app";
-import type { Guest } from "../src/booking";
+import type { Guest, Lesson } from "../src/booking";
 import { partHash } from "../src/lessons";
 import type { Rules } from "../src/rules";
 import { FRIEND_RULES, TEST_RULES } from "./helpers/rules";
@@ -132,6 +132,12 @@ describe("status, sport, date and time", () => {
     expect(CSS).toContain(".lessons .two>.w{flex:0 0 136px}");
   });
 
+  test("no box has bb's own class `dark`: it would turn its words pale in light mode", () => {
+    setup();
+    expect(openCard("Wed 6 Jan").querySelector(".dark")).toBeNull();
+    expect(CSS).toContain(".lessons .inp.fld");
+  });
+
   test("date and time can be changed in the open card; each saves when the box is left", async () => {
     const { last } = setup();
     const body = openCard("Wed 6 Jan");
@@ -146,20 +152,74 @@ describe("status, sport, date and time", () => {
     await waitFor(() => expect(last().patch.slots?.find((s) => s.id === "l2")?.start).toBe("12:00"));
   });
 
-  test('the time select offers only the three lessons, as "10:00 to 12:00"; picking one saves it', async () => {
+  test('the time select offers the three lessons, as "10:00 to 12:00", and another time; picking one saves it', async () => {
     const { last } = setup();
     const time = within(openCard("Wed 6 Jan")).getByRole("combobox", { name: "Start time" }) as HTMLSelectElement;
     expect(time.tagName).toBe("SELECT");
     const options = Array.from(time.options).map((o) => o.textContent);
-    expect(options).toEqual(["Time not set", "10:00 to 12:00", "12:00 to 14:00", "15:00 to 17:00"]);
+    expect(options).toEqual(["Time not set", "10:00 to 12:00", "12:00 to 14:00", "15:00 to 17:00", "Another time"]);
     fireEvent.change(time, { target: { value: "15:00" } });
     await waitFor(() => expect(last().patch.slots?.find((s) => s.id === "l2")?.start).toBe("15:00"));
   });
 
-  test("a lesson already at an odd start also lists that start", () => {
-    setup({ slots: [...SLOTS, { id: "l4", date: "2027-01-08", start: "10:22", status: "booked", sport: "ski", guests: ["g1"] }] });
-    const options = Array.from((within(openCard("Fri 8 Jan")).getByRole("combobox", { name: "Start time" }) as HTMLSelectElement).options).map((o) => o.value);
-    expect(options).toEqual(["", "10:00", "12:00", "15:00", "10:22"]);
+  const own = (over: Partial<Lesson> = {}) => [...SLOTS, { id: "l4", date: "2027-01-08", start: "10:30", minutes: 150, status: "booked" as const, sport: "ski" as const, guests: ["g1"], ...over }];
+  const timeOf = (body: HTMLElement) => within(body).getByRole("combobox", { name: "Start time" }) as HTMLSelectElement;
+  const labels = (el: HTMLSelectElement) => Array.from(el.options, (o) => o.textContent);
+
+  test("a lesson at its own time lists it, and has it picked", () => {
+    for (const [slots, label] of [[own(), "10:30 to 13:00"], [own({ start: "10:22", minutes: undefined }), "10:22 to 12:22"], [own({ start: "10:00", minutes: 90 }), "10:00 to 11:30"]] as const) {
+      cleanup();
+      setup({ slots });
+      const time = timeOf(openCard("Fri 8 Jan"));
+      expect(labels(time)).toEqual(["Time not set", "10:00 to 12:00", "12:00 to 14:00", "15:00 to 17:00", label, "Another time"]);
+      expect(time.selectedOptions[0].textContent).toBe(label);
+    }
+  });
+
+  test("a length that is the usual one is a usual lesson", () => {
+    setup({ slots: own({ start: "10:00", minutes: 120 }) });
+    const time = timeOf(openCard("Fri 8 Jan"));
+    expect([labels(time).length, time.value]).toEqual([5, "10:00"]);
+  });
+
+  test("Another time: a from and a to, saved together", async () => {
+    const { last, patches } = setup();
+    const body = openCard("Wed 6 Jan");
+    fireEvent.change(timeOf(body), { target: { value: "another" } });
+    expect(patches()).toHaveLength(0);
+    const form = within(body).getByRole("form", { name: "Another time" });
+    const [from, to] = ["From", "To"].map((name) => within(form).getByLabelText(name) as HTMLInputElement);
+    // It starts from the time it has.
+    expect([from.value, to.value]).toEqual(["10:00", "12:00"]);
+    fireEvent.change(from, { target: { value: "10:30" } });
+    fireEvent.change(to, { target: { value: "10:00" } });
+    fireEvent.submit(form);
+    expect(within(form).getByRole("alert").textContent).toBe("A lesson must end after it starts");
+    fireEvent.change(to, { target: { value: "" } });
+    fireEvent.submit(form);
+    expect(within(form).getByRole("alert").textContent).toBe("Fill in both times.");
+    expect(patches()).toHaveLength(0);
+    fireEvent.change(to, { target: { value: "13:00" } });
+    fireEvent.submit(form);
+    await waitFor(() => expect(last().patch.slots?.find((s) => s.id === "l2")).toMatchObject({ start: "10:30", minutes: 150 }));
+    await waitFor(() => expect(within(body).queryByRole("form", { name: "Another time" })).toBeNull());
+    expect(timeOf(body).selectedOptions[0].textContent).toBe("10:30 to 13:00");
+  });
+
+  test("Cancel leaves the time as it was", () => {
+    const { patches } = setup();
+    const body = openCard("Wed 6 Jan");
+    fireEvent.change(timeOf(body), { target: { value: "another" } });
+    fireEvent.click(within(within(body).getByRole("form", { name: "Another time" })).getByRole("button", { name: "Cancel" }));
+    expect(within(body).queryByRole("form", { name: "Another time" })).toBeNull();
+    expect([timeOf(body).value, patches().length]).toEqual(["10:00", 0]);
+  });
+
+  test("picking a usual start makes it a usual lesson again", async () => {
+    const { last } = setup({ slots: own() });
+    fireEvent.change(timeOf(openCard("Fri 8 Jan")), { target: { value: "12:00" } });
+    await waitFor(() => expect(last().patch.slots?.find((s) => s.id === "l4")?.start).toBe("12:00"));
+    expect(last().patch.slots?.find((s) => s.id === "l4")).not.toHaveProperty("minutes");
   });
 
   test("a lesson with no time offers one Time not set, no Pick...", () => {

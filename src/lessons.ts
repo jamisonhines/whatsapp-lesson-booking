@@ -2,9 +2,9 @@
 // takes a Part (the people and lessons of one booking) and returns a new one,
 // or throws an Error with a plain sentence. The store checks the result again
 // before it writes (checkPart).
-import { LESSON_STATUSES, LEVELS, SPORTS, checkHandoff, isDate, isPrice, isTime, tidyName, type Guest, type Handoff, type Lesson, type LessonStatus, type Level, type PastGuest, type Sport } from "./booking";
+import { LESSON_STATUSES, LEVELS, SPORTS, checkHandoff, isDate, isLength, isPrice, isTime, tidyName, type Guest, type Handoff, type Lesson, type LessonStatus, type Level, type PastGuest, type Sport } from "./booking";
 import { MAX_LESSONS, MAX_PRICE, listPrice } from "./price";
-import { startsText } from "./format";
+import { lessonLength, startsText } from "./format";
 import type { Rules } from "./rules";
 
 export type Part = { guests: Guest[]; slots: Lesson[]; client: string; whatsapp: string | null; past_guests: PastGuest[] };
@@ -71,9 +71,15 @@ function checkDateTime(date: string | null, start: string | null, status: Lesson
   if (date === null && status !== "requested") throw new Error("A lesson needs a date unless it is Requested");
 }
 
-/** Only the starts in settings.md; an odd start already in the file may stay as it is. */
-function checkStart(next: string | null, rules: Rules, before?: string | null): void {
-  if (next !== null && next !== before && !rules.starts.includes(next)) throw new Error(`Lessons start at ${startsText(rules.starts)} only`);
+/** The starts in settings.md; another time only with the lesson's own length, so it is never a slip. One already in the file may stay as it is. */
+function checkStart(l: Pick<Lesson, "start" | "minutes">, rules: Rules, before?: string | null): void {
+  if (l.start !== null && l.start !== before && l.minutes === undefined && !rules.starts.includes(l.start)) {
+    throw new Error(`Lessons start at ${startsText(rules.starts)} only. For another time, say when the lesson ends too`);
+  }
+}
+
+function checkLength(minutes: unknown): asserts minutes is number {
+  if (!isLength(minutes)) throw new Error("A lesson's length must be whole minutes, from 1 to 1440");
 }
 
 function checkStatus(status: unknown): asserts status is LessonStatus {
@@ -123,7 +129,7 @@ function tidyPrices(slots: Lesson[], rules: Rules): Lesson[] {
 
 export function addLesson(
   p: Part,
-  input: { date: string | null; start: string | null; status?: LessonStatus; sport: Sport; guests?: string[]; meeting_point?: string },
+  input: { date: string | null; start: string | null; minutes?: number; status?: LessonStatus; sport: Sport; guests?: string[]; meeting_point?: string },
   rules: Rules,
 ): Part {
   if (p.slots.length >= MAX_LESSONS) throw new Error(`${MAX_LESSONS} lessons is the most per booking`);
@@ -131,9 +137,10 @@ export function addLesson(
   checkStatus(status);
   checkSport(input.sport);
   checkDateTime(input.date, input.start, status);
-  checkStart(input.start, rules);
+  if (input.minutes !== undefined) checkLength(input.minutes);
+  checkStart(input, rules);
   const guests = checkGuestsOn(p, input.guests ?? (p.guests[0] === undefined ? [] : [p.guests[0].id]), rules);
-  const lesson: Lesson = { id: nextId("l", p.slots.map((s) => s.id)), date: input.date, start: input.start, status, sport: input.sport, guests };
+  const lesson: Lesson = { id: nextId("l", p.slots.map((s) => s.id)), date: input.date, start: input.start, ...(input.minutes === undefined ? {} : { minutes: input.minutes }), status, sport: input.sport, guests };
   const meet = input.meeting_point === undefined ? "" : checkMeet(input.meeting_point);
   if (meet !== "") lesson.meeting_point = meet;
   return { ...p, slots: [...p.slots, lesson] };
@@ -145,7 +152,7 @@ const minutes = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.sl
 export function addLessonSameDay(p: Part, lessonId: string, rules: Rules): Part {
   const src = p.slots[findLesson(p, lessonId)];
   if (src.start === null) throw new Error("Set this lesson's time first");
-  const ends = minutes(src.start) + rules.lessonMinutes;
+  const ends = minutes(src.start) + lessonLength(src, rules.lessonMinutes);
   const start = rules.starts.find((t) => minutes(t) >= ends);
   if (start === undefined) throw new Error(`${src.start} is the last lesson of the day`);
   const status: LessonStatus = src.status === "paid" || src.status === "done" || src.status === "cancelled" ? "booked" : src.status;
@@ -186,7 +193,7 @@ export function setHandoff(p: Part, lessonId: string, h: Handoff | null, allOthe
 export function updateLesson(
   p: Part,
   lessonId: string,
-  change: Partial<Pick<Lesson, "date" | "start" | "status" | "sport" | "meeting_point">> & { price?: number | null },
+  change: Partial<Pick<Lesson, "date" | "start" | "status" | "sport" | "meeting_point">> & { price?: number | null; /** Its own length; null: the usual one. Left out, a moved lesson keeps the length it has. */ minutes?: number | null },
   rules: Rules,
 ): Part {
   const at = findLesson(p, lessonId);
@@ -202,7 +209,12 @@ export function updateLesson(
   if (change.date !== undefined) next.date = change.date;
   if (change.start !== undefined) next.start = change.start;
   checkDateTime(next.date, next.start, next.status);
-  checkStart(next.start, rules, p.slots[at].start);
+  if (change.minutes === null) delete next.minutes;
+  else if (change.minutes !== undefined) {
+    checkLength(change.minutes);
+    next.minutes = change.minutes;
+  }
+  checkStart(next, rules, p.slots[at].start);
   if (change.meeting_point !== undefined) {
     const meet = checkMeet(change.meeting_point);
     if (meet === "") delete next.meeting_point;
@@ -228,7 +240,7 @@ export function landedLesson(before: Part, after: Part): string | null {
   const landed = after.slots.filter((s) => {
     if (s.date === null || s.start === null) return false;
     const was = before.slots.find((b) => b.id === s.id);
-    return was === undefined || was.date !== s.date || was.start !== s.start;
+    return was === undefined || was.date !== s.date || was.start !== s.start || was.minutes !== s.minutes;
   });
   return landed.length === 1 ? landed[0].id : null;
 }
@@ -314,7 +326,7 @@ const LESSON_ID = /^l\d{1,4}$/;
  * Checks a whole Part before it is written (the page sends one whole) and
  * returns it with only known fields, in a fixed order. Throws a plain sentence.
  */
-/** `before`: the lessons as stored, so an odd start already in the file may stay; a new or changed start must be a usual one. */
+/** `before`: the lessons as stored. A start may be any time: which ones fit is asked where a lesson is made or moved. */
 export function checkPart(p: { guests: unknown; slots: unknown; client: string; whatsapp: string | null; past_guests?: unknown }, before: Lesson[], rules: Rules): Part {
   if (!Array.isArray(p.guests)) throw new Error("The people must be a list");
   if (!Array.isArray(p.slots)) throw new Error("The lessons must be a list");
@@ -366,14 +378,14 @@ export function checkPart(p: { guests: unknown; slots: unknown; client: string; 
     if (date !== null && typeof date !== "string") throw new Error("A lesson's date must be text (yyyy-mm-dd)");
     if (start !== null && typeof start !== "string") throw new Error("A lesson's time must be text (hh:mm)");
     checkDateTime(date, start, s.status);
-    checkStart(start as string | null, rules, before.find((b) => b.id === s.id)?.start);
+    if (s.minutes !== undefined && s.minutes !== null) checkLength(s.minutes);
     if (!Array.isArray(s.guests) || s.guests.some((g) => typeof g !== "string")) throw new Error(`Lesson ${s.id}'s people must be a list of ids`);
     // A person taken off may stay on a lesson that already had them; a lesson never gains one.
     const had = before.find((b) => b.id === s.id)?.guests ?? [];
     for (const g of s.guests as string[]) if (!gids.has(g) && !(pids.has(g) && had.includes(g))) throw new Error(`No person ${g} on this booking`);
     const on = [...new Set(s.guests as string[])];
     if (on.length > rules.maxPeople) throw new Error(full(rules));
-    const lesson: Lesson = { id: s.id, date, start, status: s.status, sport: s.sport, guests: on };
+    const lesson: Lesson = { id: s.id, date, start, ...(typeof s.minutes === "number" ? { minutes: s.minutes } : {}), status: s.status, sport: s.sport, guests: on };
     // An old file's base and extra pass through as they are; only a price change removes them.
     for (const key of ["price", "base", "extra"] as const) {
       const v = s[key];

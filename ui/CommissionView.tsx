@@ -167,7 +167,7 @@ function Phone({ name, value, onSave, pending }: { name: string; value: string |
             maxLength={40}
             aria-label={`${name}'s WhatsApp number`}
             placeholder="+44 ..."
-            className="inp dark"
+            className="inp fld"
             value={draft}
             onChange={(e) => {
               setError(null);
@@ -460,7 +460,7 @@ export function CommissionView({
             void add();
           }}
         >
-          <input value={newName} onChange={(e) => setNewName(e.target.value)} aria-label="New instructor's name" placeholder="Their name" className="inp dark" />
+          <input value={newName} onChange={(e) => setNewName(e.target.value)} aria-label="New instructor's name" placeholder="Their name" className="inp fld" />
           <label className="pin pct">
             <input
               type="number"

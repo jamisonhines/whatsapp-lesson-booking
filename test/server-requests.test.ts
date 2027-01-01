@@ -197,6 +197,18 @@ describe("answering", () => {
     expect(await v.request()).toMatchObject({ state: "yes" });
     expect((await v.booking(ANNA)).slots.every((s) => s.handoff === undefined)).toBe(true);
   });
+  test("a request with its own hours is kept with them: the starts it takes are gone, the next one is free", async () => {
+    v.put(ANNA, annaFile({ slots: JSON.stringify([{ id: "l1", date: "2031-01-16", start: "10:30", minutes: 150, status: "offered", sport: "ski", guests: ["g1"] }]) }));
+    await ask({ lessons: ["l1"] });
+    expect(await v.send("nino")).toContain("10:30 to 13:00");
+    await n.call("request_answer", { instructor: "marek", code: (await v.request()).code, yes: true });
+    const b = await kept();
+    expect(b.slots).toMatchObject([{ date: "2031-01-16", start: "10:30", minutes: 150 }]);
+    expect(b.problems).toEqual([]);
+    const free = (await n.cli("free", "2031-01-16", "2031-01-16")).stdout;
+    expect(free).toMatch(/10:00[^\n]*asked[^]*12:00[^\n]*asked[^]*15:00[^\n]*free/i);
+  });
+
   test("a second yes makes no second booking; a no after it cancels, and a yes again brings it back", async () => {
     const code = await asked();
     const answer = (yes: boolean) => n.call("request_answer", { instructor: "marek", code, yes });

@@ -1,7 +1,7 @@
 // A booking's lessons grouped by day, with each day's heading and hours. Pure: no React, no files.
 import { isDate, type Lesson } from "./booking";
 import { dayText } from "./calendar";
-import { endTime } from "./format";
+import { endTime, lessonLength } from "./format";
 import { sortKey } from "./price";
 
 export type LessonDay<T> = { date: string | null; items: T[] };
@@ -24,12 +24,14 @@ export function lessonDays<T>(items: T[], of: (t: T) => When = (t) => t as unkno
   return days;
 }
 
-/** A day's hours, "10:00 to 14:00": the first start to the end of the last lesson. null when no start is set. */
-export function daySpan(starts: (string | null)[], minutes: number): string | null {
-  const set = starts.filter((s): s is string => s !== null).sort();
+/** A day's hours, "10:00 to 14:00": the first start to the latest end. null when no start is set. `minutes`: the usual length. */
+export function daySpan(lessons: Pick<Lesson, "start" | "minutes">[], minutes: number): string | null {
+  const set = lessons.filter((l): l is { start: string; minutes?: number } => l.start !== null).sort((a, b) => a.start.localeCompare(b.start));
   if (set.length === 0) return null;
-  const end = endTime(set[set.length - 1], minutes);
-  return end === null ? set[0] : `${set[0]} to ${end}`;
+  const after = (l: (typeof set)[number]) => Number(l.start.slice(0, 2)) * 60 + Number(l.start.slice(3, 5)) + lessonLength(l, minutes);
+  const last = set.reduce((a, b) => (after(b) >= after(a) ? b : a));
+  const end = endTime(last.start, lessonLength(last, minutes));
+  return end === null ? set[0].start : `${set[0].start} to ${end}`;
 }
 
 /** A day's heading: "Fri 22 Jan"; a stored date that is not a date as written. */

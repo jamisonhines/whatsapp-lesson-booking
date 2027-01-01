@@ -24,7 +24,7 @@ export function NotesTab({ edit }: { edit: BookingEdit }) {
             if (await addNote(note)) setNote("");
           }}
         >
-          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add a note" aria-label="Add a note" disabled={locked} className="inp dark" />
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add a note" aria-label="Add a note" disabled={locked} className="inp fld" />
           <button type="submit" disabled={note.trim() === ""} className="b">
             Add
           </button>

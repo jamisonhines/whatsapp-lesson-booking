@@ -5,7 +5,7 @@ import { act, useState } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { installTestPluginRuntime, renderSlot } from "@get-bb/plugin-sdk/testing/app";
 import type { CalendarInfo } from "../src/connector";
-import { DAYS_OFF_FROM_THERE, RULES_MAY_DIFFER, type SaveOut, type SettingsCalendars, type SettingsView } from "../src/settings-view";
+import { DAYS_OFF_FROM_THERE, LESSONS_KEEP_LENGTH, RULES_MAY_DIFFER, type SaveOut, type SettingsCalendars, type SettingsView } from "../src/settings-view";
 import type { ShareCalendars, SharePickOut } from "../src/share-rpc";
 import { SettingsPanel } from "../ui/SettingsView";
 import { forgetSettings } from "../ui/useSettingsCards";
@@ -294,10 +294,7 @@ describe("prices", () => {
 
 describe("the lesson length, in Prices", () => {
   const length = () => card("Prices").getByRole<HTMLSelectElement>("combobox", { name: "Each lesson is" });
-  const ask = (about: "length" | "prices"): SaveOut =>
-    about === "length"
-      ? { status: "ask", token: "len", ask: { about, from: 120, to: 60, coming: 1, calendar: null } }
-      : { status: "ask", token: "pri", ask: { about, impact: { lessons: 1, requests: 0, rows: [{ id: "a", client: "Anna", lessons: 1, from: 110, to: 120 }] } } };
+  const ask = (): SaveOut => ({ status: "ask", token: "pri", ask: { about: "prices", impact: { lessons: 1, requests: 0, rows: [{ id: "a", client: "Anna", lessons: 1, from: 110, to: 120 }] } } });
   const LENGTH = { kind: "starts", starts: VIEW.starts, lessonMinutes: 60 };
   const PRICES = { kind: "prices", tiers: [{ fromLessons: 1, byPeople: [120, 140, 170] }, VIEW.tiers[1]] };
 
@@ -323,17 +320,17 @@ describe("the lesson length, in Prices", () => {
     expect(length().value).toBe("50");
     expect(Array.from(length().options, (o) => o.textContent).slice(0, 4)).toEqual(["30 min", "45 min", "50 min", "1 hour"]);
   });
-  test("with prices: the length first, then the prices, each with its own question; the rules note stands once", async () => {
-    const { sent } = await open({ save: (i, s) => (i.answer === undefined ? ask(i.change.kind === "starts" ? "length" : "prices") : savedAs(s, i.change.kind === "starts" ? { lessonMinutes: 60 } : {}, { note: i.change.kind === "starts" ? `Check the draft for Anna. ${RULES_MAY_DIFFER}` : RULES_MAY_DIFFER })) });
+  test("with prices: the length first, with no question, then the prices with theirs; the rules note stands once", async () => {
+    const { sent } = await open({ save: (i, s) => (i.change.kind === "starts" ? savedAs(s, { lessonMinutes: 60 }, { note: `${LESSONS_KEEP_LENGTH} ${RULES_MAY_DIFFER}` }) : i.answer === undefined ? ask() : savedAs(s, {}, { note: RULES_MAY_DIFFER })) });
     pick(length(), "60");
     type(ONE, "120");
     tap(card("Prices"), "Save");
-    tap(within(await screen.findByRole("dialog")), "Change");
     await screen.findByText("This changes 1 lesson that already has a price");
     tap(within(screen.getByRole("dialog")), "Change them too");
     await settled("Prices");
-    expect(sent.map((s) => [s.hash, s.change, s.answer?.token])).toEqual([["h1", LENGTH, undefined], ["h1", LENGTH, "len"], ["h1+", PRICES, undefined], ["h1+", PRICES, "pri"]]);
+    expect(sent.map((s) => [s.hash, s.change, s.answer?.token])).toEqual([["h1", LENGTH, undefined], ["h1+", PRICES, undefined], ["h1+", PRICES, "pri"]]);
     expect(card("Prices").getAllByText(new RegExp(RULES_MAY_DIFFER))).toHaveLength(1);
+    expect(card("Prices").getByText(new RegExp(LESSONS_KEEP_LENGTH))).toBeTruthy();
   });
   test("a bad price stops both before anything is sent; Cancel puts both back", async () => {
     const { sent } = await open();
@@ -374,7 +371,7 @@ describe("the lesson length, in Prices", () => {
   });
   test("the price question left, or its answer refused, after the length was saved: said too", async () => {
     const HALF = "The lesson length was saved. The prices were not";
-    await lengthThen((i) => (i.answer === undefined ? ask("prices") : Promise.reject(new Error("Anna's booking can't be changed: old format. Nothing was saved."))));
+    await lengthThen((i) => (i.answer === undefined ? ask() : Promise.reject(new Error("Anna's booking can't be changed: old format. Nothing was saved."))));
     tap(within(await screen.findByRole("dialog")), "Cancel");
     expect(card("Prices").getByText(`${HALF}.`)).toBeTruthy();
     // The next save is of the prices alone: nothing went before it.
@@ -383,19 +380,17 @@ describe("the lesson length, in Prices", () => {
     expect((await card("Prices").findByRole("alert")).textContent).toBe("Anna's booking can't be changed: old format. Nothing was saved.");
     cleanup();
     forgetSettings();
-    await lengthThen((i) => (i.answer === undefined ? ask("prices") : Promise.reject(new Error("Anna's booking can't be changed: old format. Nothing was saved."))));
+    await lengthThen((i) => (i.answer === undefined ? ask() : Promise.reject(new Error("Anna's booking can't be changed: old format. Nothing was saved."))));
     tap(within(await screen.findByRole("dialog")), "Keep their old price");
     expect((await card("Prices").findByRole("alert")).textContent).toBe(`${HALF}: Anna's booking can't be changed: old format.`);
   });
-  test("prices stay as they are is said only when they do, on the card and in the pop-up", async () => {
+  test("prices stay as they are is said only when they do", async () => {
     const STAY = "Prices are per lesson and stay as they are.";
-    await open({ save: () => ask("length") });
+    await open();
     pick(length(), "60");
     expect(card("Prices").getByText(STAY)).toBeTruthy();
     type(ONE, "120");
     expect(card("Prices").queryByText(STAY)).toBeNull();
-    tap(card("Prices"), "Save");
-    expect((await screen.findByRole("dialog")).textContent).not.toContain(STAY);
   });
   test("starts closer than a lesson: make the lesson shorter first, and nothing is sent", async () => {
     const { sent } = await open();
@@ -561,7 +556,7 @@ describe("the price question", () => {
   });
 });
 
-describe("the currency and the length questions", () => {
+describe("the currency question", () => {
   async function asked(ask: Extract<SaveOut, { status: "ask" }>["ask"], start: () => void, name: string) {
     const page = await open({ save: (i, s) => (i.answer === undefined ? { status: "ask", token: "q1", ask } : savedAs(s, {})) });
     start();
@@ -592,30 +587,6 @@ describe("the currency and the length questions", () => {
     tap(dialog, "Keep the old numbers");
     await waitFor(() => expect(sent).toHaveLength(2));
     expect(sent[1].answer!.choice).toBe("keep");
-  });
-
-  const hour = () => pick(card("Prices").getByRole("combobox", { name: "Each lesson is" }), "60");
-  test("length: how many lessons, in the calendar, and that prices stay", async () => {
-    const { dialog, sent } = await asked({ about: "length", from: 120, to: 60, coming: 5, calendar: { name: "Old Lessons", coming: 3, past: 1 } }, hour, "Prices");
-    expect(dialog.getByRole("heading").textContent).toBe("Make each lesson 1 hour?");
-    expect(dialog.getByText("5 coming lessons go from 2 hours to 1 hour.")).toBeTruthy();
-    expect(dialog.getByText("In Old Lessons 3 coming lessons and 1 past lesson get the new length. Nobody is emailed.")).toBeTruthy();
-    expect(dialog.getByText("Prices are per lesson and stay as they are.")).toBeTruthy();
-    expect(buttons(dialog)).toEqual(["Change", "Cancel"]);
-    tap(dialog, "Change");
-    await waitFor(() => expect(sent).toHaveLength(2));
-    expect(sent[1]).toEqual({ hash: "h1", change: { kind: "starts", starts: VIEW.starts, lessonMinutes: 60 }, answer: { token: "q1", choice: "change" } });
-  });
-  test("length with the calendar off, and with only past lessons in it", async () => {
-    await asked({ about: "length", from: 120, to: 60, coming: 1, calendar: null }, hour, "Prices");
-    expect(screen.getByRole("dialog").textContent).toContain("1 coming lesson goes from 2 hours to 1 hour.");
-    expect(screen.getByRole("dialog").textContent).toContain("Calendar sync is off, so invites can't be checked. Turning it on later may email invited clients.");
-    expect(screen.getByRole("dialog").textContent).not.toContain("Nobody is emailed");
-    cleanup();
-    forgetSettings();
-    await asked({ about: "length", from: 120, to: 60, coming: 0, calendar: { name: "Old Lessons", coming: 0, past: 2 } }, hour, "Prices");
-    expect(screen.getByRole("dialog").textContent).toContain("In Old Lessons 2 past lessons get the new length. Nobody is emailed.");
-    expect(screen.getByRole("dialog").textContent).not.toContain("coming");
   });
 });
 

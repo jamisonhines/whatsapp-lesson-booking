@@ -4,6 +4,7 @@
 // Pure: no files, no Google.
 import type { Booking, LessonStatus } from "./booking";
 import type { DayOff } from "./daysoff";
+import { lessonLength } from "./format";
 import { daySlots, pairBlocks } from "./free";
 import type { OneDayRule } from "./one-day";
 import type { Rules } from "./rules";
@@ -41,23 +42,23 @@ export function takenSpans(i: { bookings: Booking[]; off: DayOff[]; oneDay: OneD
   const last = addDays(today, SHARE_DAYS);
   const instant = (date: string, hhmm: string) => Date.parse(wallToUtc(date, hhmm, i.timeZone));
   /** From one start to the end of the lesson at another (or the same) start. */
-  const hours = (date: string, first: string, until = first) => ({ from: instant(date, first), to: instant(date, until) + rules.lessonMinutes * 60_000 });
+  const hours = (date: string, first: string, until = first, minutes = rules.lessonMinutes) => ({ from: instant(date, first), to: instant(date, until) + minutes * 60_000 });
 
   // A lesson handed to someone else takes none of his time, so it goes before the starts and the pair are worked out.
   const mine = i.bookings.filter((b) => !b.sample).map((b) => ({ ...b, slots: b.slots.filter((s) => s.handoff?.way !== "out") }));
   const off = [...i.off, ...pairBlocks(mine, i.oneDay, today, last)];
 
-  const spans = daySlots(mine, off, today, last, rules)
-    // "asked" with a note is a day off or a busy time that someone also asked for.
-    .slots.filter((s) => s.state === "lesson" || s.state === "off" || s.note !== undefined)
+  // The starts a day off or a busy time takes; the lessons come after, at their real hours.
+  const spans = daySlots([], off, today, last, rules)
+    .slots.filter((s) => s.state === "off")
     .map((s) => hours(s.date, s.start));
 
   const wholeDays = new Set(off.filter((d) => d.from === null || d.to === null).map((d) => d.date));
   for (const s of mine.flatMap((b) => b.slots)) {
     if (s.date === null || s.date < today || s.date > last || !HELD.includes(s.status)) continue;
-    // With no time yet it could be any of them. With one, its real hours count too: it may not be at a usual start.
+    // With no time yet it could be any of them.
     if (s.start === null) wholeDays.add(s.date);
-    else spans.push(hours(s.date, s.start));
+    else spans.push(hours(s.date, s.start, s.start, lessonLength(s, rules.lessonMinutes)));
   }
   for (const date of wholeDays) {
     // Not the night: a whole day is his working day, lunch too.

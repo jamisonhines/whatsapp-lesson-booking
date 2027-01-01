@@ -109,7 +109,7 @@ function done(out: SaveOut) {
   return out;
 }
 
-type L = { date?: string; start?: string; status?: string; guests?: string[]; price?: number };
+type L = { date?: string; start?: string; minutes?: number; status?: string; guests?: string[]; price?: number };
 function booked(client: string, lessons: L[], extra = "draft: null") {
   const id = `${client.toLowerCase()}-2027-01`;
   const slots = lessons.map((l, i) => ({ id: `l${i + 1}`, date: "2027-01-22", start: "10:00", status: "booked", sport: "ski", guests: ["g1"], ...l }));
@@ -243,15 +243,28 @@ describe("saving", () => {
     expect(settings()).toBe(SETTINGS.replace("[110, 140, 170, 200]", "[120, 150, 180, 210]"));
   });
 
-  test("a start a coming lesson uses can't go; a cancelled or past one doesn't hold it", async () => {
+  test("a start with coming lessons can go: they stay where they are, and it says who", async () => {
     booked("Ben", [{ status: "cancelled" }, { date: "2026-12-01", status: "done" }]);
-    const change: SettingsChange = { kind: "starts", starts: ["12:00", "15:00"] };
-    booked("Anna", [{}]);
+    booked("Anna", [{}, { date: "2027-01-23" }, { date: "2027-01-24", start: "12:00" }]);
     await begin();
-    await expect(save(change)).rejects.toThrow("Anna has a lesson at 10:00. Move it first, then take that time away.");
-    expect(settings()).toBe(SETTINGS);
+    const before = files();
+    const out = done(await save({ kind: "starts", starts: ["12:00", "15:00"] }));
+    expect(out.note).toBe("Anna (10:00) stays at the old time.");
+    expect(out.view.starts).toEqual(["12:00", "15:00"]);
+    expect(files()).toEqual(before);
+    // Only what this change takes away is said.
+    expect(done(await save({ kind: "starts", starts: ["12:00", "15:30"] })).note).toBeNull();
+    booked("Ben", [{ start: "12:00" }, { start: "15:30", status: "offered" }]);
+    expect(done(await save({ kind: "starts", starts: ["09:00"] })).note).toBe("Anna (12:00), Ben (12:00) and Ben (15:30) stay at the old time.");
+  });
+
+  test("a start moved half an hour: the lesson there keeps its time in the list of free times, and the new start is not free that day", async () => {
     booked("Anna", [{ start: "12:00" }]);
-    done(await save(change));
+    await begin();
+    done(await save({ kind: "starts", starts: ["10:00", "12:30", "15:00"] }));
+    const day = async (d: string) => (await host!.harness.behavior.runCli(["free", d, d])).stdout;
+    expect(await day("2027-01-22")).toMatch(/10:00[^\n]*free[^]*12:30[^\n]*Anna[^]*15:00[^\n]*free/);
+    expect(await day("2027-01-23")).toMatch(/12:30[^\n]*free/);
   });
 
   test("no command writes the settings", async () => {
@@ -533,21 +546,98 @@ describe("the lesson length", () => {
     expect(settings()).toBe(SETTINGS);
   });
 
-  test("it asks, then the calendar has the new length and nobody is emailed", async () => {
-    booked("Anna", [{}, { date: "2027-01-23", status: "requested" }]);
+  /** The rows as they would be with `minutes` on each lesson that has none. */
+  const keeping = (id: string, minutes = 120) => JSON.parse(/^slots: (.*)$/m.exec(file(id))![1]).every((l: { start: string | null; minutes?: number }) => l.start === null || l.minutes === minutes);
+
+  test("12:00 to 12:30, then another length, then a sync, with an invite out: no event is touched and nobody is told", async () => {
+    const id = booked("Anna", [{ start: "12:00" }, { date: "2027-01-23", start: "10:00" }]);
+    canInvite(id);
     booked("Ben", [{ date: "2026-12-10", status: "paid" }]);
     await begin();
-    const before = files();
-    const { token, ask } = asked(await save(HOUR));
-    expect(ask).toEqual({ about: "length", from: 120, to: 60, coming: 2, calendar: { name: "Old Lessons", coming: 1, past: 1 } });
-    asked(await save(HOUR, { token, choice: "move" }));
-    expect([settings(), minutesOf(ANNA)]).toEqual([SETTINGS, 120]);
-    const out = done(await save(HOUR, { token, choice: "change" }));
-    // No sync asked for: the save's own.
-    expect([minutesOf(ANNA), minutesOf("ben-2027-01/l1")]).toEqual([60, 60]);
-    expect([settings(), files(), emailed()]).toEqual([IN_HOURS, before, false]);
-    expect(out.view.lessonMinutes).toBe(60);
-    expect(out.note).toBe(NOTE);
+    await call("calendar_invite", { id, lessons: ["l1"], email: "ann@example.com", source: "booking" });
+    event(ANNA).guests[0]!.answer = "accepted";
+    event("ben-2027-01/l1").guests.push({ email: "ben@example.com", answer: "accepted" });
+    await sync();
+    const events = structuredClone([...at("old@group").events_.values()]);
+    const before = writes("old@group").length;
+    const untouched = async () => {
+      await sync();
+      expect([...at("old@group").events_.values()]).toEqual(events);
+      expect(writes("old@group")).toHaveLength(before);
+    };
+    expect(done(await save({ kind: "starts", starts: ["10:00", "12:30", "15:00"] })).note).toBe("Anna (12:00) stays at the old time.");
+    await untouched();
+    for (const lessonMinutes of [60, 150]) {
+      const out = done(await save({ kind: "starts", starts: ["10:00", "12:30", "15:00"], lessonMinutes }));
+      expect(out.note).toBe(lessonMinutes === 60 ? `Lessons you already have keep the length they had. ${NOTE}` : NOTE);
+      expect([out.view.lessonMinutes, keeping(id), keeping("ben-2027-01")]).toEqual([lessonMinutes, true, true]);
+      await untouched();
+    }
+    // Moved by hand he still means to tell them.
+    expect((await host!.harness.behavior.runCli(["lesson", "set", id, "l1", "end=15:00"])).exitCode).toBe(0);
+    await sync();
+    expect(minutesOf(ANNA)).toBe(180);
+    expect(writes("old@group").slice(before)).toMatchObject([{ op: "update", notify: true }]);
+  });
+
+  test("the lessons keep their length, their prices and when they were changed; new ones get the new length", async () => {
+    const id = booked("Anna", [{}, { date: "2027-01-23", start: "10:30", minutes: 150 }, { date: "2027-01-24", status: "cancelled" }]);
+    await begin();
+    const money = await total(id);
+    const out = done(await save(HOUR));
+    expect(settings()).toBe(IN_HOURS);
+    expect(file(id)).toMatch(/"start":"10:00","minutes":120.*"start":"10:30","minutes":150.*"start":"10:00","minutes":120/);
+    expect(file(id)).toContain('updated: "2026-12-18T08:00:00Z"');
+    expect([await total(id), out.view.lessonMinutes, out.note]).toEqual([money, 60, `Lessons you already have keep the length they had. ${NOTE}`]);
+    expect((await host!.harness.behavior.runCli(["lesson", "add", id, "2027-01-25@10:00", "--status", "booked"])).exitCode).toBe(0);
+    await sync();
+    expect([minutesOf(ANNA), minutesOf("anna-2027-01/l4")]).toEqual([120, 60]);
+  });
+
+  test("a draft written for the lessons is still for them; one that was out of date stays so", async () => {
+    booked("Anna", [{}], 'draft: "10:00 to 12:00?"\ndraft_for: "2027-01-22 10:00 ski 1 $110"');
+    booked("Ben", [{}], 'draft: "Hi"\ndraft_for: "2027-01-22 12:00 ski 1 $110"');
+    await begin();
+    done(await save(HOUR));
+    expect(file("anna-2027-01")).toContain('draft_for: "2027-01-22 10:00 120min ski 1 $110"');
+    expect(file("ben-2027-01")).toContain('draft_for: "2027-01-22 12:00 ski 1 $110"');
+  });
+
+  test("something can't be written: what the lessons kept is taken back, and nothing is saved", async () => {
+    booked("Anna", [{}]);
+    booked("Ben", [{ date: "2027-01-23" }], 'draft: "Hi"\ndraft_for: "2027-01-23 10:00 ski 1 $110"');
+    await begin();
+    store.afterPatch = () => chmodSync(root, 0o555);
+    await expect(save(HOUR)).rejects.toThrow(/EACCES/);
+    expect(settings()).toBe(SETTINGS);
+    const all = file("anna-2027-01") + file("ben-2027-01");
+    expect(all).not.toMatch(/minutes|120min/);
+    expect(all).toContain('draft_for: "2027-01-23 10:00 ski 1 $110"');
+  });
+
+  test("a length that can't be taken back is named", async () => {
+    booked("Anna", [{}]);
+    booked("Ben", [{}]);
+    await begin();
+    store.afterPatch = (id) => {
+      if (id !== "ben-2027-01") return;
+      store.afterPatch = null;
+      setSettings(`${SETTINGS}\n`);
+      writeFileSync(join(root, "bookings", "anna-2027-01.md"), file("anna-2027-01").replace('"sport":"ski"', '"sport":"sled"'));
+    };
+    await expect(save(HOUR)).rejects.toThrow(`${CHANGED_BY_HAND} These bookings kept a fixed length: Anna.`);
+  });
+
+  test("a booking file with a problem refuses another length, by name; the starts alone still save", async () => {
+    booked("Anna", [{}]);
+    await begin();
+    writeFileSync(join(root, "bookings", "anna-2027-01.md"), file("anna-2027-01").replace('"date":"2027-01-22"', '"date":"22 Jan"'));
+    await expect(save(HOUR)).rejects.toThrow("Anna's booking has a problem in its file, so its lessons can't keep the length they have. Fix that first. Nothing was saved.");
+    writeFileSync(join(root, "bookings", "ben-2027-01.md"), "---\nformat: 2\nclient: \"Ben\nslots: [\n---\n");
+    rmSync(join(root, "bookings", "anna-2027-01.md"));
+    await expect(save(HOUR)).rejects.toThrow("ben-2027-01.md's booking has a problem in its file");
+    expect(settings()).toBe(SETTINGS);
+    done(await save({ kind: "starts", starts: ["10:00", "12:30", "15:00"] }));
   });
 
   test("the free check follows: an hour taken at 11:30 no longer closes the 10:00 start", async () => {
@@ -560,125 +650,52 @@ describe("the lesson length", () => {
     expect(await day()).toMatch(/10:00[^\n]*free/);
   });
 
-  test("an invite out refuses it, naming the client, before the question and on its answer", async () => {
-    booked("Anna", [{}]);
-    booked("Ben", [{ date: "2027-01-23" }]);
-    await begin();
-    const { token } = asked(await save(HOUR));
-    event(ANNA).guests.push({ email: "ann@example.com", answer: "accepted" });
-    const before = writes("old@group").length;
-    const one = "Anna has a calendar invite for a lesson that is not over, and a new lesson length would email them. Change it after that lesson, or ask Claude. Nothing was saved.";
-    await expect(save(HOUR)).rejects.toThrow(one);
-    await expect(save(HOUR, { token, choice: "change" })).rejects.toThrow(one);
-    event("ben-2027-01/l1").guests.push({ email: "ben@example.com", answer: "needsAction" });
-    await expect(save(HOUR)).rejects.toThrow("Anna and Ben have calendar invites for lessons that are not over, and a new lesson length would email them. Change it after those lessons, or ask Claude. Nothing was saved.");
-    expect([settings(), writes("old@group").length]).toEqual([SETTINGS, before]);
-    // The starts alone email nobody.
-    done(await save({ kind: "starts", starts: ["10:00", "12:00", "16:00"] }));
-  });
-
-  test("an invite to a lesson that is over stops nothing and is not emailed", async () => {
-    booked("Ben", [{ date: "2026-12-10", status: "paid" }]);
-    await begin();
-    event("ben-2027-01/l1").guests.push({ email: "ben@example.com", answer: "accepted" });
-    const { token, ask } = asked(await save(HOUR));
-    expect(ask).toMatchObject({ coming: 0, calendar: { coming: 0, past: 1 } });
-    done(await save(HOUR, { token, choice: "change" }));
-    expect(emailed()).toBe(false);
-  });
-
-  test("an invite pressed at the same moment never lands halfway: one of the two waits, nobody is told of a change", async () => {
+  test("an invite pressed at the same moment waits or goes first; either way the event keeps its length and nobody is told of a change", async () => {
     const id = booked("Anna", [{}]);
     canInvite(id);
     await begin();
-    const { token } = asked(await save(HOUR));
-    // The invite is first in the queue: the save sees it and refuses.
     const release = at("old@group").hold("invite");
     const inviting = call("calendar_invite", { id, lessons: ["l1"], email: "ann@example.com", source: "booking" });
     await vi.waitFor(() => expect(at("old@group").calls.at(-1)?.op).toBe("invite"));
-    const saving = save(HOUR, { token, choice: "change" }).then(() => "saved", (cause: Error) => cause.message);
+    const saving = save(HOUR);
     await new Promise((r) => setTimeout(r, 50));
     expect(settings()).toBe(SETTINGS);
     release();
     await inviting;
-    expect(await saving).toContain("Anna has a calendar invite");
-    expect([settings(), minutesOf(ANNA)]).toEqual([SETTINGS, 120]);
-    expect(writes("old@group").some((c) => c.notify)).toBe(false);
-  });
-
-  test("the save first: an invite waits until the calendar has the new length", async () => {
-    const id = booked("Anna", [{}]);
-    canInvite(id);
-    await begin();
-    const { token } = asked(await save(HOUR));
-    const release = at("old@group").hold("update");
-    const saving = save(HOUR, { token, choice: "change" });
-    await vi.waitFor(() => expect(at("old@group").calls.at(-1)?.op).toBe("update"));
-    const inviting = call("calendar_invite", { id, lessons: ["l1"], email: "ann@example.com", source: "booking" });
-    await new Promise((r) => setTimeout(r, 50));
-    expect(writes("old@group").filter((c) => c.op === "invite")).toEqual([]);
-    release();
     done(await saving);
-    await inviting;
-    expect([minutesOf(ANNA), event(ANNA).guests.length]).toEqual([60, 1]);
+    await sync();
+    expect([settings(), minutesOf(ANNA), event(ANNA).guests.length]).toEqual([IN_HOURS, 120, 1]);
     expect(writes("old@group").some((c) => c.notify)).toBe(false);
-  });
-
-  test("the calendar can't be read: refused while the sync is on, no matter while it is off", async () => {
-    booked("Anna", [{}]);
-    await begin();
-    at("old@group").list = async () => { throw new Error("Google answered 500."); };
-    await expect(save(HOUR)).rejects.toThrow("Your lessons calendar can't be read, so nothing was saved: Google answered 500.");
-    expect(settings()).toBe(SETTINGS);
-    setSettings(SETTINGS.replace("connector: gws", "connector: off"));
-    const { token, ask } = asked(await save(HOUR));
-    expect(ask).toEqual({ about: "length", from: 120, to: 60, coming: 1, calendar: null });
-    done(await save(HOUR, { token, choice: "change" }));
-    expect(settings()).toBe(IN_HOURS.replace("connector: gws", "connector: off"));
   });
 
   test.each([
-    ["a time zone that is none", (s: string) => s.replace("Asia/Dubai", "Asia/Dubay"), 'time_zone "Asia/Dubay" is not a time zone (write one like Europe/Zurich).'],
-    ["no account", (s: string) => s.replace("  account: /tmp/nobody\n", ""), "calendar account is missing: give the folder gws signs in from."],
-    ["a connector nobody knows", (s: string) => s.replace("connector: gws", "connector: gwss"), 'calendar connector must be gws, claude or off, not "gwss".'],
-  ])("the sync is meant to be on but settings.md has a problem (%s): refused with that line, nothing asked", async (_, broken, line) => {
-    booked("Anna", [{}]);
+    ["Google doesn't answer", (s: string) => s],
+    ["the sync is off", (s: string) => s.replace("connector: gws", "connector: off")],
+    ["settings.md has a problem", (s: string) => s.replace("Asia/Dubai", "Asia/Dubay")],
+  ])("%s: it still saves, the lessons keep their length and no later sync tells anyone", async (_, broken) => {
+    const id = booked("Anna", [{}]);
     await begin();
     event(ANNA).guests.push({ email: "ann@example.com", answer: "accepted" });
-    const text = broken(SETTINGS);
-    setSettings(text);
-    await expect(save(HOUR)).rejects.toThrow(`settings.md has a problem, so the invites can't be checked: ${line} Fix that first. Nothing was saved.`);
-    expect(settings()).toBe(text);
-    // Starts alone move no event's end.
-    done(await save({ kind: "starts", starts: ["10:00", "12:00", "16:00"] }));
-  });
-
-  test("a sync that is off on purpose asks, also beside another problem in the file", async () => {
-    booked("Anna", [{ status: "requested" }]);
-    await begin();
-    setSettings(SETTINGS.replace("connector: gws", "connector: off").replace("confirm_hours: 24", "confirm_hours: soon"));
-    expect(asked(await save(HOUR)).ask).toEqual({ about: "length", from: 120, to: 60, coming: 1, calendar: null });
-  });
-
-  test("a lesson the calendar didn't take is said, and the next sync mends it", async () => {
-    booked("Anna", [{}], 'draft: "10:00 to 12:00?"');
-    await begin();
-    const { token } = asked(await save(HOUR));
-    at("old@group").failNext("update", "before");
-    const out = done(await save(HOUR, { token, choice: "change" }));
-    expect(out.note).toBe(`The length was changed, but 1 lesson isn't right in your calendar yet: Google Calendar (gws) failed: no answer in a minute. Check the draft for Anna: it may still say the old length. ${NOTE}`);
+    const before = writes("old@group").length;
+    const { list } = at("old@group");
+    at("old@group").list = async () => { throw new Error("Google answered 500."); };
+    setSettings(broken(SETTINGS));
+    done(await save(HOUR));
+    expect([settings(), keeping(id)]).toEqual([broken(IN_HOURS), true]);
+    at("old@group").list = list;
+    setSettings(IN_HOURS);
     await sync();
-    expect(minutesOf(ANNA)).toBe(60);
+    expect([minutesOf(ANNA), writes("old@group").length]).toEqual([120, before]);
   });
 
-  test("the file changed by hand after the question: refused, and no event moves", async () => {
+  test("the file changed by hand since: refused, and no lesson or event is touched", async () => {
     booked("Anna", [{}]);
     await begin();
     const { hash } = await get();
-    const { token } = asked(await save(HOUR));
+    const before = files();
     setSettings(SETTINGS.replace("name: Ann", "name: Anna"));
-    await expect(save(HOUR, { token, choice: "change" }, hash)).rejects.toThrow(CHANGED_BY_HAND);
-    expect(minutesOf(ANNA)).toBe(120);
+    await expect(save(HOUR, undefined, hash)).rejects.toThrow(CHANGED_BY_HAND);
+    expect([minutesOf(ANNA), files()]).toEqual([120, before]);
   });
 });
 

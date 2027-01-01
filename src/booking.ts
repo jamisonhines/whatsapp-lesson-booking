@@ -10,7 +10,7 @@ import { upgradeV1 } from "./legacy";
 import { MAX_LESSONS, MAX_PRICE, bookingMoney, lessonsFingerprint } from "./price";
 import type { Rules } from "./rules";
 import { whatsappDigits } from "./whatsapp";
-import { money, shortDate, startsText } from "./format";
+import { money, shortDate } from "./format";
 import { GROUP_JID, readReplyTo, type ReplyTo } from "./chat";
 import type { HeadsUpLine } from "./headsup";
 import { readDraftBy, type DraftBy } from "./draft-by";
@@ -46,11 +46,13 @@ export type Guest = { id: string; name: string; whatsapp: string | null; level: 
  * `settled`: the day (yyyy-mm-dd) the cut was paid or received.
  */
 export type Handoff = { way: "out" | "in"; instructor: string; percent: number; settled?: string };
-/** One lesson (lesson_minutes long). `date` and `start` may be null only on a requested lesson. */
+/** One lesson. `date` and `start` may be null only on a requested lesson. */
 export type Lesson = {
   id: string;
   date: string | null;
   start: string | null;
+  /** Its own length; without one it is lesson_minutes long (read it with lessonLength in format.ts). */
+  minutes?: number;
   status: LessonStatus;
   sport: Sport;
   guests: string[];
@@ -180,6 +182,9 @@ export function isTime(value: string): boolean {
 export function isPrice(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= MAX_PRICE;
 }
+
+/** A lesson's own length: whole minutes, at most a day. */
+export const isLength = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 1440;
 
 /** Instructor ids: lowercase letters, digits and dashes. */
 export const isInstructorId = (value: unknown): value is string => typeof value === "string" && /^[a-z0-9][a-z0-9-]*$/.test(value);
@@ -482,10 +487,6 @@ function readSlots(raw: Record<string, unknown>, b: Booking, rules: Rules): void
       partProblem(b, `${at}: time "${start}" is not a time (hh:mm). Showing it as not set.`);
       start = null;
     }
-    // A warning only (not a part problem): the lesson stays editable, so it can be moved to one of the starts in settings.md.
-    // Not for a lesson that is over or cancelled: it happened at that time, and there is nothing to move.
-    const coming = status === "requested" || status === "offered" || status === "booked";
-    if (coming && start !== null && !rules.starts.includes(start)) b.problems.push(`${at}: start ${start} is not ${startsText(rules.starts)}.`);
     if (date === null && status !== "requested") partProblem(b, `${at}: a ${status} lesson has no date. Only a requested lesson may have no date.`);
 
     const named = asList(rec.guests).map(text).filter((g): g is string => g !== null);
@@ -495,6 +496,10 @@ function readSlots(raw: Record<string, unknown>, b: Booking, rules: Rules): void
     if (guests.length > most) partProblem(b, `${at}: ${guests.length} people; at most ${most} can be on a lesson, so it is priced for ${most}.`);
 
     const lesson: Lesson = { id, date, start, status, sport, guests };
+    if (rec.minutes !== undefined && rec.minutes !== null) {
+      if (isLength(rec.minutes)) lesson.minutes = rec.minutes;
+      else partProblem(b, `${at}: length "${String(rec.minutes)}" is not a number of minutes from 1 to 1440. Showing your usual length.`);
+    }
     for (const key of ["price", "base", "extra"] as const) {
       if (rec[key] === undefined || rec[key] === null) continue;
       if (isPrice(rec[key])) lesson[key] = rec[key];

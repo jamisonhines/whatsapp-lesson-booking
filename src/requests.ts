@@ -8,7 +8,8 @@ import { z } from "zod";
 import { writeWhole } from "./auto/state";
 import { appendNote, isInstructorId, isPercent, newBookingText, patchBookingText, PERCENT_ERROR, type Booking, type Guest, type Lesson, type Level } from "./booking";
 import type { ChatMessage } from "./chat";
-import { endTime, todayIn } from "./format";
+import { endTime, lessonLength, todayIn } from "./format";
+import { lengthOf } from "./request-view";
 import { NO_CARD, NO_CARD_NUMBER, instructorChatId } from "./instructor-chat";
 import type { Instructor, InstructorBook } from "./instructors";
 import { addGuest, checkPart, MAX_GUESTS, NAME_MAX, setHandoff, updateGuest, type Part } from "./lessons";
@@ -247,7 +248,7 @@ export function requestsServer(deps: RequestsDeps) {
         if (l.date === null || l.start === null) throw new Error("Give the lesson a day and a time first.");
         if (l.guests.length === 0) throw new Error("Nobody is on this lesson yet.");
         return {
-          date: l.date, start: l.start, end: endTime(l.start, rules.lessonMinutes)!, sport: l.sport, people: l.guests.length,
+          date: l.date, start: l.start, end: endTime(l.start, lessonLength(l, rules.lessonMinutes))!, sport: l.sport, people: l.guests.length,
           levels: l.guests.map((g) => b.guests.find((x) => x.id === g)?.level ?? null),
           price: b.money.lessons.find((m) => m.id === l.id)!.price,
         };
@@ -421,7 +422,9 @@ export function requestsServer(deps: RequestsDeps) {
     const [client] = people;
     const same = terms.currency === rules.currency;
     const slots = terms.lessons.map((l, i): Lesson => ({
-      id: `l${i + 1}`, date: l.date, start: l.start, status: "offered", sport: l.sport, guests: on[i].map((n) => `g${n + 1}`),
+      id: `l${i + 1}`, date: l.date, start: l.start,
+      // As long as they wrote, also when that is his usual length today.
+      minutes: lengthOf(l), status: "offered", sport: l.sport, guests: on[i].map((n) => `g${n + 1}`),
       // The agreed price, also when it is the list's today: it must not follow the list later.
       ...(same ? { price: l.price } : {}),
       ...(meet[i] === null ? {} : { meeting_point: meet[i]! }),

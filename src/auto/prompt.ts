@@ -2,7 +2,7 @@
 // three files as guidance, the free times, what it may change, and a JSON answer.
 import type { Booking } from "../booking";
 import { draftContext, targetRules, writingRules, type DraftInput } from "../draft";
-import { shortDate } from "../format";
+import { shortDate, timeRange } from "../format";
 import type { OneDayRule, Weekday } from "../settings";
 import type { AutoFile } from "./inputs";
 
@@ -29,7 +29,7 @@ function idLines(b: Booking): string {
   const people = b.guests.map((g) => `${g.id}: ${g.name}`);
   const lessons = b.slots
     .filter((s) => s.status !== "cancelled")
-    .map((s) => `${s.id}: ${s.date === null ? "date not set" : shortDate(s.date)}${s.start === null ? ", time not set" : ` ${s.start}`}, ${s.sport}, ${s.status}`);
+    .map((s) => `${s.id}: ${s.date === null ? "date not set" : shortDate(s.date)}${s.start === null ? ", time not set" : ` ${s.minutes === undefined ? s.start : timeRange(s.start, s.minutes)}`}, ${s.sport}, ${s.status}`);
   return `People:\n${people.join("\n")}\nLessons:\n${lessons.length === 0 ? "(none)" : lessons.join("\n")}`;
 }
 

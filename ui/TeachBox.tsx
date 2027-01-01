@@ -17,6 +17,7 @@ import { lookAt } from "../src/their-times";
 import { I } from "./icons";
 import type { Save } from "./LessonCard";
 import { LessonRequests, RequestsContext, useTap } from "./Requests";
+import { lessonLength } from "../src/format";
 import { cn } from "@/lib/utils";
 
 /** Adds an instructor by name; their id and the new book, or null when it was refused (the page says why). */
@@ -38,9 +39,9 @@ function withAdded(book: InstructorBook, added: InstructorBook | null): Instruct
   return { ...book, instructors: [...book.instructors, ...extra] };
 }
 
-/** ", looks open" when they look open for all these lessons, ", taken" when they are taken for any, else nothing. */
-function lookWords(share: ShareState | null, instructor: string, lessons: Lesson[]): string {
-  const looks = lessons.map((s) => lookAt(share?.theirs[instructor], s.date, s.start, share?.starts));
+/** ", looks open" when they look open for all these lessons, ", taken" when they are taken for any, else nothing. Their times are read for his usual length, so a lesson with another one says nothing. */
+function lookWords(share: ShareState | null, instructor: string, lessons: Lesson[], usual: number): string {
+  const looks = lessons.map((s) => (lessonLength(s, usual) === usual ? lookAt(share?.theirs[instructor], s.date, s.start, share?.starts) : null));
   if (looks.includes("taken")) return ", taken";
   return looks.every((look) => look === "open") ? ", looks open" : "";
 }
@@ -53,6 +54,7 @@ function Editor({
   save,
   onAddInstructor,
   onClose,
+  usual,
 }: {
   row: Booking;
   lesson: Lesson;
@@ -61,6 +63,7 @@ function Editor({
   save: Save;
   onAddInstructor: AddInstructor;
   onClose: () => void;
+  usual: number;
 }) {
   const h = l.handoff;
   const ids = useId();
@@ -175,7 +178,7 @@ function Editor({
                   <option value="">Pick an instructor</option>
                   {known.instructors.map((i) => (
                     <option key={i.id} value={i.id}>
-                      {c.way === "out" ? `${i.name}${lookWords(share, i.id, going)}` : i.name}
+                      {c.way === "out" ? `${i.name}${lookWords(share, i.id, going, usual)}` : i.name}
                     </option>
                   ))}
                   {who !== "" && !listed ? <option value={who}>{instructorName(known, who)}</option> : null}
@@ -205,7 +208,7 @@ function Editor({
                     void addNew();
                   }}
                 >
-                  <input value={newName} onChange={(e) => setNewName(e.target.value)} aria-label="New instructor's name" placeholder="Their name" className="inp dark" />
+                  <input value={newName} onChange={(e) => setNewName(e.target.value)} aria-label="New instructor's name" placeholder="Their name" className="inp fld" />
                   <button type="submit" className="b" disabled={pending}>
                     Add
                   </button>
@@ -254,6 +257,7 @@ export function TeachBox({
   onAddInstructor,
   today,
   currency,
+  usual,
 }: {
   row: Booking;
   lesson: Lesson;
@@ -266,6 +270,8 @@ export function TeachBox({
   today: string;
   /** settings.md's currency. */
   currency: string;
+  /** settings.md's lesson length. */
+  usual: number;
 }) {
   const [editing, setEditing] = useState(false);
   const h = l.handoff;
@@ -321,7 +327,7 @@ export function TeachBox({
         )}
       </div>
       <LessonRequests booking={row.id} lesson={l.id} />
-      {editing ? <Editor row={row} lesson={l} book={book} share={share} save={save} onAddInstructor={onAddInstructor} onClose={() => setEditing(false)} /> : null}
+      {editing ? <Editor usual={usual} row={row} lesson={l} book={book} share={share} save={save} onAddInstructor={onAddInstructor} onClose={() => setEditing(false)} /> : null}
     </>
   );
 }

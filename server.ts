@@ -12,10 +12,10 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
-import { CHAT_KEY, GROUP_JID, LESSON_STATUSES, LEVELS, PERCENT_ERROR, SPORTS, STATUSES, isPercent, lessonsFingerprint, type Booking, type BookingPatch, type Handoff, type Lesson, type Level, type LessonStatus, type Sport } from "./src/booking";
+import { CHAT_KEY, GROUP_JID, LESSON_STATUSES, LEVELS, PERCENT_ERROR, SPORTS, STATUSES, isPercent, isTime, lessonsFingerprint, type Booking, type BookingPatch, type Handoff, type Lesson, type Level, type LessonStatus, type Sport } from "./src/booking";
 import { MAX_LESSONS, MAX_PRICE, priceTable } from "./src/price";
 import { parseRules, type Rules } from "./src/rules";
-import { money, timeRange } from "./src/format";
+import { lessonLength, minutesTo, money, startsText, timeRange } from "./src/format";
 import { hostContract, macByName, MESSAGE_KINDS, newChatOf, noChat, parseMacs, phoneDigits, pickRead, READ_LIMIT, WHATSAPP_OFF, type ChatMessage, type ChatRead, type GroupRead, type MacRead, type SharedGroups, type StudyRead } from "./src/chat";
 import { bookingChats, CHAT_NOT_ON_BOOKING, chatName, currentChat, draftChatGone, GONE_CHAT_NAME, GROUP_HAS_DRAFT, leadPins, nextGroupId, type ChatTab } from "./src/chats";
 import { dateTimeIn, buildPrompt, extractDraft, messageLine, runClaude, type DraftInput } from "./src/draft";
@@ -190,6 +190,7 @@ const lessonIn = z
     id: z.string().max(10),
     date: z.string().max(10).nullable(),
     start: z.string().max(5).nullable(),
+    minutes: z.number().optional(),
     status: z.enum(LESSON_STATUSES),
     sport: z.enum(SPORTS),
     guests: z.array(z.string().max(10)).max(MAX_GUESTS),
@@ -1572,7 +1573,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       await changePart(d, c.bookingId, (p, _b, rules) => {
         const l = p.slots.find((x) => x.id === c.lessonId);
         // Changed since the plan (booked by hand, moved, cancelled): the Yes no longer applies.
-        if (l === undefined || l.status !== "offered" || l.date !== seen.date || l.start !== seen.start || l.date === null) throw new NotOffered();
+        if (l === undefined || l.status !== "offered" || l.date !== seen.date || l.start !== seen.start || l.minutes !== seen.minutes || l.date === null) throw new NotOffered();
         note = `${c.who} confirmed by calendar invite (${whenWords(l)})`;
         return updateLesson(p, c.lessonId, { status: "booked" }, rules);
       });
@@ -1595,9 +1596,9 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   /** By the days and the settings asked for. A failed read is kept too, so it isn't tried again at once. */
   const busyCache = new Map<string, Kept>();
   const busyReading = new Map<string, Promise<Busy>>();
-  /** The settings that change what a read finds: the lesson starts and length cut the events into slots. */
-  const busySettings = (s: Settings, rules: Rules) => JSON.stringify([s.timeZone, s.calendar.account, s.calendar.busyCalendars, s.calendar.allDayBlocks, s.calendar.blockedCalendars, rules.starts, rules.lessonMinutes]);
-  const busyKey = (s: Settings, rules: Rules, from: string, to: string) => JSON.stringify([from, to, busySettings(s, rules)]);
+  /** The settings that change what a read finds. */
+  const busySettings = (s: Settings) => JSON.stringify([s.timeZone, s.calendar.account, s.calendar.busyCalendars, s.calendar.allDayBlocks, s.calendar.blockedCalendars]);
+  const busyKey = (s: Settings, rules: Rules, from: string, to: string) => JSON.stringify([from, to, busySettings(s)]);
   const isFresh = (b: Busy | undefined): b is Busy => b !== undefined && Date.now() - b.at < BUSY_FRESH_MS;
 
   /** One read at a time for the same days. Never throws: a failure keeps the last blocks and says why. */
@@ -1614,12 +1615,12 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         // One call per calendar: an event doesn't say which calendar it is on.
         const ids = [...new Set([...s.calendar.busyCalendars, ...s.calendar.allDayBlocks, ...s.calendar.blockedCalendars])];
         const byCalendar = await Promise.all(ids.map(async (calendarId) => ({ calendarId, events: await connector.events([calendarId], fromUtc, toUtc) })));
-        out = { at: Date.now(), blocks: calendarBlocks(byCalendar, { ...s.calendar, timeZone: s.timeZone }, from, to, rules), error: null };
+        out = { at: Date.now(), blocks: calendarBlocks(byCalendar, { ...s.calendar, timeZone: s.timeZone }, from, to), error: null };
       } catch (cause) {
         out = { at: Date.now(), blocks: busyCache.get(key)?.blocks ?? [], error: errorText(cause) };
       }
       for (const [k, v] of busyCache) if (Date.now() - v.at > 60 * 60_000) busyCache.delete(k);
-      busyCache.set(key, { ...out, from, to, settings: busySettings(s, rules) });
+      busyCache.set(key, { ...out, from, to, settings: busySettings(s) });
       busyReading.delete(key);
       return out;
     })();
@@ -1640,7 +1641,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   /** The newest kept read with the same settings that covers these bookings' lesson days, as far as the days asked for go. */
   function coveringRead(ask: { s: Settings; rules: Rules; from: string; to: string }, rows: Booking[]): Kept | undefined {
     const days = rows.flatMap((b) => (b.sample ? [] : b.slots.flatMap((l) => (l.status === "cancelled" || l.date === null ? [] : [l.date < ask.from ? ask.from : l.date > ask.to ? ask.to : l.date])))).sort();
-    const settings = busySettings(ask.s, ask.rules);
+    const settings = busySettings(ask.s);
     return [...busyCache.values()].filter((k) => k.settings === settings && (days.length === 0 || (k.from <= days[0] && k.to >= days[days.length - 1]))).sort((a, b) => b.at - a.at)[0];
   }
 
@@ -1816,7 +1817,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     if (sent.length === 0) return { invited, already, failed, draft: "kept-yours", draftText: "" };
 
     const lead = b.guests[0];
-    const draftText = inviteDraft(firstWord(lead?.name ?? b.client), email, sent.map((l) => `${dayText(l.date!)}, ${timeRange(l.start!, lessonMinutes)}`));
+    const draftText = inviteDraft(firstWord(lead?.name ?? b.client), email, sent.map((l) => `${dayText(l.date!)}, ${timeRange(l.start!, lessonLength(l, lessonMinutes))}`));
     let written: Booking | null = null;
     try {
       const draft = await write(bookingId, async (dd): Promise<Invited["draft"]> => {
@@ -4040,8 +4041,8 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     "  bb lessons show <id> [--json]",
     "  bb lessons add <client> [--sport ski|snowboard] [--whatsapp <number>]",
     "  bb lessons set <id> <field>=<value>... [--to g2|c1] fields: client, whatsapp, sport, draft, email; --to says which chat the draft is for",
-    "  bb lessons lesson add <id> <yyyy-mm-dd|none>@<hh:mm|none> [--status <s>] [--sport ski|snowboard] [--guests g1,g2] [--meet <text>]",
-    "  bb lessons lesson set <id> <lessonId> [date=..] [start=..] [status=..] [sport=..] [price=<n>|price=] [meet=..]",
+    "  bb lessons lesson add <id> <yyyy-mm-dd|none>@<hh:mm|none> [--end <hh:mm>] [--status <s>] [--sport ski|snowboard] [--guests g1,g2] [--meet <text>]",
+    "  bb lessons lesson set <id> <lessonId> [date=..] [start=..] [end=..|end=usual] [status=..] [sport=..] [price=<n>|price=] [meet=..]",
     "  bb lessons lesson delete <id> <lessonId>",
     "  bb lessons lesson teach <id> <lessonId> me|to:<instructor>|from:<instructor> [--percent <n>] [--all]   who teaches it; --all: every other lesson not cancelled or settled too",
     "  bb lessons instructor list [--json]                 instructors you hand lessons to or get them from, and their commission percent",
@@ -4223,15 +4224,17 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
           const [verb, target, ...rest] = args;
           if (target === undefined) throw new Error(usage);
           if (verb === "add" && rest.length >= 1) {
-            const { words, flags } = readFlags(rest, ["--status", "--sport", "--guests", "--meet"]);
+            const { words, flags } = readFlags(rest, ["--end", "--status", "--sport", "--guests", "--meet"]);
             const m = /^(\d{4}-\d{2}-\d{2}|none)@(\d{2}:\d{2}|none)$/.exec(words[0] ?? "");
             if (m === null || words.length !== 1) throw new Error(`"${words.join(" ")}" is not a lesson time. Write it as yyyy-mm-dd@hh:mm (none for a date or time not set yet), for example 2027-01-14@10:00 or none@none`);
+            if (flags["--end"] !== undefined && (m[2] === "none" || !isTime(flags["--end"]))) throw new Error("--end is a time like 13:00, for a lesson with a start time");
             const added = await changePart(d, target, (p, b, rules) =>
               addLesson(
                 p,
                 {
                 date: m[1] === "none" ? null : m[1],
                 start: m[2] === "none" ? null : m[2],
+                ...(flags["--end"] === undefined ? {} : { minutes: minutesTo(m[2], flags["--end"]) }),
                 status: flags["--status"] as LessonStatus | undefined,
                 sport: (flags["--sport"] ?? b.sport ?? p.slots.at(-1)?.sport ?? "ski") as Sport,
                 guests: flags["--guests"]?.split(",").map((g) => g.trim()).filter(Boolean),
@@ -4248,19 +4251,33 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
             const saved = await changePart(d, target, (p, b, rules) => {
               const money = b.money.lessons.find((l) => l.id === lessonId);
               const change: Parameters<typeof updateLesson>[2] = {};
+              let end: string | null = null;
               for (const [key, value] of pairsOf(pairs)) {
                 if (key === "date" || key === "start") change[key] = value === "" || value === "none" ? null : value;
+                else if (key === "end") {
+                  if (value === "usual") change.minutes = null;
+                  else if (isTime(value)) end = value;
+                  else throw new Error("end is a time like 13:00, or usual for your usual length");
+                }
                 else if (key === "status") change.status = value as LessonStatus;
                 else if (key === "sport") change.sport = value as Sport;
                 else if (key === "meet") change.meeting_point = value;
                 else if (key === "price") change.price = parsePrice(value, money?.listPrice ?? 0);
                 else if (key === "base" || key === "extra") throw new Error("Use price=<whole lesson price>.");
-                else throw new Error(`Can't set "${key}" on a lesson. Fields: date, start, status, sport, price, meet`);
+                else throw new Error(`Can't set "${key}" on a lesson. Fields: date, start, end, status, sport, price, meet`);
+              }
+              if (end !== null) {
+                const start = change.start === undefined ? (p.slots.find((l) => l.id === lessonId)?.start ?? null) : change.start;
+                if (start === null) throw new Error("Give the lesson a start time too");
+                change.minutes = minutesTo(start, end);
+              } else if (typeof change.start === "string" && isTime(change.start) && !rules.starts.includes(change.start) && change.start !== p.slots.find((l) => l.id === lessonId)?.start) {
+                // Typed, so it may be a slip, also on a lesson with its own length: an invited client would be emailed.
+                throw new Error(`Lessons start at ${startsText(rules.starts)} only. For another time, say when the lesson ends too`);
               }
               return updateLesson(p, lessonId, change, rules);
             });
             // Only a change of day or time can bring a new clash.
-            const moved = [...pairsOf(pairs)].some(([key]) => key === "date" || key === "start");
+            const moved = [...pairsOf(pairs)].some(([key]) => key === "date" || key === "start" || key === "end");
             return moved ? updatedWithHeadsUp(d, saved, lessonId) : updated(saved);
           }
           if (verb === "delete" && rest.length === 1) return updated(await changePart(d, target, (p) => deleteLesson(p, rest[0])));

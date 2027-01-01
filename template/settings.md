@@ -26,12 +26,15 @@ time_zone: Europe/Zurich
 # Another one only changes the label: no price is converted.
 currency: USD
 
-# lesson_minutes: how long one lesson is, in minutes (5 to 600). Each lesson on
-# a booking is one slot this long. Change it on the Settings tab: that checks
-# that no client with a calendar invite would be emailed.
+# lesson_minutes: how long one lesson is, in minutes (5 to 600), unless it has a
+# length of its own. Change it on the Settings tab: that lets the lessons you
+# already have keep their length. Changed here by hand, they all get the new
+# one, and Google emails the clients with a calendar invite.
 lesson_minutes: 120
 
-# starts: the only times a lesson may start, in 24-hour hh:mm, in quotes.
+# starts: when your lessons usually start, in 24-hour hh:mm, in quotes. A lesson
+# at another time ("Another time" on its card) takes the starts it overlaps.
+# Lessons you already have stay where they are when you change these.
 # Starts must be at least lesson_minutes apart. Leave a gap for lunch by
 # leaving that time out. Examples:
 #   2-hour lessons:  lesson_minutes: 120  starts: ["09:00", "11:00", "14:00"]

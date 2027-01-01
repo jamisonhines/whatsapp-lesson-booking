@@ -222,7 +222,7 @@ describe("the switch", () => {
     await expect(call("instructor_set", { id: "nino", google: null })).rejects.toThrow("Turn sharing off first.");
   });
 
-  test("another lesson length saved on the Settings tab reaches the shared times without a sync asked for", async () => {
+  test("another lesson length saved on the Settings tab: the open times follow without a sync asked for, a lesson keeps its hours", async () => {
     booked("Anna");
     await begin();
     await turnedOn();
@@ -231,9 +231,11 @@ describe("the switch", () => {
     const { rules } = (await call("bookings_list")) as { rules: { starts: string[] } };
     const { hash } = (await call("settings_get")) as { hash: string };
     const change = { kind: "starts", starts: rules.starts, lessonMinutes: 60 };
-    const { token } = (await call("settings_save", { hash, change })) as { token: string };
-    await call("settings_save", { hash, change, answer: { token, choice: "change" } });
-    await wait(() => expect(ends()).toEqual(["2027-01-22T07:00:00Z"]));
+    const open = () => [...held().events.values()].filter((e) => e.startUtc === "2027-01-23T06:00:00Z").map((e) => e.endUtc);
+    expect(open()).toEqual(["2027-01-23T08:00:00Z"]);
+    expect(await call("settings_save", { hash, change })).toMatchObject({ status: "saved" });
+    await wait(() => expect(open()).toEqual(["2027-01-23T07:00:00Z"]));
+    expect(ends()).toEqual(["2027-01-22T08:00:00Z"]);
     expect(mine.calls.some((c) => c.notify)).toBe(false);
   }, 10_000);
 

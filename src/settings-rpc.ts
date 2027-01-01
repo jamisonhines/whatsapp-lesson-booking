@@ -10,11 +10,11 @@ import type { CalendarConnector, CalendarInfo, LessonEvent } from "./connector";
 import { todayIn } from "./format";
 import { checkPart, partHash } from "./lessons";
 import { WEEKDAYS } from "./one-day";
-import { agreedTotals, keptSlots, lengthReach, priceImpact, startInUse, tooManyPeople, unkeptSlots } from "./price-change";
+import { agreedTotals, keptLengths, keptSlots, lessonsStaying, priceImpact, tooManyPeople, unkeptLengths, unkeptSlots } from "./price-change";
 import { parseRules, type Rules } from "./rules";
 import { parseAutoDrafts, parseOneDayPerWeek, parseSettings, syncState, type CalendarSettings, type Settings } from "./settings";
 import { CHANGED_BY_HAND, editSettings, settingsHash, type SettingsChange } from "./settings-edit";
-import { BOOKINGS_GO_THERE, CALENDAR_GONE, CANT_WRITE_THERE, DAYS_OFF_FROM_THERE, MOVE_OPEN, MOVE_UNREADABLE, RELOADING, RULES_MAY_DIFFER, SHARED_THERE, backAgain, cantCheckPrice, invitesOut, invitesThere, invitesUnchecked, lengthNotInYet, notInYet, oldLengthDrafts, type SaveAsk, type SaveOut, type SettingsCalendars, type SettingsView } from "./settings-view";
+import { BOOKINGS_GO_THERE, CALENDAR_GONE, CANT_WRITE_THERE, DAYS_OFF_FROM_THERE, LESSONS_KEEP_LENGTH, MOVE_OPEN, MOVE_UNREADABLE, RELOADING, RULES_MAY_DIFFER, SHARED_THERE, backAgain, cantCheckPrice, cantKeepLength, lessonsStay, invitesThere, notInYet, type SaveAsk, type SaveOut, type SettingsCalendars, type SettingsView } from "./settings-view";
 import { blockedLine } from "./setup-words";
 import { LEGACY_WRITE, listBookings, patchBooking, readBooking, writeAtomic } from "./store";
 
@@ -180,7 +180,13 @@ export function settingsHandlers(deps: SettingsDeps) {
       if (choice !== "change" && !(choice === "keep" && impact.lessons > 0)) return { status: "ask", token, ask };
       keep = choice === "keep";
     }
-    if (keep) await keepThenPut(dir, rows, before, after, md, out);
+    if (keep) {
+      const holds = rows.flatMap((was) => {
+        const kept = keptSlots(was, before, after);
+        return kept === null ? [] : [{ was, kept }];
+      });
+      await keepThenPut(dir, holds, unkeptSlots, "price", before, md, out);
+    }
     else await put(md, out);
     const drafts = rows.filter((b) => b.draft !== null).map(({ id, client }) => ({ id, client }));
     const sizes = (r: Rules) => r.tiers.map((t) => t.fromLessons);
@@ -188,24 +194,22 @@ export function settingsHandlers(deps: SettingsDeps) {
     return saved(out, { drafts, ...(renamed ? { note: RULES_MAY_DIFFER } : {}) });
   }
 
+  type Hold = { was: Booking; kept: Lesson[] };
   /**
-   * The booking files first, settings.md last: a price equal to the present one changes no amount,
-   * so a stop anywhere leaves every total as it was. A failure takes the added prices back.
+   * The booking files first, settings.md last: what a lesson keeps equals what it has now, so a stop
+   * anywhere leaves every price and time as it was. A failure takes it back (`back`: the slots without it).
    */
-  async function keepThenPut(dir: string, rows: Booking[], before: Rules, after: Rules, md: string, out: string): Promise<void> {
-    const holds = rows.flatMap((was) => {
-      const kept = keptSlots(was, before, after);
-      return kept === null ? [] : [{ was, kept }];
-    });
+  async function keepThenPut(dir: string, holds: Hold[], back: (now: Booking, was: Booking, kept: Lesson[]) => Lesson[], what: string, before: Rules, md: string, out: string): Promise<void> {
     for (const { was, kept } of holds) {
       const why = whyNoWrite(was, kept, before);
       if (why !== null) throw new Error(`${was.client}'s booking can't be changed: ${sentence(why)} Nothing was saved.`);
     }
-    const written: typeof holds = [];
+    const written: Hold[] = [];
+    const quiet = { keepUpdated: true, draftStays: true };
     try {
       for (const hold of holds) {
         if (deps.stopped()) throw new Error(RELOADING);
-        await deps.oneAtATime(hold.was.id, () => patchBooking(dir, hold.was.id, { slots: hold.kept }, { baseHash: partHash(hold.was), keepUpdated: true }, before));
+        await deps.oneAtATime(hold.was.id, () => patchBooking(dir, hold.was.id, { slots: hold.kept }, { baseHash: partHash(hold.was), ...quiet }, before));
         written.push(hold);
       }
       await put(md, out);
@@ -214,65 +218,46 @@ export function settingsHandlers(deps: SettingsDeps) {
       for (const { was, kept } of written) {
         await deps.oneAtATime(was.id, async () => {
           const now = await readBooking(dir, was.id, before);
-          const slots = unkeptSlots(now, was, kept);
-          if (!isDeepStrictEqual(slots, now.slots)) await patchBooking(dir, was.id, { slots }, { baseHash: partHash(now), keepUpdated: true }, before);
+          const slots = back(now, was, kept);
+          if (!isDeepStrictEqual(slots, now.slots)) await patchBooking(dir, was.id, { slots }, { baseHash: partHash(now), ...quiet }, before);
         }).catch(() => still.push(was.client));
       }
       if (written.length > 0) deps.changed();
-      throw new Error(still.length === 0 ? words(cause) : `${sentence(words(cause))} These bookings kept a fixed price: ${still.join(", ")}.`);
+      throw new Error(still.length === 0 ? words(cause) : `${sentence(words(cause))} These bookings kept a fixed ${what}: ${still.join(", ")}.`);
     }
   }
 
-  /** With another length this runs in the calendar queue, as saveLessonsCalendar does and for the same reasons. */
+  /**
+   * Lessons already there stay as they are, on the page and in Google. New starts change no booking. For a new
+   * length each one first gets the length it has as its own; that runs in the calendar queue, so no sync sees
+   * the new length with a lesson that has not kept its old one: it would move the event and email the client.
+   */
   async function saveStarts(i: SaveIn, md: string): Promise<SaveOut> {
     const out = editSettings(md, i.change);
     if (out === md) return saved(md);
     const before = rulesOf(md);
     const after = rulesOf(out);
-    const rows = await listBookings(await deps.bookingsDir(), before);
-    const used = startInUse(rows, after.starts, todayIn(parseSettings(md, macZone()).settings.timeZone), before.starts);
-    if (used !== null) throw new Error(`${used.booking.client} has a lesson at ${used.start}. Move it first, then take that time away.`);
-    if (after.lessonMinutes !== before.lessonMinutes) return saveLength(i, md, out, rows, before.lessonMinutes, after.lessonMinutes);
-    await put(md, out);
-    return saved(out);
-  }
-
-  /** Every event the sync holds gets a new end, so none of them may have a guest to email. Checked before the question and again on its answer. */
-  async function saveLength(i: SaveIn, md: string, out: string, rows: Booking[], from: number, to: number): Promise<SaveOut> {
-    const { settings: s, problems } = parseSettings(md, macZone());
-    const { on } = syncState(s, problems);
-    // A problem in the file reads as off too, but the calendar comes back once it is fixed, and would email then.
-    // A connector or calendar section that can't be read is no "off" either.
-    const meantOff = s.calendar.connector === "off" && !problems.some((line) => /^calendar (connector )?must be /.test(line));
-    if (problems.length > 0 && !meantOff) throw new Error(invitesUnchecked(problems[0]));
-    const now = new Date();
-    const guests = on ? await guestEvents(s) : [];
-    const open = guests.filter((e) => Date.parse(e.endUtc) > now.getTime());
-    if (open.length > 0) {
-      const names = open.map((e) => rows.find((b) => b.id === e.marker.split("/")[0])?.client ?? "A deleted booking");
-      throw new Error(invitesOut([...new Set(names)], lessonCount(open)));
+    const dir = await deps.bookingsDir();
+    const rows = await listBookings(dir, before);
+    const notes: string[] = [];
+    if (after.lessonMinutes === before.lessonMinutes) await put(md, out);
+    else {
+      // One that can't be read, or with a lesson left out, may hold a time that would take the new length once it is fixed.
+      const unsure = rows.find((b) => b.unreadable || b.partProblems.length > 0);
+      if (unsure !== undefined) throw new Error(cantKeepLength(unsure.unreadable ? `${unsure.id}.md` : unsure.client));
+      const holds = rows.flatMap((was) => {
+        const kept = keptLengths(was, before.lessonMinutes);
+        return kept === null ? [] : [{ was, kept }];
+      });
+      await keepThenPut(dir, holds, unkeptLengths, "length", before, md, out);
+      if (holds.length > 0) notes.push(LESSONS_KEEP_LENGTH);
+      notes.push(RULES_MAY_DIFFER);
     }
-    const reach = lengthReach(rows, from, s.timeZone, now, new Set(guests.map((e) => e.marker)));
-    if (reach.coming > 0 || (on && reach.past > 0)) {
-      const ask: SaveAsk = { about: "length", from, to, coming: reach.coming, calendar: on ? { name: s.calendar.calendarId ?? "", coming: reach.inCalendar, past: reach.past } : null };
-      const token = tokenOf(i, ask);
-      if (i.answer?.token !== token || i.answer.choice !== "change") return { status: "ask", token, ask };
-    }
-    await put(md, out);
-    // Written: from here on nothing may read as "not saved".
-    const why = on ? await syncNote(lengthNotInYet) : null;
+    // The times other instructors see follow the starts.
     deps.syncSoon();
-    const drafts = rows.filter((b) => b.draft !== null).map((b) => b.client);
-    return saved(out, { note: [...(why === null ? [] : [sentence(why)]), ...(drafts.length === 0 ? [] : [oldLengthDrafts([...new Set(drafts)])]), RULES_MAY_DIFFER].join(" ") });
-  }
-
-  /** The app's own events with a guest, over or not. A calendar that can't be read refuses the save. */
-  async function guestEvents(s: Settings): Promise<LessonEvent[]> {
-    try {
-      return (await deps.lessonEvents(deps.makeConnector(s.calendar), s.timeZone)).filter((e) => e.guests.length > 0);
-    } catch (cause) {
-      throw new Error(`Your lessons calendar can't be read, so nothing was saved: ${words(cause)}`);
-    }
+    const stay = lessonsStaying(rows, after.starts, todayIn(parseSettings(md, macZone()).settings.timeZone), before.starts);
+    if (stay.length > 0) notes.unshift(lessonsStay(stay));
+    return saved(out, notes.length === 0 ? {} : { note: notes.join(" ") });
   }
 
   async function saveDaysOff(ids: string[], md: string): Promise<SaveOut> {

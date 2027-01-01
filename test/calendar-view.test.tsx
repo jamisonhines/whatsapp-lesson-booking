@@ -28,6 +28,9 @@ const L = (id: string, date: string | null, start: string | null, status = "book
 const tomas = booking("tomas-2026-12", "Tomas", [L("l1", "2027-01-22", "10:00")]);
 const data = (bookings = [tomas], from = "2027-01-01", to = "2027-02-28") => calendarDays(bookings, [], from, to, TEST_RULES);
 
+/** A booking with one lesson on Fri 22 Jan, at its own time and length. */
+const own = (client: string, start: string, minutes: number) => booking(`${client.toLowerCase()}-2027-01`, client, [{ ...L("l1", "2027-01-22", start), minutes }]);
+
 describe("CalendarView", () => {
   const show = (onDay = vi.fn()) => {
     const { days } = data();
@@ -62,7 +65,7 @@ describe("TimelineView", () => {
   const show = (opts: { focus?: string | null; bookings?: ReturnType<typeof booking>[]; availability?: boolean } = {}) => {
     const onOpen = vi.fn();
     const { days } = data(opts.bookings ?? [tomas], "2027-01-17", "2027-01-31");
-    render(<TimelineView days={days} today="2027-01-18" focus={opts.focus ?? null} onOpen={onOpen} availability={opts.availability ?? false} minutes={TEST_RULES.lessonMinutes} />);
+    render(<TimelineView days={days} today="2027-01-18" focus={opts.focus ?? null} onOpen={onOpen} availability={opts.availability ?? false} minutes={TEST_RULES.lessonMinutes} starts={TEST_RULES.starts} />);
     return onOpen;
   };
 
@@ -126,22 +129,42 @@ describe("TimelineView", () => {
     expect(within(card).getByText("Two lessons at 10:00")).toBeTruthy();
   });
 
+  const friday = () => screen.getByRole("article", { name: "Fri 22 Jan" });
+  test("a lesson with its own time and length is one row with both, and the starts it takes are not there", () => {
+    show({ bookings: [own("Vera", "10:30", 150)] });
+    expect(within(friday()).getAllByRole("button", { name: /Vera/ })).toHaveLength(1);
+    expect(friday().textContent).toMatch(/10:30to 13:00.*Vera.*break.*15:00/);
+    expect(friday().textContent).not.toMatch(/10:00|12:00/);
+    cleanup();
+    show();
+    expect(friday().textContent).not.toContain("to 12:00");
+  });
+
+  test("two lessons at once at other hours: the second says so; back to back it doesn't", () => {
+    show({ bookings: [tomas, own("Vera", "11:00", 60), own("Ben", "13:00", 60)] });
+    expect(within(friday()).getAllByText("Overlaps the one above")).toHaveLength(1);
+    expect(friday().textContent).toMatch(/Tomas.*Overlaps the one above.*Vera.*break.*Ben/);
+    cleanup();
+    show({ bookings: [tomas, own("Vera", "12:00", 90)] });
+    expect(within(friday()).queryByText("Overlaps the one above")).toBeNull();
+  });
+
   test("a break shows only where one lesson ends before the next start, from settings.md", () => {
     const friend = calendarDays([], [], "2027-01-18", "2027-01-18", FRIEND_RULES).days;
-    render(<TimelineView days={friend} today="2027-01-18" focus={null} onOpen={vi.fn()} availability={false} minutes={FRIEND_RULES.lessonMinutes} />);
+    render(<TimelineView days={friend} today="2027-01-18" focus={null} onOpen={vi.fn()} availability={false} minutes={FRIEND_RULES.lessonMinutes} starts={FRIEND_RULES.starts} />);
     const card = screen.getByRole("article", { name: /18 Jan/ });
     expect(within(card).getAllByText("break")).toHaveLength(1);
     expect(card.textContent).toMatch(/10:00.*break.*12:30.*14:30/);
     cleanup();
     const back = calendarDays([], [], "2027-01-18", "2027-01-18", { ...TEST_RULES, starts: ["10:00", "12:00", "14:00"] }).days;
-    render(<TimelineView days={back} today="2027-01-18" focus={null} onOpen={vi.fn()} availability={false} minutes={120} />);
+    render(<TimelineView days={back} today="2027-01-18" focus={null} onOpen={vi.fn()} availability={false} minutes={120} starts={TEST_RULES.starts} />);
     expect(screen.queryByText("break")).toBeNull();
   });
 
   test("a day off shows what it is, and is not a button", () => {
     const onOpen = vi.fn();
     const { days } = calendarDays([], [{ date: "2027-01-20", from: null, to: null, what: "Mia's checkup" }], "2027-01-18", "2027-01-20", TEST_RULES);
-    render(<TimelineView days={days} today="2027-01-18" focus={null} onOpen={onOpen} availability={false} minutes={TEST_RULES.lessonMinutes} />);
+    render(<TimelineView days={days} today="2027-01-18" focus={null} onOpen={onOpen} availability={false} minutes={TEST_RULES.lessonMinutes} starts={TEST_RULES.starts} />);
     const card = screen.getByRole("article", { name: "Wed 20 Jan" });
     expect(within(card).getByText("Mia's checkup")).toBeTruthy();
     expect(within(card).queryAllByRole("button")).toHaveLength(0);
@@ -193,11 +216,15 @@ describe("another instructor's times", () => {
     const { days } = data([tomas], "2027-01-17", "2027-02-05");
     const at = (focus: string | null) => {
       cleanup();
-      render(<TimelineView days={days} today="2027-01-18" focus={focus} onOpen={vi.fn()} availability={false} minutes={120} others={[nino]} />);
+      render(<TimelineView days={days} today="2027-01-18" focus={focus} onOpen={vi.fn()} availability={false} minutes={120} starts={TEST_RULES.starts} others={[nino]} />);
     };
     at("2027-01-22");
     expect(within(screen.getByRole("article", { name: "Fri 22 Jan" })).getByText("Nino looks open: 12:00")).toBeTruthy();
     expect(screen.getAllByText(/Nino/)).toHaveLength(1);
+    // His own starts, not the hours his lessons have that day.
+    cleanup();
+    render(<TimelineView days={data([own("Vera", "10:30", 90)]).days} today="2027-01-18" focus="2027-01-22" onOpen={vi.fn()} availability={false} minutes={120} starts={TEST_RULES.starts} others={[nino]} />);
+    expect(screen.getByText("Nino looks open: 12:00")).toBeTruthy();
     at("2027-01-25");
     expect(screen.getByText("Nino: nothing open")).toBeTruthy();
     for (const day of [null, "2027-02-03"]) {

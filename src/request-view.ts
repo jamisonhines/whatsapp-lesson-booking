@@ -2,7 +2,7 @@
 // Pure: no files.
 import type { Booking } from "./booking";
 import type { ChatMessage } from "./chat";
-import { endTime } from "./format";
+import { endTime, lessonLength } from "./format";
 import { instructorName, type InstructorBook } from "./instructors";
 import { NONE, follow, readMessage, saidIn, type RequestState, type Said, type TermLesson } from "./request";
 import type { RequestView } from "./requests";
@@ -12,7 +12,8 @@ const minutes = (t: string): number => Number(t.slice(0, 2)) * 60 + Number(t.sli
 /** From and to in minutes; one that ends past midnight ends with the day. */
 const span = (from: string, to: string): [number, number] => [minutes(from), minutes(to) > minutes(from) ? minutes(to) : 1440];
 const meets = (a: [number, number], b: [number, number]) => a[0] < b[1] && b[0] < a[1];
-export const lengthOf = (l: Pick<TermLesson, "start" | "end">): number => span(l.start, l.end)[1] - span(l.start, l.end)[0];
+/** How long they wrote it, also past midnight. */
+export const lengthOf = (l: Pick<TermLesson, "start" | "end">): number => (minutes(l.end) - minutes(l.start) + 1440) % 1440 || 1440;
 
 /** What he already has at the time of this lesson, one line each. `except`: the booking kept for this request. */
 export function alsoOn(l: Pick<TermLesson, "date" | "start" | "end">, has: { rows: Booking[]; daysOff: Block[]; calendarBusy: Block[]; minutes: number }, except: string | null): string[] {
@@ -20,7 +21,7 @@ export function alsoOn(l: Pick<TermLesson, "date" | "start" | "end">, has: { row
   const lessons = has.rows.filter((b) => !b.sample && b.id !== except).flatMap((b) =>
     b.slots.flatMap((s) => {
       if (s.date !== l.date || s.start === null || s.status === "cancelled" || s.handoff?.way === "out") return [];
-      const end = endTime(s.start, has.minutes)!;
+      const end = endTime(s.start, lessonLength(s, has.minutes))!;
       return meets(at, span(s.start, end)) ? [`${b.client}, ${s.start} to ${end} (${s.status})`] : [];
     }),
   );

@@ -27,12 +27,10 @@ export type SettingsCalendars = { calendars: CalendarInfo[] | null; error: strin
  * `stay`: Past lessons with an invite: copied too, and left in the old calendar.
  * `currency`: `rows` is every booking with an agreed price; `lessons` counts the agreed lessons whose number
  * a new price list saved with it changes (0: there is nothing to keep), `requests` the requested ones.
- * `length`: `coming` counts lessons not over yet; `calendar`: the ones in Google Calendar, null with the sync off.
  */
 export type SaveAsk =
   | { about: "prices"; impact: PriceImpact }
   | { about: "currency"; from: string; to: string; rows: AgreedTotal[]; lessons: number; requests: number }
-  | { about: "length"; from: number; to: number; coming: number; calendar: { name: string; coming: number; past: number } | null }
   | { about: "calendar"; from: string; to: string; move: number; stay: number; missing: boolean };
 export type SaveChoice = "keep" | "change" | "move";
 /** `drafts`: bookings with a draft that may quote the old prices, after a price save. */
@@ -59,14 +57,13 @@ export const invitesThere = (calendar: string, lessons: number) =>
 /** The switch is saved, the sync after it is not clean. `lessons`: how many failed (made, changed or taken out); null when the whole run did. */
 export const notInYet = (lessons: number | null, why: string) =>
   `The calendar was changed, but ${lessons === null ? "the lessons aren't" : lessons === 1 ? "1 lesson isn't right" : `${lessons} lessons aren't right`} in it yet: ${why}`;
-/** The lesson length is saved, the sync after it is not clean; `lessons` as in notInYet. */
-export const lengthNotInYet = (lessons: number | null, why: string) =>
-  `The length was changed, but ${lessons === null ? "your calendar isn't up to date" : `${lessons === 1 ? "1 lesson isn't" : `${lessons} lessons aren't`} right in your calendar`} yet: ${why}`;
-/** Another length moves the end of the event, and Google would email its guests. */
-export const invitesOut = (names: string[], lessons: number) =>
-  `${listed(names)} ${lessons === 1 ? "has a calendar invite for a lesson that is not over" : `${names.length === 1 ? "has" : "have"} calendar invites for lessons that are not over`}, and a new lesson length would email them. Change it after ${lessons === 1 ? "that lesson" : "those lessons"}, or ask Claude. Nothing was saved.`;
-export const invitesUnchecked = (problem: string) => `settings.md has a problem, so the invites can't be checked: ${/[.!?]$/.test(problem) ? problem : `${problem}.`} Fix that first. Nothing was saved.`;
-export const oldLengthDrafts = (names: string[]) => `Check the ${names.length === 1 ? "draft" : "drafts"} for ${listed(names)}: ${names.length === 1 ? "it" : "they"} may still say the old length.`;
 const listed = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`);
 export const cantCheckPrice = (who: string) => `${who}'s booking has a problem in its file, so its price can't be checked. Fix that first. Nothing was saved.`;
+export const cantKeepLength = (who: string) => `${who}'s booking has a problem in its file, so its lessons can't keep the length they have. Fix that first. Nothing was saved.`;
+export const LESSONS_KEEP_LENGTH = "Lessons you already have keep the length they had.";
+/** Every one by client and time, each once: "Anna (12:00) stays at the old time." */
+export const lessonsStay = (stay: { client: string; start: string }[]) => {
+  const who = [...new Set(stay.map((s) => `${s.client} (${s.start})`))];
+  return `${listed(who)} ${who.length === 1 ? "stays" : "stay"} at the old time.`;
+};
 export const RELOADING = "The plugin is reloading: nothing was saved. Try again.";

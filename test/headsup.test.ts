@@ -5,7 +5,7 @@ import type { DayOff } from "../src/daysoff";
 import { fillHeadsUp, headsUpText, type HeadsUpCalendar, type HeadsUpLine } from "../src/headsup";
 import { pb, TEST_RULES } from "./helpers/rules";
 
-type Slot = { date?: string | null; start?: string | null; status?: string; base?: number; handoff?: { way: "out" | "in"; instructor: string; percent: number } };
+type Slot = { date?: string | null; start?: string | null; minutes?: number; status?: string; base?: number; handoff?: { way: "out" | "in"; instructor: string; percent: number } };
 
 /** A real booking with one person; slot ids l1, l2, ... Dates and starts default to Tue 12 Jan 2027 at 10:00. */
 function booking(id: string, client: string, slots: Slot[], o: { sample?: boolean; whatsapp?: string; note?: string } = {}): Booking {
@@ -13,6 +13,7 @@ function booking(id: string, client: string, slots: Slot[], o: { sample?: boolea
     id: `l${i + 1}`,
     date: s.date === undefined ? "2027-01-12" : s.date,
     start: s.start === undefined ? "10:00" : s.start,
+    ...(s.minutes === undefined ? {} : { minutes: s.minutes }),
     status: s.status ?? "requested",
     sport: "ski",
     guests: ["g1"],
@@ -104,6 +105,23 @@ describe("fillHeadsUp", () => {
     expect(rows[0].headsUp).toEqual({ l1: [{ kind: "blocked", text: "doctor, 09:00 to 11:00" }] });
     fillHeadsUp(rows, [], cal([block()]), TEST_RULES.lessonMinutes);
     expect(rows[0].headsUp.l2).toEqual([{ kind: "blocked", text: "Weekend" }]);
+  });
+
+  test("a lesson with its own length: whoever it overlaps is at the same time, with its hours", () => {
+    const rows = [me({ start: "12:00" }), booking("own-2026-12", "Own", [{ start: "10:30", minutes: 150 }]), booking("late-2026-12", "Late", [{ start: "15:00" }])];
+    fillHeadsUp(rows, [], NO_CAL, TEST_RULES.lessonMinutes);
+    expect(rows[0].headsUp.l1.map((l) => [l.kind, l.text])).toEqual([["same-time", "Own, 10:30 to 13:00 (1 lesson, requested)"], ["same-day", "Late, 15:00 (1 lesson, requested)"]]);
+    expect(rows[1].headsUp.l1.map((l) => l.kind)).toEqual(["same-time", "same-day"]);
+  });
+
+  test("a calendar event's own hours count against the lesson's, at any time of day", () => {
+    const early = (from: string, to: string) => {
+      const rows = [me({ start: "07:00", minutes: 60 })];
+      fillHeadsUp(rows, [], cal([block({ from, to, title: "School run" })]), TEST_RULES.lessonMinutes);
+      return rows[0].headsUp.l1?.map((l) => l.text) ?? [];
+    };
+    for (const [from, to] of [["07:00", "07:30"], ["06:30", "07:15"], ["07:45", "00:00"]]) expect(early(from, to)).toEqual(["School run"]);
+    for (const [from, to] of [["06:00", "07:00"], ["08:00", "09:00"]]) expect(early(from, to)).toEqual([]);
   });
 
   test("60-minute lessons: one at 10:00 and one at 11:00 are not Same time, and a day off from 11:00 does not block the 10:00 lesson", () => {

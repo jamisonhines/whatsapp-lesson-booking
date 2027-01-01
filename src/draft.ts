@@ -8,7 +8,7 @@
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import type { Booking } from "./booking";
-import { LEVEL_LABEL, lengthText, money, shortDate, timeRange } from "./format";
+import { LEVEL_LABEL, lessonLength, lengthText, money, shortDate, timeRange } from "./format";
 import { priceTable, sortKey } from "./price";
 import { claudeEnv, noAt } from "./repair-rules.ts";
 import type { Rules } from "./rules";
@@ -89,7 +89,7 @@ export function lessonLines(b: Booking, minutes: number, currency: string): stri
     .filter(({ s }) => s.status !== "cancelled")
     .sort((x, y) => sortKey(x.s).localeCompare(sortKey(y.s)))
     .map(({ s, m }) => {
-      const when = `${s.date === null ? "date not set" : shortDate(s.date)}${s.start === null ? ", time not set" : ` ${timeRange(s.start, minutes)}`}`;
+      const when = `${s.date === null ? "date not set" : shortDate(s.date)}${s.start === null ? ", time not set" : ` ${timeRange(s.start, lessonLength(s, minutes))}`}`;
       const people = `${m.people} ${m.people === 1 ? "person" : "people"} (${s.guests.map((g) => who.get(g) ?? g).join("; ")})`;
       const price = m.price === m.listPrice ? money(m.price, currency) : `${money(m.price, currency)} (changed from the list price ${money(m.listPrice, currency)})`;
       return `- ${when}, ${s.sport}, ${people}, ${price}, ${s.status}${s.meeting_point === undefined ? "" : `, meet at ${s.meeting_point}`}`;
@@ -142,7 +142,7 @@ export function draftContext({ booking: b, today, chats, target, replyTo = null,
     `Client name: ${b.client}`,
     `Sport: ${b.sports.length === 0 ? "not known yet" : b.sports.join(" and ")}`,
     `People on this booking: ${b.guests.map((g) => `${g.name} (${g.level === null ? "level not known" : LEVEL_LABEL[g.level].toLowerCase()})`).join("; ")}`,
-    lessons.length === 0 ? "Lessons: none yet" : `Lessons (${lengthText(rules.lessonMinutes)} each), with the price of each:\n${lessons.join("\n")}`,
+    lessons.length === 0 ? "Lessons: none yet" : `Lessons${b.slots.some((s) => lessonLength(s, rules.lessonMinutes) !== rules.lessonMinutes) ? "" : ` (${lengthText(rules.lessonMinutes)} each)`}, with the price of each:\n${lessons.join("\n")}`,
     `Total ${cost(b.money.total)}, paid ${cost(b.money.paid)}, due ${cost(b.money.due)}`,
     `Booking status: ${b.status}`,
   ].join("\n");

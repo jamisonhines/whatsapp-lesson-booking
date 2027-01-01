@@ -109,7 +109,7 @@ describe("priceTable: the settings.md table in words, for the AI draft and the A
   test("the USD table: currency, length, starts, a column per tier and a row per people", () => {
     const t = priceTable(TEST_RULES);
     expect(t).toContain("All prices in USD, per lesson of 2 hours, for the whole group (up to 4 people).");
-    expect(t).toContain("Lessons start at 10:00, 12:00 or 15:00, and at no other time.");
+    expect(t).toContain("Lessons start at 10:00, 12:00 or 15:00. A lesson that is written down at another time, or with another length, is right as it is.");
     expect(t).toContain("| People | 1 or 2 lessons | 3 or more lessons |");
     expect(t).toContain("| 1 | $110 | $100 |");
     expect(t).toContain("| 2 | $140 | $130 |");

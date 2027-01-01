@@ -180,6 +180,23 @@ describe("planApply: left for you", () => {
   });
 });
 
+describe("planApply: a lesson with its own time", () => {
+  const own = pb("anna-smith-2027-01", file("Anna Smith", [{ ...lesson("l1", "2027-01-05", "10:30", "requested"), minutes: 150 }, lesson("l2", "2027-01-06", "11:00", "requested"), lesson("l3", null, null, "requested")]));
+  test("is left for him, also one at an old start", () => {
+    for (const id of ["l1", "l2"]) {
+      expect(plan([set(id, { status: "offered" })], { self: own })).toEqual({ adds: [], sets: [], leftForYou: [`Wanted to change ${id}, which has its own time`] });
+      expect(plan([set(id, { date: "2027-01-14", start: "10:00" })], { self: own }).sets).toEqual([]);
+    }
+    expect(plan([set("l3", { date: "2027-01-14", start: "10:00", status: "offered" })], { self: own }).sets).toHaveLength(1);
+    const timeless = pb("anna-smith-2027-01", file("Anna Smith", [{ ...lesson("l1", "2027-01-14", null, "requested"), minutes: 150 }]));
+    expect(plan([set("l1", { start: "10:00", status: "offered" })], { self: timeless }).sets).toEqual([]);
+  });
+  test("the starts it takes are not offered twice on this booking; the one it leaves is", () => {
+    for (const start of ["10:00", "12:00"]) expect(refused([add({ date: "2027-01-05", start })], { self: own })).toContain("already has a lesson on this booking");
+    expect(plan([add({ date: "2027-01-05", start: "15:00" })], { self: own }).adds).toHaveLength(1);
+  });
+});
+
 describe("planApply: the whole run is refused", () => {
   test("add on a taken slot refuses", () => {
     expect(refused([add(), add({ date: "2027-01-11" })])).toBe("Jan 11 10:00 is taken.");

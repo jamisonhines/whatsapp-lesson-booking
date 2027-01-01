@@ -42,7 +42,7 @@ describe("undoPlan", () => {
   });
 
   test("moved by you is kept", () => {
-    for (const moved of [{ start: "12:00" }, { date: "2027-01-15" }, { guests: ["g1"] }, { sport: "snowboard" }, { meeting_point: "Lift 2" }]) {
+    for (const moved of [{ start: "12:00" }, { date: "2027-01-15" }, { guests: ["g1"] }, { sport: "snowboard" }, { meeting_point: "Lift 2" }, { minutes: 180 }]) {
       const plan = undoPlan(booking([l1, { ...l2, ...moved }]), record(), NONE);
       expect(plan).toEqual({ remove: [], revert: [], kept: ["l2"] });
       expect(undoNote(record(), plan)).toBeNull();
@@ -64,6 +64,12 @@ describe("undoPlan", () => {
     expect(undoPlan(booking([l1, l2]), record(), new Set(["l2"]))).toEqual({ remove: [], revert: [], kept: ["l2"] });
     const set = [{ lessonId: "l1", before: { date: null, start: null, status: "requested" as const }, after: { date: "2027-01-15", start: "12:00", status: "offered" as const } }];
     expect(undoPlan(booking([{ ...l1, date: "2027-01-15", start: "12:00", status: "offered" }]), record({ added: [], set }), new Set(["l1"]))).toEqual({ remove: [], revert: [], kept: ["l1"] });
+  });
+
+  test("a lesson auto moved stays once you gave it its own length", () => {
+    const set = [{ lessonId: "l1", before: { date: "2027-01-15", start: "10:00", status: "requested" as const }, after: { date: "2027-01-15", start: "12:00", status: "offered" as const } }];
+    const moved = { ...l1, date: "2027-01-15", start: "12:00", status: "offered", minutes: 180 };
+    expect(undoPlan(booking([moved]), record({ added: [], set }), NONE)).toEqual({ remove: [], revert: [], kept: ["l1"] });
   });
 
   test("a lesson already gone is neither removed nor kept", () => {

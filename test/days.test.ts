@@ -50,14 +50,21 @@ describe("lessonDays", () => {
 });
 
 describe("daySpan", () => {
+  const at = (start: string | null, minutes?: number) => ({ start, ...(minutes === undefined ? {} : { minutes }) });
   test("runs from the first start to the end of the last lesson", () => {
-    expect(daySpan(["10:00", "12:00"], 120)).toBe("10:00 to 14:00");
-    expect(daySpan(["12:00", null, "10:00"], 120)).toBe("10:00 to 14:00");
-    expect(daySpan(["10:00"], 120)).toBe(timeRange("10:00", 120));
+    expect(daySpan([at("10:00"), at("12:00")], 120)).toBe("10:00 to 14:00");
+    expect(daySpan([at("12:00"), at(null), at("10:00")], 120)).toBe("10:00 to 14:00");
+    expect(daySpan([at("10:00")], 120)).toBe(timeRange("10:00", 120));
+  });
+
+  test("a lesson's own length counts, also when an earlier one ends last", () => {
+    expect(daySpan([at("10:30", 150)], 120)).toBe("10:30 to 13:00");
+    expect(daySpan([at("10:00", 300), at("12:00")], 120)).toBe("10:00 to 15:00");
+    expect(daySpan([at("15:00"), at("23:00", 90)], 120)).toBe("15:00 to 00:30");
   });
 
   test("is null when no start is set", () => {
-    expect(daySpan([null], 120)).toBeNull();
+    expect(daySpan([at(null)], 120)).toBeNull();
     expect(daySpan([], 120)).toBeNull();
   });
 });

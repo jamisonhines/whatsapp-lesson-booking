@@ -25,7 +25,7 @@ describe("alsoOn", () => {
     expect(alsoOn(L, has([], [off(null, null, "Family"), off("12:30", "14:00", "Dentist"), off("13:00", "14:00", "Lunch")]), null)).toEqual(["Family", "Dentist, 12:30 to 14:00"]);
   });
   test("a lesson past midnight ends with the day", () => {
-    expect(lengthOf({ start: "23:00", end: "01:00" })).toBe(60);
+    expect(lengthOf({ start: "23:00", end: "01:00" })).toBe(120);
     expect(alsoOn({ ...L, start: "23:00", end: "01:00" }, has([file("Late", [slot("23:00")])]), null)).toHaveLength(1);
   });
 });

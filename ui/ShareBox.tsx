@@ -167,7 +167,7 @@ function Address({ instructor: i, book, rpc, refetch, cards }: Omit<CardProps, "
             spellCheck={false}
             aria-label={`${i.name}'s Google address`}
             placeholder="name@gmail.com"
-            className="inp dark"
+            className="inp fld"
             value={typed}
             readOnly={pending}
             onChange={(e) => {

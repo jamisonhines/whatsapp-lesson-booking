@@ -264,7 +264,29 @@ describe("cli", () => {
     expect((await cli("lesson", "set", "ben-jones-2027-01", "l2", "date=2027-01-11", "start=12:00", "status=offered")).exitCode).toBe(0);
     const odd = await cli("lesson", "set", "ben-jones-2027-01", "l2", "start=10:30");
     expect(odd.exitCode).toBe(1);
-    expect(odd.stderr).toContain("Lessons start at 10:00, 12:00 or 15:00 only");
+    expect(odd.stderr).toContain("Lessons start at 10:00, 12:00 or 15:00 only. For another time, say when the lesson ends too");
+    // Another time, with its end; the length stays through a move, and end=usual drops it.
+    const l2 = async (...pairs: string[]) => {
+      const out = await cli("lesson", "set", "ben-jones-2027-01", "l2", ...pairs);
+      const { start, minutes } = (await show("ben-jones-2027-01")).slots[1];
+      return out.exitCode === 0 ? [start, minutes] : out.stderr;
+    };
+    expect(await l2("start=10:30", "end=13:00")).toEqual(["10:30", 150]);
+    expect(await l2("end=12:30", "start=11:00")).toEqual(["11:00", 90]);
+    expect(await l2("start=11:15")).toContain("say when the lesson ends too");
+    expect(await l2("start=11:15", "end=12:45")).toEqual(["11:15", 90]);
+    expect(await l2("start=11:15", "status=offered")).toEqual(["11:15", 90]);
+    expect(await l2("end=usual")).toEqual(["11:15", undefined]);
+    expect(await l2("end=11:15")).toBe("A lesson must end after it starts");
+    expect(await l2("end=soon")).toBe("end is a time like 13:00, or usual for your usual length");
+    expect(await l2("start=none", "end=13:00")).toBe("Give the lesson a start time too");
+    expect(await l2("start=12:00", "end=usual")).toEqual(["12:00", undefined]);
+    const wrong = await cli("lesson", "add", "ben-jones-2027-01", "2027-01-12@none", "--end", "13:00");
+    expect([wrong.exitCode, wrong.stderr]).toEqual([1, "--end is a time like 13:00, for a lesson with a start time"]);
+    expect((await cli("lesson", "add", "ben-jones-2027-01", "2027-01-12@10:30")).stderr).toContain("say when the lesson ends too");
+    expect((await cli("lesson", "add", "ben-jones-2027-01", "2027-01-12@10:30", "--end", "13:00")).exitCode).toBe(0);
+    expect((await show("ben-jones-2027-01")).slots[2]).toMatchObject({ date: "2027-01-12", start: "10:30", minutes: 150 });
+    expect((await cli("lesson", "delete", "ben-jones-2027-01", "l3")).exitCode).toBe(0);
 
     const bad = await cli("lesson", "set", "ben-jones-2027-01", "l1", "price=abc");
     expect(bad.exitCode).toBe(1);

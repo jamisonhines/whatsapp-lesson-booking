@@ -362,6 +362,8 @@ describe("who looks open, in the list of who to hand it to", () => {
       expect(names(share(D, []), [{ ...tomSlots()[0], start }])()).toEqual(["Giorgi", "Nika"]);
       cleanup();
     }
+    expect(names(share(D, []), [{ ...tomSlots()[0], minutes: 180 }])()).toEqual(["Giorgi", "Nika"]);
+    cleanup();
     expect(names(undefined)()).toEqual(["Giorgi", "Nika"]);
     cleanup();
     const unasked = share(D, D);

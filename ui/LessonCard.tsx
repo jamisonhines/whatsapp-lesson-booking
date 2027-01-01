@@ -13,16 +13,64 @@ import { LESSON_STATUSES, SPORTS, type Lesson, type LessonMoney, type LessonStat
 import { headsUpText } from "../src/headsup";
 import { addLessonSameDay, deleteLesson, parsePrice, setOnLesson, updateLesson, type Part } from "../src/lessons";
 import type { Rules } from "../src/rules";
-import { currencySymbol, money } from "../src/format";
+import { currencySymbol, endTime, lessonLength, minutesTo, money } from "../src/format";
 import { LESSON_STATUS_LABEL, LEVEL_LABEL, SPORT_LABEL, initials, timeRange } from "../src/view";
 import { I } from "./icons";
 import { cn } from "@/lib/utils";
 
-/** The start-time list: the starts in settings.md only; an odd time already in the file stays in it. */
-function timeOptions(current: string | null, rules: Rules): { value: string; label: string }[] {
-  const starts = [...rules.starts];
-  if (current !== null && !starts.includes(current)) starts.push(current);
-  return [{ value: "", label: "Time not set" }, ...starts.map((t) => ({ value: t, label: timeRange(t, rules.lessonMinutes) }))];
+const OWN = "own";
+const ANOTHER = "another";
+/** One of his usual lessons: a start in settings.md, and the usual length. */
+const isUsual = (l: Lesson, rules: Rules) => l.start === null || (rules.starts.includes(l.start) && lessonLength(l, rules.lessonMinutes) === rules.lessonMinutes);
+/** The time list: his usual lessons, this one's own time when it is another, and a way to type one. */
+function timeOptions(l: Lesson, rules: Rules): { value: string; label: string }[] {
+  return [
+    { value: "", label: "Time not set" },
+    ...rules.starts.map((t) => ({ value: t, label: timeRange(t, rules.lessonMinutes) })),
+    ...(isUsual(l, rules) ? [] : [{ value: OWN, label: timeRange(l.start!, lessonLength(l, rules.lessonMinutes)) }]),
+    { value: ANOTHER, label: "Another time" },
+  ];
+}
+
+/** A from and a to, for a lesson at a time that is not one of his usual ones. */
+function AnotherTime({ lesson: l, rules, change, onDone }: { lesson: Lesson; rules: Rules; change: (c: Parameters<typeof updateLesson>[2]) => Promise<boolean>; onDone: () => void }) {
+  const [from, setFrom] = useState(l.start ?? "");
+  const [to, setTo] = useState(l.start === null ? "" : (endTime(l.start, lessonLength(l, rules.lessonMinutes)) ?? ""));
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <form
+      className="mp at"
+      aria-label="Another time"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (from === "" || to === "") return setError("Fill in both times.");
+        let minutes: number;
+        try {
+          minutes = minutesTo(from, to);
+        } catch (cause) {
+          return setError((cause as Error).message);
+        }
+        if (await change({ start: from, minutes })) onDone();
+      }}
+    >
+      <input type="time" aria-label="From" className="inp fld" value={from} onChange={(e) => setFrom(e.target.value)} />
+      <span className="quiet">to</span>
+      <input type="time" aria-label="To" className="inp fld" value={to} onChange={(e) => setTo(e.target.value)} />
+      <div className="atb">
+        <button type="submit" className="b">
+          Save
+        </button>
+        <button type="button" className="b ghost" onClick={onDone}>
+          Cancel
+        </button>
+      </div>
+      {error === null ? null : (
+        <span role="alert" className="perr">
+          {error}
+        </span>
+      )}
+    </form>
+  );
 }
 
 export type Save = (op: (p: Part) => Part) => Promise<boolean>;
@@ -160,6 +208,7 @@ function Body({ lesson: l, money: m, row, rules, save, addPerson, onAdded, under
   const [picking, setPicking] = useState(false);
   const [newPerson, setNewPerson] = useState("");
   const [meet, setMeet] = useState<string | null>(null);
+  const [another, setAnother] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const change = (c: Parameters<typeof updateLesson>[2]) => save((p) => updateLesson(p, l.id, c, rules));
   // Date and time save when the box is left, not per keystroke (desktop fires a change per digit).
@@ -198,19 +247,24 @@ function Body({ lesson: l, money: m, row, rules, save, addPerson, onAdded, under
         <input
           type="date"
           aria-label="Date"
-          className="inp dark"
+          className="inp fld"
           value={date ?? l.date ?? ""}
           onChange={(e) => setDate(e.target.value)}
           onBlur={() => void commitWhen(date, l.date, setDate, (v) => ({ date: v }))}
         />
-        <select aria-label="Start time" className="w" value={l.start ?? ""} onChange={(e) => void change({ start: e.target.value === "" ? null : e.target.value })}>
-          {timeOptions(l.start, rules).map((o) => (
+        <select aria-label="Start time" className="w" value={another ? ANOTHER : isUsual(l, rules) ? (l.start ?? "") : OWN} onChange={(e) => {
+            const picked = e.target.value;
+            setAnother(picked === ANOTHER);
+            if (picked !== ANOTHER && picked !== OWN) void change({ start: picked === "" ? null : picked, minutes: null });
+          }}>
+          {timeOptions(l, rules).map((o) => (
             <option key={o.value} value={o.value}>
               {o.label}
             </option>
           ))}
         </select>
       </div>
+      {another ? <AnotherTime lesson={l} rules={rules} change={change} onDone={() => setAnother(false)} /> : null}
 
       {row.headsUp[l.id]
         ?.filter((line) => line.kind !== "unchecked")
@@ -268,7 +322,7 @@ function Body({ lesson: l, money: m, row, rules, save, addPerson, onAdded, under
               if (await addPerson(newPerson, l.id)) setNewPerson("");
             }}
           >
-            <input value={newPerson} onChange={(e) => setNewPerson(e.target.value)} placeholder="New: name or number" aria-label="New: name or number" className="inp dark" />
+            <input value={newPerson} onChange={(e) => setNewPerson(e.target.value)} placeholder="New: name or number" aria-label="New: name or number" className="inp fld" />
             <button type="submit" className="b">
               Add
             </button>
@@ -296,7 +350,7 @@ function Body({ lesson: l, money: m, row, rules, save, addPerson, onAdded, under
             if (await change({ meeting_point: meet })) setMeet(null);
           }}
         >
-          <input value={meet} onChange={(e) => setMeet(e.target.value)} aria-label="Meeting point" maxLength={200} className="inp dark" />
+          <input value={meet} onChange={(e) => setMeet(e.target.value)} aria-label="Meeting point" maxLength={200} className="inp fld" />
           <button type="submit" className="b">
             Save
           </button>
@@ -343,7 +397,7 @@ export function LessonCard(props: CardProps) {
       <button type="button" className="lch" aria-expanded={open} aria-describedby={describedBy} onClick={onToggle}>
         <span aria-hidden className="sd" data-st={l.status} />
         {inDay ? null : <b className={cancelled ? "struck" : undefined}>{dateText(l)}</b>}
-        <span className={cn("tm", cancelled && "struck")}>{l.start === null ? "time not set" : inDay ? timeRange(l.start, rules.lessonMinutes) : l.start}</span>
+        <span className={cn("tm", cancelled && "struck")}>{l.start === null ? "time not set" : inDay ? timeRange(l.start, lessonLength(l, rules.lessonMinutes)) : l.start}</span>
         <span role="img" aria-label={plural(people, "person", "people")} className="pp">
           {l.guests.map((g) => (
             <I.pers key={g} />

@@ -1,9 +1,10 @@
-// Free slots: the lesson starts in settings.md, against every lesson in every
+// Free slots: the lesson starts in settings.md, against the real hours of every lesson in every
 // booking that is not cancelled, and the days-off file. Worked out by code,
 // not the AI: it reads every booking, costs no tokens and skips nothing.
 // Pure: no files.
 import { isDate, type Booking, type LessonStatus, type Sport } from "./booking";
 import type { DayOff } from "./daysoff";
+import { lessonLength } from "./format";
 import type { Rules } from "./rules";
 import { pairLabel, type OneDayRule, type Weekday } from "./one-day";
 
@@ -12,8 +13,9 @@ export const MAX_DAYS = 62;
 export type SlotState = { date: string; start: string; state: "free" | "lesson" | "asked" | "off"; who?: string; note?: string }; // "asked": only requested or offered lessons in it; `note` then says if it is also off or busy
 
 export type SlotColor = "free" | "away" | "requested" | "offered" | "booked" | "done" | "paid";
-export type SlotLesson = { bookingId: string; client: string; lessonId: string; status: Exclude<LessonStatus, "cancelled">; sport: Sport; people: number; meet: string | null; start: string };
-export type CalSlot = { start: string; color: SlotColor; lessons: SlotLesson[]; away: string | null };
+export type SlotLesson = { bookingId: string; client: string; lessonId: string; status: Exclude<LessonStatus, "cancelled">; sport: Sport; people: number; meet: string | null; start: string; minutes: number };
+/** Lessons at one time (their own start and length), or a start of his that no lesson takes any of. */
+export type CalSlot = { start: string; minutes: number; color: SlotColor; lessons: SlotLesson[]; away: string | null };
 export type CalDay = { date: string; slots: CalSlot[]; wholeDayOff: string | null };
 /** A lesson the views can't put in a slot: no date, no time, or (`far`) dated after the Calendar's last day. */
 export type Unplaced = { bookingId: string; client: string; lessonId: string; sport: Sport; date: string | null; far?: true };
@@ -34,12 +36,13 @@ function days(from: string, to: string, max: number | null): string[] {
   return out;
 }
 
+/** Whether a day-off entry with hours takes any of the time from `at` to `end` (minutes of the day). An end at midnight or after it reads as earlier than its start: it lasts to the end of the day. */
+export const blockMeets = (d: { from: string; to: string }, at: number, end: number): boolean => overlaps(minutes(d.from), d.to <= d.from ? 24 * 60 : minutes(d.to), at, end);
+
 /** Why a slot of `length` minutes is blocked (days off and busy times), or null. */
 function awayAt(off: DayOff[], date: string, start: string, length: number): string | null {
   const at = minutes(start);
-  // An end at midnight or after it reads as earlier than its start: it lasts to the end of the day.
-  const end = (from: string, to: string) => (to <= from ? 24 * 60 : minutes(to));
-  const away = off.filter((d) => d.date === date && (d.from === null || d.to === null || overlaps(minutes(d.from), end(d.from, d.to), at, at + length)));
+  const away = off.filter((d) => d.date === date && (d.from === null || d.to === null || blockMeets({ from: d.from, to: d.to }, at, at + length)));
   return away.length > 0 ? away.map((d) => d.what).join("; ") : null;
 }
 
@@ -68,11 +71,12 @@ export function pairBlocks(bookings: Booking[], rule: OneDayRule | null, from: s
   return [...blocked].sort().map((date) => ({ date, from: null, to: null, what: `Blocked: one of ${pairLabel(rule)}` }));
 }
 
-/** The per-day rules both the views and `bb lessons free` use. Sample and cancelled lessons never count. */
-function build(bookings: Booking[], off: DayOff[], range: string[], rules: Rules): { days: CalDay[]; unplaced: Unplaced[] } {
-  const length = rules.lessonMinutes;
+type Placed = SlotLesson & { date: string };
+
+/** The lessons with a date and time on the days asked for, and the ones without. Sample and cancelled lessons never count. */
+function place(bookings: Booking[], range: string[], rules: Rules): { placed: Placed[]; unplaced: Unplaced[] } {
   const inRange = new Set(range);
-  const placed: (SlotLesson & { date: string })[] = [];
+  const placed: Placed[] = [];
   const unplaced: Unplaced[] = [];
   for (const b of bookings) {
     if (b.sample) continue;
@@ -83,29 +87,47 @@ function build(bookings: Booking[], off: DayOff[], range: string[], rules: Rules
         continue;
       }
       if (!inRange.has(s.date)) continue;
-      placed.push({ date: s.date, bookingId: b.id, client: b.client, lessonId: s.id, status: s.status, sport: s.sport, people: s.guests.length, meet: s.meeting_point ?? null, start: s.start });
+      placed.push({ date: s.date, bookingId: b.id, client: b.client, lessonId: s.id, status: s.status, sport: s.sport, people: s.guests.length, meet: s.meeting_point ?? null, start: s.start, minutes: lessonLength(s, rules.lessonMinutes) });
     }
   }
-  const out: CalDay[] = range.map((date) => {
-    const whole = off.filter((d) => d.date === date && (d.from === null || d.to === null));
-    const slots = rules.starts.map((start): CalSlot => {
-      const at = minutes(start);
-      const lessons = placed.filter((l) => l.date === date && overlaps(minutes(l.start), minutes(l.start) + length, at, at + length)).map(({ date: _d, ...l }) => l);
-      if (lessons.length > 0) {
-        const top = Math.max(...lessons.map((l) => ADVANCE.indexOf(l.status)));
-        return { start, color: ADVANCE[top], lessons, away: null };
-      }
-      const away = awayAt(off, date, start, length);
-      return away !== null ? { start, color: "away", lessons: [], away } : { start, color: "free", lessons: [], away: null };
-    });
-    return { date, slots, wholeDayOff: whole.length > 0 ? whole.map((d) => d.what).join("; ") : null };
-  });
-  return { days: out, unplaced };
+  return { placed, unplaced };
 }
 
-/** Every day from `from` to `to` (inclusive, no cap): each slot's color and who is in it; lessons with no date or time apart. */
+/** The lessons that take any of the time of a start of his. */
+const onIt = (lessons: Placed[], start: string, length: number) =>
+  lessons.filter((l) => overlaps(minutes(l.start), minutes(l.start) + l.minutes, minutes(start), minutes(start) + length));
+
+/**
+ * Every day from `from` to `to` (inclusive, no cap), by time: each lesson once, at its own hours, then the
+ * starts no lesson takes any of, free or away. Lessons with no date or time apart.
+ */
 export function calendarDays(bookings: Booking[], off: DayOff[], from: string, to: string, rules: Rules): { days: CalDay[]; unplaced: Unplaced[] } {
-  return build(bookings, off, days(from, to, null), rules);
+  const range = days(from, to, null);
+  const length = rules.lessonMinutes;
+  const { placed, unplaced } = place(bookings, range, rules);
+  const byDate = new Map<string, Placed[]>();
+  for (const l of placed) byDate.set(l.date, [...(byDate.get(l.date) ?? []), l]);
+  const out = range.map((date): CalDay => {
+    const lessons = byDate.get(date) ?? [];
+    const at = new Map<string, Placed[]>();
+    for (const l of lessons) at.set(`${l.start} ${l.minutes}`, [...(at.get(`${l.start} ${l.minutes}`) ?? []), l]);
+    const taken = [...at.values()].map((ls): CalSlot => ({
+      start: ls[0].start, minutes: ls[0].minutes, away: null,
+      color: ADVANCE[Math.max(...ls.map((l) => ADVANCE.indexOf(l.status)))],
+      lessons: ls.map(({ date: _, ...l }) => l),
+    }));
+    const others = rules.starts.filter((start) => onIt(lessons, start, length).length === 0).map((start): CalSlot => {
+      const away = awayAt(off, date, start, length);
+      return { start, minutes: length, color: away === null ? "free" : "away", lessons: [], away };
+    });
+    const whole = off.filter((d) => d.date === date && (d.from === null || d.to === null));
+    return {
+      date,
+      slots: [...taken, ...others].sort((a, b) => a.start.localeCompare(b.start) || a.minutes - b.minutes),
+      wholeDayOff: whole.length > 0 ? whole.map((d) => d.what).join("; ") : null,
+    };
+  });
+  return { days: out, unplaced };
 }
 
 /**
@@ -118,24 +140,25 @@ export function calendarDays(bookings: Booking[], off: DayOff[], from: string, t
 export function daySlots(bookings: Booking[], off: DayOff[], from: string, to: string, rules: Rules, inviteWords?: (bookingId: string, lessonId: string) => string | null): { slots: SlotState[]; timeNotSet: { date: string; who: string }[] } {
   const range = days(from, to, MAX_DAYS);
   const inRange = new Set(range);
-  const built = build(bookings, off, range, rules);
-  const slots: SlotState[] = built.days.flatMap((d) =>
-    d.slots.map((s): SlotState => {
-      if (s.lessons.length > 0 && s.lessons.every((l) => l.status === "requested" || l.status === "offered")) {
-        const who = s.lessons.map((l) => {
+  const { placed, unplaced } = place(bookings, range, rules);
+  const slots: SlotState[] = range.flatMap((date) => {
+    const lessons = placed.filter((l) => l.date === date);
+    return rules.starts.map((start): SlotState => {
+      const on = onIt(lessons, start, rules.lessonMinutes);
+      const away = awayAt(off, date, start, rules.lessonMinutes);
+      if (on.length > 0 && on.every((l) => l.status === "requested" || l.status === "offered")) {
+        const who = on.map((l) => {
           const invite = inviteWords?.(l.bookingId, l.lessonId) ?? null;
           return `${l.bookingId} ${l.lessonId} (${l.client}: ${l.status}${invite === null ? "" : `, ${invite}`})`;
         });
         // Nothing is booked, so a day off or busy time still shows: it must not read as free to offer.
-        const note = awayAt(off, d.date, s.start, rules.lessonMinutes);
-        return { date: d.date, start: s.start, state: "asked", who: who.join("; "), ...(note === null ? {} : { note }) };
+        return { date, start, state: "asked", who: who.join("; "), ...(away === null ? {} : { note: away }) };
       }
-      if (s.lessons.length > 0) return { date: d.date, start: s.start, state: "lesson", who: s.lessons.map((l) => `${l.bookingId} ${l.lessonId} (${l.client})`).join("; ") };
-      if (s.away !== null) return { date: d.date, start: s.start, state: "off", note: s.away };
-      return { date: d.date, start: s.start, state: "free" };
-    }),
-  );
-  const timeNotSet = built.unplaced.filter((u) => u.date !== null && inRange.has(u.date)).map((u) => ({ date: u.date as string, who: `${u.bookingId} ${u.lessonId} (${u.client})` }));
+      if (on.length > 0) return { date, start, state: "lesson", who: on.map((l) => `${l.bookingId} ${l.lessonId} (${l.client})`).join("; ") };
+      return away === null ? { date, start, state: "free" } : { date, start, state: "off", note: away };
+    });
+  });
+  const timeNotSet = unplaced.filter((u) => u.date !== null && inRange.has(u.date)).map((u) => ({ date: u.date as string, who: `${u.bookingId} ${u.lessonId} (${u.client})` }));
   return { slots, timeNotSet };
 }
 

@@ -6,11 +6,11 @@ import type { Booking } from "../server";
 import type { Rpc } from "../app";
 import type { ChatMessage } from "../src/chat";
 import type { DayOff } from "../src/daysoff";
-import { LEVEL_LABEL, lengthText, money } from "../src/format";
+import { LEVEL_LABEL, money } from "../src/format";
 import { instructorChatId } from "../src/instructor-chat";
 import { instructorName, type InstructorBook } from "../src/instructors";
 import { cutOf, longDay, readMessage, totalOf, wordsAround, type DetailLesson, type TermLesson } from "../src/request";
-import { alsoOn, lastAbout, lengthOf, mineText, standing, type Ask } from "../src/request-view";
+import { alsoOn, lastAbout, mineText, standing, type Ask } from "../src/request-view";
 import type { RequestView } from "../src/requests";
 
 export type RequestsHere = {
@@ -166,11 +166,9 @@ const names = (l: DetailLesson) => l.who.map((p) => (p.level === null ? p.name :
 /** What else he has then, and what is different from his own lessons. */
 function Then({ l, here, except }: { l: TermLesson; here: RequestsHere; except: string | null }) {
   const on = alsoOn(l, here, except);
-  const long = lengthOf(l);
   return (
     <>
       {on.length === 0 ? <p className="free">Nothing else on then.</p> : <p className="also">{`Same time: ${on.join("; ")}`}</p>}
-      {long === here.minutes ? null : <p className="also">{`This one is ${lengthText(long)}. Yours are ${lengthText(here.minutes)}.`}</p>}
     </>
   );
 }

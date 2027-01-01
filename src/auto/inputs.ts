@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import type { Booking, LessonStatus } from "../booking";
 import type { ChatTab } from "../chats";
 import type { DayOff } from "../daysoff";
+import { lessonLength } from "../format";
 import { daySlots, pairBlocks } from "../free";
 import type { Rules } from "../rules";
 import { resolveFile, type AutoSettings, type OneDayRule } from "../settings";
@@ -88,7 +89,7 @@ export function privateSlots(all: Booking[], self: Booking, off: DayOff[], from:
   const mine = self.slots.filter((s) => s.status !== "cancelled" && s.date !== null && s.start !== null);
   return daySlots(others, blocked, from, to, rules).slots.map((s): SlotView => {
     const at = minutes(s.start);
-    const own = mine.filter((l) => l.date === s.date && minutes(l.start!) < at + length && at < minutes(l.start!) + length);
+    const own = mine.filter((l) => l.date === s.date && minutes(l.start!) < at + length && at < minutes(l.start!) + lessonLength(l, length));
     const view = s.state === "free" ? "open" : s.state === "asked" && s.note === undefined ? "asked" : "taken";
     if (own.length > 0) {
       const ownStatus = ADVANCE[Math.max(...own.map((l) => ADVANCE.indexOf(l.status)))];

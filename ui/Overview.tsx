@@ -205,7 +205,7 @@ export function Overview({
         ) : tab === "calendar" ? (
           <CalendarView days={calendar.days} months={calendar.months} today={today} onDay={onDay} others={others} who={who} onWho={setWho} starts={rules.starts} asks={asks} minutes={rules.lessonMinutes} />
         ) : (
-          <TimelineView days={calendar.days} today={today} focus={day} availability={availability} minutes={rules.lessonMinutes} onOpen={(id) => onOpen(id, "chat")} others={others} asks={asks} tags={tags} />
+          <TimelineView days={calendar.days} today={today} focus={day} availability={availability} minutes={rules.lessonMinutes} starts={rules.starts} onOpen={(id) => onOpen(id, "chat")} others={others} asks={asks} tags={tags} />
         )}
       </div>
     </div>

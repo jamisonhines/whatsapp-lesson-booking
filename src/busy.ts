@@ -1,24 +1,16 @@
-// What the instructor's other calendars hold, as blocked lesson slots. A timed event on a busy
-// calendar blocks the slots it overlaps; an all-day one on an all-day-blocks calendar
+// What the instructor's other calendars hold, as blocked times. A timed event on a busy
+// calendar blocks its own hours; an all-day one on an all-day-blocks calendar
 // blocks its days, even when Google marks it Free. On a blocked calendar (days off)
 // every event blocks. It warns when offering; it never locks. Pure.
 import type { OtherEvent } from "./connector";
 import type { DayOff } from "./daysoff";
 import { endTime } from "./format";
-import type { Rules } from "./rules";
-import { addDays, wallToUtc } from "./tz";
+import { addDays, utcToWall } from "./tz";
 
 export type CalBlock = DayOff & { kind: "blocked" | "busy"; title: string };
 
-/** Blocked lesson slots (the starts and length in settings.md) from other calendars, as day-off entries ("Blocked: <title>" or "busy: <title>"). Ours and declined events are skipped. On a blocked calendar every other event blocks, busy or free. Elsewhere timed free events are skipped, and an all-day event blocks only on an all-day-blocks calendar. All-day events block each day they cover. */
-export function calendarBlocks(byCalendar: { calendarId: string; events: OtherEvent[] }[], s: { busyCalendars: string[]; allDayBlocks: string[]; blockedCalendars: string[]; timeZone: string }, from: string, to: string, rules: Rules): CalBlock[] {
-  const slots: { date: string; start: string; begins: number; ends: number }[] = [];
-  for (let date = from; date <= to; date = addDays(date, 1)) {
-    for (const start of rules.starts) {
-      const begins = Date.parse(wallToUtc(date, start, s.timeZone));
-      slots.push({ date, start, begins, ends: begins + rules.lessonMinutes * 60_000 });
-    }
-  }
+/** Blocked hours from other calendars, one entry per day an event is on, as day-off entries ("Blocked: <title>" or "busy: <title>"). Ours and declined events are skipped. On a blocked calendar every other event blocks, busy or free. Elsewhere timed free events are skipped, and an all-day event blocks only on an all-day-blocks calendar. All-day events block each day they cover. */
+export function calendarBlocks(byCalendar: { calendarId: string; events: OtherEvent[] }[], s: { busyCalendars: string[]; allDayBlocks: string[]; blockedCalendars: string[]; timeZone: string }, from: string, to: string): CalBlock[] {
   // Keyed, so an event that is on two calendars gives one reason.
   const out = new Map<string, CalBlock>();
   const block = (d: CalBlock) => out.set(JSON.stringify(d), d);
@@ -36,8 +28,14 @@ export function calendarBlocks(byCalendar: { calendarId: string; events: OtherEv
         continue;
       }
       if (!blocked && (!e.busy || !s.busyCalendars.includes(calendarId))) continue;
-      const [begins, ends] = [Date.parse(e.start), Date.parse(e.end)];
-      for (const slot of slots) if (begins < slot.ends && slot.begins < ends) block({ date: slot.date, from: slot.start, to: endTime(slot.start, rules.lessonMinutes), what, kind, title });
+      const [begins, ends] = [utcToWall(new Date(e.start).toISOString(), s.timeZone), utcToWall(new Date(e.end).toISOString(), s.timeZone)];
+      for (let date = begins.date > from ? begins.date : from; date <= ends.date && date <= to; date = addDays(date, 1)) {
+        const first = date === begins.date ? begins.time : "00:00";
+        if (date === ends.date && ends.time === "00:00" && date !== begins.date) break;
+        // An end at midnight, or on a later day, is 00:00: to the end of the day. One with no length still takes its minute.
+        const last = date !== ends.date ? "00:00" : ends.time === first ? endTime(first, 1)! : ends.time;
+        block({ date, from: first, to: last, what, kind, title });
+      }
     }
   }
   return [...out.values()].sort((a, b) => `${a.date} ${a.from ?? ""}`.localeCompare(`${b.date} ${b.from ?? ""}`));

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 import type { Booking, Lesson } from "../src/booking";
 import { bookingMoney } from "../src/price";
-import { agreedTotals, keptSlots, lengthReach, priceImpact, startInUse, tooManyPeople, unkeptSlots } from "../src/price-change";
+import { agreedTotals, keptLengths, keptSlots, lessonsStaying, priceImpact, tooManyPeople, unkeptLengths, unkeptSlots } from "../src/price-change";
 import type { Rules } from "../src/rules";
 import { pb, TEST_RULES } from "./helpers/rules";
 
@@ -157,35 +157,44 @@ describe("tooManyPeople", () => {
   });
 });
 
-describe("startInUse", () => {
+describe("lessonsStaying", () => {
   const before = TEST_RULES.starts;
   const starts = ["12:00", "15:00"];
-  const today = "2027-01-05";
-  const inUse = (rows: Booking[]) => startInUse(rows, starts, today, before);
+  const staying = (rows: Booking[]) => lessonsStaying(rows, starts, "2027-01-05", before);
 
-  test("ignores past and cancelled lessons, lessons with no date or time, and kept starts", () => {
+  test("every lesson from today on at a start taken away, whatever its status but cancelled", () => {
+    const rows = [booking("ben", [slot("l1", { date: "2027-01-04" })]), booking("anna", [slot("l1"), slot("l2", { date: "2027-01-06", status: "requested" }), slot("l3", { status: "paid" })])];
+    expect(staying(rows)).toEqual(Array(3).fill({ client: "Anna", start: "10:00" }));
+  });
+
+  test("not past or cancelled ones, ones with no date or time, kept starts, one at its own time already, or a sample", () => {
     const b = booking("anna", [
       slot("l1", { date: "2027-01-04" }),
       slot("l2", { status: "cancelled" }),
       slot("l3", { status: "requested", start: null }),
       slot("l4", { status: "requested", date: null }),
       slot("l5", { start: "12:00" }),
+      slot("l6", { start: "09:00" }),
     ]);
-    expect(inUse([b])).toBeNull();
+    expect(staying([b, { ...booking("ben", [slot("l1")]), sample: true }])).toEqual([]);
+  });
+});
+
+describe("keptLengths and unkeptLengths", () => {
+  const was = () => booking("anna", [slot("l1"), slot("l2", { start: "10:30", minutes: 150 }), slot("l3", { status: "cancelled" }), slot("l4", { status: "requested", date: null, start: null })]);
+
+  test("every lesson with a time and no length of its own gets the one it has now; none: null", () => {
+    expect(keptLengths(was(), 120)!.map((s) => s.minutes)).toEqual([120, 150, 120, undefined]);
+    expect(keptLengths(booking("anna", [slot("l1", { minutes: 90 }), slot("l2", { status: "requested", start: null })]), 120)).toBeNull();
   });
 
-  test("finds a lesson today at a start taken away, in the first such booking", () => {
-    const past = booking("ben", [slot("l1", { date: "2027-01-04" })]);
-    const hit = booking("anna", [slot("l1")]);
-    expect(inUse([past, hit, booking("tomas", [slot("l1", { date: "2027-01-06" })])])).toEqual({ booking: hit, start: "10:00" });
-  });
-
-  test("a done or paid lesson from today on counts", () => {
-    for (const status of ["done", "paid"] as const) expect(inUse([booking("anna", [slot("l1", { status })])])?.start).toBe("10:00");
-  });
-
-  test("ignores a start that was already missing before", () => {
-    expect(inUse([booking("anna", [slot("l1", { start: "09:00" })])])).toBeNull();
+  test("taken back they are as they were, but for one changed since or added since", () => {
+    const w = was();
+    const kept = keptLengths(w, 120)!;
+    expect(unkeptLengths({ ...w, slots: kept }, w, kept)).toEqual(w.slots);
+    const added = slot("l5", { minutes: 120 });
+    const now = { ...w, slots: [{ ...kept[0], minutes: 60 }, kept[1], { ...kept[2], status: "booked" as const }, kept[3], added] };
+    expect(unkeptLengths(now, w, kept)).toEqual([{ ...w.slots[0], minutes: 60 }, w.slots[1], { ...w.slots[2], status: "booked" }, w.slots[3], added]);
   });
 });
 
@@ -195,21 +204,5 @@ describe("agreedTotals", () => {
     const b = booking("ben", [slot("l1", { status: "requested" })]);
     expect(agreedTotals([a, b], TEST_RULES, TEST_RULES)).toEqual([{ id: "anna", client: "Anna", now: 190, next: 190 }]);
     expect(agreedTotals([a, b], TEST_RULES, DEARER)).toEqual([{ id: "anna", client: "Anna", now: 190, next: 200 }]);
-  });
-});
-
-describe("lengthReach", () => {
-  const now = new Date("2027-01-05T07:30:00Z"); // 11:30 in Dubai
-  const reach = (slots: Lesson[], over: Partial<Booking> = {}, invited: string[] = []) => lengthReach([{ ...booking("anna", slots), ...over }], 120, "Asia/Dubai", now, new Set(invited));
-  test("one still going is coming; an ended one counts only as past in the calendar", () => {
-    expect(reach([slot("l1"), slot("l2", { date: "2027-01-04", status: "paid" }), slot("l3", { date: "2027-01-09" })])).toEqual({ coming: 2, inCalendar: 2, past: 1 });
-  });
-  test("a request, a cancelled one and one with no date are not in the calendar; an offered one is once invited", () => {
-    const slots = [slot("l1", { status: "requested", date: "2027-01-06" }), slot("l2", { status: "cancelled" }), slot("l3", { status: "requested", date: null, start: null }), slot("l4", { status: "offered", date: "2027-01-07" })];
-    expect(reach(slots)).toEqual({ coming: 2, inCalendar: 0, past: 0 });
-    expect(reach(slots, {}, ["anna/l4"])).toEqual({ coming: 2, inCalendar: 1, past: 0 });
-  });
-  test("sample bookings are no lessons", () => {
-    expect(reach([slot("l1")], { sample: true })).toEqual({ coming: 0, inCalendar: 0, past: 0 });
   });
 });

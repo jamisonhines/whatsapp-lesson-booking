@@ -1,11 +1,9 @@
 // What saving new settings would do to the bookings already there: which agreed
 // totals a new price list changes, how to keep them, and which bookings stand in
-// the way of fewer people or starts. Pure; the server's settings save calls it.
+// the way of fewer people, and which lessons keep the time and length they have. Pure; the server's settings save calls it.
 import type { Booking, Lesson, LessonStatus } from "./booking";
-import { wanted } from "./lesson-event";
 import { lessonMoney } from "./price";
 import type { Rules } from "./rules";
-import { utcToWall, wallToUtc } from "./tz";
 
 /** One booking whose agreed total changes. */
 export type PriceImpactRow = { id: string; client: string; lessons: number; from: number; to: number };
@@ -51,26 +49,6 @@ export function agreedTotals(rows: Booking[], before: Rules, after: Rules): Agre
 }
 
 /**
- * The lessons a new length reaches. `coming`: not over yet (`minutes`: the length now), any status but
- * cancelled. `inCalendar`: those of them with an event, or due one; `past`: the ended ones with an event,
- * which the sync gives the new length too. `invited`: the markers of the events with a guest.
- */
-export function lengthReach(rows: Booking[], minutes: number, timeZone: string, now: Date, invited: ReadonlySet<string>): { coming: number; inCalendar: number; past: number } {
-  const out = { coming: 0, inCalendar: 0, past: 0 };
-  const today = utcToWall(now.toISOString(), timeZone).date;
-  for (const b of rows) {
-    if (b.sample) continue;
-    for (const s of b.slots) {
-      if (s.status === "cancelled" || s.date === null || s.start === null) continue;
-      const coming = Date.parse(wallToUtc(s.date, s.start, timeZone)) + minutes * 60_000 > now.getTime();
-      if (coming) out.coming++;
-      if (wanted(b, s, today, invited)) out[coming ? "inCalendar" : "past"]++;
-    }
-  }
-  return out;
-}
-
-/**
  * The lessons with their present price as their own, for the lessons Keep
  * holds; null when there are none. Write them with patchBooking: updateLesson
  * would drop a price equal to the list, which each of these still is.
@@ -106,17 +84,27 @@ export function tooManyPeople(rows: Booking[], after: Rules): Booking | null {
   return rows.find((b) => b.slots.some((s) => s.guests.length > after.maxPeople)) ?? null;
 }
 
-/**
- * The first booking with a lesson from `today` on, not cancelled, at a start
- * `starts` no longer has, or null. A start that was not in `before` (the old
- * starts) was odd already, so it is not this change's to refuse.
- */
-export function startInUse(rows: Booking[], starts: string[], today: string, before: string[]): { booking: Booking; start: string } | null {
-  for (const booking of rows) {
-    for (const s of booking.slots) {
-      if (s.status === "cancelled" || s.date === null || s.date < today || s.start === null) continue;
-      if (before.includes(s.start) && !starts.includes(s.start)) return { booking, start: s.start };
-    }
-  }
-  return null;
+/** The lessons with the length they have now as their own, for a new usual length; null when there are none to change. One with no time yet has nothing to keep. */
+export function keptLengths(b: Booking, minutes: number): Lesson[] | null {
+  const open = (s: Lesson) => s.start !== null && s.minutes === undefined;
+  return b.slots.some(open) ? b.slots.map((s) => (open(s) ? { ...s, minutes } : s)) : null;
+}
+
+/** The slots with the lengths `kept` added taken back where they are unchanged since. */
+export function unkeptLengths(now: Booking, was: Booking, kept: Lesson[]): Lesson[] {
+  return now.slots.map((s) => {
+    const added = kept.find((l) => l.id === s.id)?.minutes;
+    if (added === undefined || s.minutes !== added || was.slots.find((l) => l.id === s.id)?.minutes !== undefined) return s;
+    const { minutes: _, ...rest } = s;
+    return rest;
+  });
+}
+
+/** The lessons from `today` on, not cancelled, at a start `starts` no longer has: they stay where they are. One that was not in `before` was at its own time already. */
+export function lessonsStaying(rows: Booking[], starts: string[], today: string, before: string[]): { client: string; start: string }[] {
+  return rows.flatMap((b) =>
+    b.sample ? [] : b.slots.flatMap((s) =>
+      s.status !== "cancelled" && s.date !== null && s.date >= today && s.start !== null && before.includes(s.start) && !starts.includes(s.start) ? [{ client: b.client, start: s.start }] : [],
+    ),
+  );
 }

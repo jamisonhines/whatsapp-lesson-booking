@@ -47,6 +47,12 @@ describe("eventFor", () => {
     expect(eventFor(b, b.slots[0], PLACE, 90).endUtc).toBe("2027-01-22T07:30:00Z");
   });
 
+  test("its own length wins, also past midnight", () => {
+    const own = (over: Record<string, unknown>) => { const b = booking(over); return eventFor(b, b.slots[0], PLACE, 120); };
+    expect(own({ start: "10:30", minutes: 150 })).toMatchObject({ startUtc: "2027-01-22T06:30:00Z", endUtc: "2027-01-22T09:00:00Z" });
+    expect(own({ start: "23:00", minutes: 90 })).toMatchObject({ startUtc: "2027-01-22T19:00:00Z", endUtc: "2027-01-22T20:30:00Z" });
+  });
+
   test("one person, no meeting point: title has no +n, location is the place, no meeting line", () => {
     const b = booking({ sport: "ski", guests: ["g1"], meeting_point: undefined });
     expect(eventFor(b, b.slots[0], PLACE, TEST_RULES.lessonMinutes)).toMatchObject({

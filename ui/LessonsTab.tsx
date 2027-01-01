@@ -109,7 +109,7 @@ export function LessonsTab({
             const dayId = `day-${encodeURIComponent(date ?? "none")}`;
             const live = items.filter((x) => x.s.status !== "cancelled");
             const span = daySpan(
-              live.map((x) => x.s.start),
+              live.map((x) => x.s),
               rules.lessonMinutes,
             );
             return [
@@ -132,7 +132,7 @@ export function LessonsTab({
                   save={save}
                   addPerson={addPerson}
                   onAdded={opened}
-                  underPrice={<TeachBox row={cur} lesson={s} book={book} share={share} save={save} onAddInstructor={onAddInstructor} today={today} currency={rules.currency} />}
+                  underPrice={<TeachBox row={cur} lesson={s} book={book} share={share} save={save} onAddInstructor={onAddInstructor} today={today} currency={rules.currency} usual={rules.lessonMinutes} />}
                   underMeet={<CalendarButtons row={cur} lesson={s} place={place} calendar={calendar} rpc={rpc} today={today} minutes={rules.lessonMinutes} />}
                 />
               )),

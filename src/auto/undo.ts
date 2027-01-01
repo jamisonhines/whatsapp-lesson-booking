@@ -1,7 +1,7 @@
 // Taking back an auto run's lesson changes when its draft is not used. A lesson the run added is
 // kept once the instructor changed anything on it (moved, booked, priced, a meeting point, handed
-// to someone, sport, people). A lesson the run moved goes back unless its date, start or status
-// changed since; other edits stay on it. A lesson with a calendar invite is always kept: taking it
+// to someone, its own length, sport, people). A lesson the run moved goes back unless its date, start, length or
+// status changed since; other edits stay on it. A lesson with a calendar invite is always kept: taking it
 // back would change or remove the invite's event, and Google would email the client. Pure.
 import type { Booking, Lesson } from "../booking";
 import { shortDate } from "../format";
@@ -11,7 +11,7 @@ import type { RunRecord } from "./state";
 export type UndoPlan = { remove: string[]; revert: { lessonId: string; to: LessonPoint }[]; kept: string[] };
 
 const samePeople = (a: string[], b: string[]) => a.length === b.length && [...a].sort().join(" ") === [...b].sort().join(" ");
-const holds = (l: Lesson, p: LessonPoint) => l.date === p.date && l.start === p.start && l.status === p.status;
+const holds = (l: Lesson, p: LessonPoint) => l.date === p.date && l.start === p.start && l.status === p.status && l.minutes === undefined;
 
 /**
  * What of run `r` can be taken back on booking `b` as it is now; `kept` names the lessons left as they

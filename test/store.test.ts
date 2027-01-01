@@ -421,22 +421,27 @@ describe("an old lesson at an odd start (review I1)", () => {
     writeFileSync(join(dir, "anna-smith-2027-01.md"), text);
     return text;
   };
-  test("its other fields still save, it can be moved to a usual start, and it is not a blocking problem", async () => {
+  test("its other fields still save, it can be moved to a usual start, and it is no problem", async () => {
     odd();
     const read = await readBooking(dir, "anna-smith-2027-01", TEST_RULES);
     expect(read.slots[0].start).toBe("10:22");
-    expect(read.problems.join()).toContain("start 10:22 is not 10:00, 12:00 or 15:00");
-    expect(read.partProblems).toEqual([]);
+    expect([read.problems, read.partProblems]).toEqual([[], []]);
     const done = await patchBooking(dir, "anna-smith-2027-01", { slots: read.slots.map((s, i) => (i === 0 ? { ...s, status: "done" as const } : s)) }, { baseHash: partHash(read), now: NOW }, TEST_RULES);
     expect(done.slots[0]).toMatchObject({ status: "done", start: "10:22" });
     const moved = await patchBooking(dir, "anna-smith-2027-01", { slots: done.slots.map((s, i) => (i === 0 ? { ...s, start: "10:00" } : s)) }, { baseHash: partHash(done), now: NOW }, TEST_RULES);
     expect(moved.slots[0].start).toBe("10:00");
-    expect(moved.problems.join()).not.toContain("is not 10:00");
   });
-  test("moving it to another odd start is still refused", async () => {
+  test("another time with its own length is written, and taken off again", async () => {
     odd();
     const read = await readBooking(dir, "anna-smith-2027-01", TEST_RULES);
-    await expect(patchBooking(dir, "anna-smith-2027-01", { slots: read.slots.map((s, i) => (i === 0 ? { ...s, start: "10:30" } : s)) }, { baseHash: partHash(read), now: NOW }, TEST_RULES)).rejects.toThrow("Lessons start at 10:00, 12:00 or 15:00 only");
+    const own = await patchBooking(dir, "anna-smith-2027-01", { slots: read.slots.map((s, i) => (i === 0 ? { ...s, start: "10:30", minutes: 150 } : s)) }, { baseHash: partHash(read), now: NOW }, TEST_RULES);
+    expect(own.slots[0]).toMatchObject({ start: "10:30", minutes: 150 });
+    expect(file("anna-smith-2027-01")).toContain('"start":"10:30","minutes":150');
+    // Another length is another booking: a page that saw the old one is refused.
+    await expect(patchBooking(dir, "anna-smith-2027-01", { slots: read.slots }, { baseHash: partHash(read), now: NOW }, TEST_RULES)).rejects.toThrow();
+    const { minutes: _, ...usual } = own.slots[0];
+    await patchBooking(dir, "anna-smith-2027-01", { slots: [{ ...usual, start: "10:00" }, ...own.slots.slice(1)] }, { baseHash: partHash(own), now: NOW }, TEST_RULES);
+    expect(file("anna-smith-2027-01")).not.toContain("minutes");
   });
 });
 

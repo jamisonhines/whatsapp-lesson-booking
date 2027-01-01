@@ -76,7 +76,7 @@ function Card({ title, card, panel, dirty, onSave, onCancel, foot, children }: {
         </p>
       ))}
       {foot}
-      {asked === null ? null : <Question ask={asked.ask} alone={asked.steps.length === 1} currency={panel.view.currency} pending={saving} onAnswer={card.answer} onCancel={card.leave} />}
+      {asked === null ? null : <Question ask={asked.ask} currency={panel.view.currency} pending={saving} onAnswer={card.answer} onCancel={card.leave} />}
     </section>
   );
 }
@@ -102,8 +102,8 @@ function DraftsToCheck({ onOpen }: { onOpen: (bookingId: string) => void }) {
   );
 }
 
-/** What a save would do, before it does it; `alone`: no other step of the save follows. Drawn on document.body like ui/HeadsUp; Escape is Cancel. */
-function Question({ ask, alone, currency, pending, onAnswer, onCancel }: { ask: SaveAsk; alone: boolean; currency: string; pending: boolean; onAnswer: (choice: SaveChoice) => void; onCancel: () => void }) {
+/** What a save would do, before it does it. Drawn on document.body like ui/HeadsUp; Escape is Cancel. */
+function Question({ ask, currency, pending, onAnswer, onCancel }: { ask: SaveAsk; currency: string; pending: boolean; onAnswer: (choice: SaveChoice) => void; onCancel: () => void }) {
   const title = useId();
   const scope = usePortalScopeProps();
   const at = useRef<HTMLDivElement>(null);
@@ -127,17 +127,6 @@ function Question({ ask, alone, currency, pending, onAnswer, onCancel }: { ask: 
         <div ref={at} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={title} className="hubox">
           {ask.about === "currency" ? (
             <CurrencyQuestion ask={ask} title={title} button={button} onAnswer={onAnswer} onCancel={onCancel} />
-          ) : ask.about === "length" ? (
-            <>
-              <h2 id={title}>{`Make each lesson ${hoursText(ask.to)}?`}</h2>
-              {ask.coming === 0 ? null : <p>{`${count(ask.coming, "coming lesson goes", "coming lessons go")} from ${hoursText(ask.from)} to ${hoursText(ask.to)}.`}</p>}
-              <p>{ask.calendar === null ? "Calendar sync is off, so invites can't be checked. Turning it on later may email invited clients." : inCalendar(ask.calendar)}</p>
-              {alone ? <p>{PRICES_STAY}</p> : null}
-              <div className="hubtns">
-                {button("Change", () => onAnswer("change"), "b go")}
-                {button("Cancel", onCancel)}
-              </div>
-            </>
           ) : ask.about === "prices" ? (
             <>
               <h2 id={title}>{`This changes ${ask.impact.lessons === 1 ? "1 lesson that already has a price" : `${ask.impact.lessons} lessons that already have a price`}`}</h2>
@@ -206,12 +195,6 @@ function CurrencyQuestion({ ask, title, button, onAnswer, onCancel }: { ask: Ext
       </div>
     </>
   );
-}
-
-function inCalendar({ name, coming, past }: { name: string; coming: number; past: number }): string {
-  if (coming + past === 0) return `None of them is in ${name} yet.`;
-  const parts = [...(coming === 0 ? [] : [count(coming, "coming lesson", "coming lessons")]), ...(past === 0 ? [] : [count(past, "past lesson", "past lessons")])];
-  return `In ${name} ${parts.join(" and ")} ${coming + past === 1 ? "gets" : "get"} the new length. Nobody is emailed.`;
 }
 
 function moveLine(move: number, from: string): string {
@@ -738,7 +721,7 @@ function Times({ panel }: { panel: Panel }) {
             ref={box}
             type="time"
             aria-label="New start time"
-            className="inp dark"
+            className="inp fld"
             value={next}
             onChange={(e) => set({ next: e.target.value })}
             onKeyDown={(e) => {

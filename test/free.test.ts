@@ -116,7 +116,7 @@ describe("calendarDays", () => {
 
   test("a slot lists who is in it", () => {
     const one = calendarDays([withGuests("tomas-2026-12", "Tomas", 1, [{ id: "l1", date: "2027-01-22", start: "10:00", status: "booked", sport: "snowboard", guests: ["g1"] }])], [], "2027-01-22", "2027-01-22", TEST_RULES);
-    expect(day(one, "2027-01-22").slots[0].lessons[0]).toEqual({ bookingId: "tomas-2026-12", client: "Tomas", lessonId: "l1", status: "booked", sport: "snowboard", people: 1, meet: null, start: "10:00" });
+    expect(day(one, "2027-01-22").slots[0].lessons[0]).toEqual({ bookingId: "tomas-2026-12", client: "Tomas", lessonId: "l1", status: "booked", sport: "snowboard", people: 1, meet: null, start: "10:00", minutes: 120 });
     const two = calendarDays([withGuests("tom-2027-01", "Tom", 2, [{ id: "l1", date: "2027-01-22", start: "10:00", status: "booked", sport: "ski", guests: ["g1", "g2"], meeting_point: "Gondola top" }])], [], "2027-01-22", "2027-01-22", TEST_RULES);
     expect(day(two, "2027-01-22").slots[0].lessons[0]).toMatchObject({ meet: "Gondola top", people: 2, sport: "ski" });
   });
@@ -159,10 +159,31 @@ describe("calendarDays", () => {
     expect(colors(r, "2027-01-14")).toEqual(["free", "free", "free"]);
   });
 
-  test("an old odd start fills every slot it overlaps", () => {
-    const r = calendarDays([b("tomas-2026-12", "Tomas", [lesson("l1", "2027-01-22", "10:22")])], [], "2027-01-22", "2027-01-22", TEST_RULES);
-    expect(colors(r, "2027-01-22")).toEqual(["booked", "booked", "free"]);
-    expect(day(r, "2027-01-22").slots[1].lessons[0].start).toBe("10:22");
+  const own = (start: string, minutes?: number, status = "booked") => b("tomas-2026-12", "Tomas", [{ ...lesson("l1", "2027-01-22", start, status), ...(minutes === undefined ? {} : { minutes }) }]);
+  const rowsOf = (r: ReturnType<typeof calendarDays>) => day(r, "2027-01-22").slots.map((s) => `${s.start} ${s.minutes} ${s.color}`);
+  test("a lesson at another time is there once, and the starts it takes any of are gone", () => {
+    const view = (...bookings: ReturnType<typeof own>[]) => rowsOf(calendarDays(bookings, [], "2027-01-22", "2027-01-22", TEST_RULES));
+    expect(view(own("10:22"))).toEqual(["10:22 120 booked", "15:00 120 free"]);
+    expect(view(own("10:30", 150))).toEqual(["10:30 150 booked", "15:00 120 free"]);
+    // Only its own length reaches 15:00.
+    expect(view(own("12:45", 150))).toEqual(["10:00 120 free", "12:45 150 booked"]);
+    expect(view(own("13:00", 120))).toEqual(["10:00 120 free", "13:00 120 booked", "15:00 120 free"]);
+    // An early one ends before the first start.
+    expect(view(own("08:00", 60))).toEqual(["08:00 60 booked", "10:00 120 free", "12:00 120 free", "15:00 120 free"]);
+  });
+  test("two at one time share a row only when they are as long", () => {
+    const other = (minutes?: number) => b("ben-2027-01", "Ben", [{ ...lesson("l1", "2027-01-22", "10:00"), ...(minutes === undefined ? {} : { minutes }) }]);
+    const slots = (minutes?: number) => day(calendarDays([own("10:00"), other(minutes)], [], "2027-01-22", "2027-01-22", TEST_RULES), "2027-01-22").slots.map((s) => [s.minutes, s.lessons.length]);
+    expect(slots(120)).toEqual([[120, 2], [120, 0], [120, 0]]);
+    expect(slots(60)).toEqual([[60, 1], [120, 1], [120, 0], [120, 0]]);
+  });
+  test("bb lessons free: every start a lesson's own hours take is taken, the others are free", () => {
+    const states = (booking: ReturnType<typeof own>) => daySlots([booking], [], "2027-01-22", "2027-01-22", TEST_RULES).slots.map((s) => `${s.start} ${s.state}`);
+    expect(states(own("10:30", 150))).toEqual(["10:00 lesson", "12:00 lesson", "15:00 free"]);
+    expect(states(own("12:45", 150))).toEqual(["10:00 free", "12:00 lesson", "15:00 lesson"]);
+    expect(states(own("10:30", 150, "offered"))).toEqual(["10:00 asked", "12:00 asked", "15:00 free"]);
+    // Past midnight: to the end of the day, and no further.
+    expect(states(own("14:00", 700))).toEqual(["10:00 free", "12:00 free", "15:00 lesson"]);
   });
 
   test("a booking with problems or from a legacy file still shows", () => {

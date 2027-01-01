@@ -1,5 +1,5 @@
 // The Calendar: a month per block, scrolling down. Each day is a square with
-// one bar per start in settings.md (earliest on top) in the slot colors; no names. An orange dot: a lesson
+// one bar per lesson and per start no lesson takes (earliest on top) in the slot colors; no names. An orange dot: a lesson
 // there waits for an answer.
 // Tapping a day opens the Timeline on it. Read-only. The row on top shows another
 // instructor's times instead: only open or taken, on the days that were read.
@@ -100,7 +100,7 @@ export function CalendarView({ days, months, today, onDay, others = [], who = nu
                 >
                   <span className={cn("flex-1 text-[11px] font-semibold leading-tight text-muted-foreground", date === today && "text-primary")}>{Number(date.slice(8))}</span>
                   {waits ? <span aria-hidden data-waits className="absolute right-1 top-1 size-[7px] rounded-full bg-[var(--org)]" /> : null}
-                  {bars.map((s) => <span key={s.start} aria-hidden className={cn("block h-1.5 rounded-sm", s.bar)} />)}
+                  {bars.map((s, i) => <span key={i} aria-hidden className={cn("block h-1.5 rounded-sm", s.bar)} />)}
                 </button>
               );
             })}

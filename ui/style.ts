@@ -210,7 +210,7 @@ export const CSS = `
 .lessons .kv>span{color:var(--quiet)}
 .lessons .kv>div{min-width:0;text-align:right;overflow-wrap:anywhere}
 .lessons .kv em{font-style:normal}
-.lessons .kv .inp.dark{width:100%;max-width:100px;padding:2px 8px}
+.lessons .kv .inp.fld{width:100%;max-width:100px;padding:2px 8px}
 .lessons .under{text-align:right}
 .lessons .insp .acts{margin-top:0}
 .lessons .links{display:flex;gap:4px 16px;flex-wrap:wrap}
@@ -224,7 +224,7 @@ export const CSS = `
 .lessons .notes li b{flex:none;font-weight:600;color:var(--quiet);font-variant-numeric:tabular-nums}
 .lessons .notes li span{overflow-wrap:anywhere;min-width:0}
 .lessons .notes li.editing{flex-direction:column}
-.lessons .notes textarea.dark{min-height:56px}
+.lessons .notes textarea.fld{min-height:56px}
 .lessons .notes .words-in{white-space:pre-wrap}
 .lessons .notes .row-acts{flex:none;margin-left:auto;font-style:normal}
 .lessons .notes .row-acts.pair{display:flex;gap:8px}
@@ -237,8 +237,8 @@ export const CSS = `
 .lessons .mv p{margin-top:2px;color:var(--ink)}
 .lessons .acts{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:12px}
 .lessons .acts .note{font-size:13.5px;color:var(--quiet)}
-.lessons .dark-in,.lessons .inp.dark,.lessons textarea.dark{padding:7px 10px;border:1px solid var(--edge);border-radius:8px;background:var(--field);color:var(--ink)}
-.lessons textarea.dark{display:block;width:100%}
+.lessons .dark-in,.lessons .inp.fld,.lessons textarea.fld{padding:7px 10px;border:1px solid var(--edge);border-radius:8px;background:var(--field);color:var(--ink)}
+.lessons textarea.fld{display:block;width:100%}
 .lessons .compose{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:12px;padding:12px;border-radius:12px;background:var(--raised)}
 .lessons .compose textarea{flex:1 1 100%;min-height:64px;padding:9px 11px;border:1px solid var(--edge);border-radius:8px;background:var(--field);resize:vertical}
 .lessons .compose .inp{min-height:34px}
@@ -622,6 +622,12 @@ export const CSS = `
 .lessons .lc .pin input{width:100%;min-width:0;min-height:0;padding:0;border:0;outline:0;background:transparent;font-weight:600;font-variant-numeric:tabular-nums;text-align:right}
 .lessons .perr{max-width:160px;margin-top:4px;font-size:12px;color:var(--err-ink);text-align:right}
 .lessons .mp .inp{flex:1;min-width:0;min-height:36px}
+/* a lesson's own from and to; the buttons go under them when there is no room beside */
+.lessons .at{flex-wrap:wrap;margin-top:8px}
+.lessons .at .inp{flex:1 1 110px;max-width:180px;padding-inline:6px}
+.lessons .at>span{flex:none}
+.lessons .at .atb{display:flex;align-items:center;gap:6px}
+.lessons .at .perr{flex:1 0 100%;max-width:none;margin:0;text-align:left}
 /* who teaches, under the price: a purple border when an instructor has a part in it */
 .lessons .cl{margin-top:8px;padding:8px 6px 8px 10px;border-radius:9px;font-size:12.5px}
 .lessons .cl.to,.lessons .cl.from{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--pur) 50%,transparent);color:var(--ink)}

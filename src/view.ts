@@ -3,7 +3,7 @@ import { STATUSES, type Booking, type LessonStatus, type Sport, type Status } fr
 
 export { peopleLessons } from "./booking";
 export { whatsappDigits } from "./whatsapp";
-export { LEVEL_LABEL, initials, money, shortDate, timeRange } from "./format";
+export { LEVEL_LABEL, initials, lessonLength, money, shortDate, timeRange } from "./format";
 
 export const STATUS_LABEL: Record<Status, string> = {
   new: "New",
