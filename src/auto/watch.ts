@@ -16,8 +16,8 @@ export const HOLD_MS = 3 * 60_000;
 
 /** One watched chat: `key` is `p:<digits>` for a person, `g:<jid>` for a group; `tab` the booking's chat key (g1, c1). */
 export type WatchedChat = { key: string; bookingId: string; tab: string; kind: "person" | "group"; phone: string | null; jid: string | null };
-/** The newest message of one chat across every Mac; `at: null` when no Mac has one. */
-export type Newest = { at: string | null; fromMe: boolean | null };
+/** The newest message of one chat across every Mac; `at: null` when no Mac has one. `mineAt`: the instructor's own newest. */
+export type Newest = { at: string | null; fromMe: boolean | null; mineAt?: string | null };
 /** What the watcher last did for a chat, up to the message time `at`. */
 export type Handled = { at: string; outcome: "drafted" | "no-reply" | "skipped" | "failed" | "old"; bookingId: string; runId: string | null; reason: string | null };
 export type DueChat = WatchedChat & { at: string };
@@ -79,7 +79,9 @@ export function mergeNewest(reads: (NewestRead | null)[]): Map<string, Newest> {
     for (const c of read.chats) {
       const key = GROUP_JID.test(c.key) ? `g:${c.key}` : `p:${c.key}`;
       const was = out.get(key);
-      if (was === undefined || (c.at !== null && (was.at === null || Date.parse(c.at) > Date.parse(was.at)))) out.set(key, { at: c.at, fromMe: c.fromMe });
+      const mineAt = [was?.mineAt, c.mineAt].reduce<string | null>((a, at) => (at != null && (a === null || Date.parse(at) > Date.parse(a)) ? at : a), null);
+      const top = was === undefined || (c.at !== null && (was.at === null || Date.parse(c.at) > Date.parse(was.at))) ? c : was;
+      out.set(key, { at: top.at, fromMe: top.fromMe, ...(mineAt === null ? {} : { mineAt }) });
     }
   }
   return out;

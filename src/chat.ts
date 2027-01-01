@@ -87,7 +87,8 @@ export type SharedGroups = z.infer<typeof sharedOut>;
  */
 const newestOut = z
   .object({
-    chats: z.array(z.object({ key: z.string().max(60), at: z.string().nullable(), fromMe: z.boolean().nullable() }).strict()).max(300),
+    // `mineAt`: the instructor's own newest message, which the chat's newest may have passed already.
+    chats: z.array(z.object({ key: z.string().max(60), at: z.string().nullable(), fromMe: z.boolean().nullable(), mineAt: z.string().nullable().optional() }).strict()).max(300),
     readAt: z.string(),
     partial: z.boolean(),
   })

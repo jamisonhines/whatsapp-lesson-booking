@@ -460,13 +460,17 @@ export async function newestMessages(phones: string[], groups: string[], opts: R
     opts.signal,
   );
   const newest = new Map<string, ChatMessage>();
+  const mine = new Map<string, string>();
   for (const r of rows) {
     const message = toMessage(r);
-    if (message !== null) newest.set(phoneOf.get(r.jid) ?? r.jid, message);
+    if (message === null) continue;
+    const key = phoneOf.get(r.jid) ?? r.jid;
+    newest.set(key, message);
+    if (message.fromMe) mine.set(key, message.at);
   }
   const chats = [...new Set([...phones, ...groups])].map((key) => {
     const m = newest.get(key);
-    return { key, at: m?.at ?? null, fromMe: m?.fromMe ?? null };
+    return { key, at: m?.at ?? null, fromMe: m?.fromMe ?? null, mineAt: mine.get(key) ?? null };
   });
   return { chats, readAt, partial };
 }

@@ -63,6 +63,9 @@ export function opened(s: PushState, key: string, newest: string | null): PushSt
   return { ...s, seen: later(s.seen[key], at) ? { ...s.seen, [key]: at } : s.seen, told: without(s.told, key) };
 }
 
+/** Whether the chat was opened or answered with the message of `at`, or later, already in it. */
+export const wasSeen = (s: PushState, key: string, at: string): boolean => !later(s.seen[key], at);
+
 /** It was told (`at`), or, with null, the notification did not get through and is tried again. */
 export const told = (s: PushState, key: string, at: string | null): PushState => ({ ...s, told: at === null ? without(s.told, key) : { ...s.told, [key]: at } });
 
@@ -74,10 +77,11 @@ export function duePushes(s: PushState, watched: WatchedChat[], newest: Map<stri
   for (const w of watched) {
     const n = newest.get(w.key);
     if (n === undefined || n.at === null || n.fromMe === null) continue;
-    const was = state.told[w.key];
-    if (n.fromMe) {
-      if (was === undefined ? age(n.at) <= PUSH_MAX_AGE_MS : later(was, n.at)) state = opened(state, w.key, n.at);
-    } else if (was === undefined && age(n.at) <= PUSH_MAX_AGE_MS && later(state.since, n.at) && later(state.seen[w.key], n.at)) due.push({ ...w, at: n.at });
+    // His newest message, also when the client has written since: both may come between two looks, or at night.
+    const mine = n.fromMe ? n.at : (n.mineAt ?? null);
+    const before = state.told[w.key];
+    if (mine !== null && (before === undefined ? age(mine) <= PUSH_MAX_AGE_MS : later(before, mine))) state = opened(state, w.key, mine);
+    if (!n.fromMe && state.told[w.key] === undefined && age(n.at) <= PUSH_MAX_AGE_MS && later(state.since, n.at) && later(state.seen[w.key], n.at)) due.push({ ...w, at: n.at });
   }
   const keep = (map: Record<string, string>, ms: number) => {
     const left = Object.entries(map).filter(([, at]) => age(at) <= ms);

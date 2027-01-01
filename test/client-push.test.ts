@@ -2,7 +2,7 @@
 import { describe, expect, test } from "vitest";
 import type { Newest, WatchedChat } from "../src/auto/watch";
 import type { Booking } from "../src/booking";
-import { duePushes, freshPushState, isNight, keyOfChat, opened, pushTitle, told, type PushState } from "../src/client-push";
+import { duePushes, freshPushState, isNight, keyOfChat, opened, pushTitle, told, wasSeen, type PushState } from "../src/client-push";
 
 const NOW = new Date("2027-01-10T12:00:00Z");
 const at = (minutes: number) => new Date(NOW.getTime() - minutes * 60_000).toISOString();
@@ -34,6 +34,18 @@ describe("duePushes", () => {
     const s = look(told(on, CHAT.key, at(10)), mine(5)).state;
     expect(s.told).toEqual({});
     expect(look(s, theirs(1)).due).toHaveLength(1);
+  });
+  test("an answer the client has already written after counts too", () => {
+    const { due, state } = look(told(on, CHAT.key, at(10)), { ...theirs(1), mineAt: at(5) });
+    expect(due).toEqual([{ ...CHAT, at: at(1) }]);
+    expect(state).toMatchObject({ seen: { [CHAT.key]: at(5) }, told: {} });
+    // One from before what was told is no answer to it.
+    expect(look(told(on, CHAT.key, at(10)), { ...theirs(1), mineAt: at(20) }).due).toEqual([]);
+  });
+  test("a message that was opened is seen, a later one is not", () => {
+    const s = opened(on, CHAT.key, at(5));
+    expect([at(6), at(5), at(4)].map((m) => wasSeen(s, CHAT.key, m))).toEqual([true, true, false]);
+    expect(wasSeen(on, CHAT.key, at(5))).toBe(false);
   });
   test("what did not get through is told again", () => {
     expect(look(told(told(on, CHAT.key, at(1)), CHAT.key, null), theirs(1)).due).toHaveLength(1);

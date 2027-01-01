@@ -47,15 +47,15 @@ const read = (phones: string[], groups: string[] = []) => newestMessages(phones,
 
 describe("newestMessages", () => {
   test("phone and @lid chats merge to the newer", async () => {
-    expect(await read([ANNA])).toEqual({ chats: [{ key: ANNA, at: "2026-12-01T10:00:00.000Z", fromMe: false }], readAt: "2026-12-18T12:00:00.000Z", partial: false });
+    expect(await read([ANNA])).toEqual({ chats: [{ key: ANNA, at: "2026-12-01T10:00:00.000Z", fromMe: false, mineAt: "2026-01-01T10:00:00.000Z" }], readAt: "2026-12-18T12:00:00.000Z", partial: false });
   });
 
   test("fromMe true when the instructor wrote last; hidden types and empty text skipped", async () => {
-    expect((await read([BEN])).chats).toEqual([{ key: BEN, at: "2026-12-02T11:00:00.000Z", fromMe: true }]);
+    expect((await read([BEN])).chats).toEqual([{ key: BEN, at: "2026-12-02T11:00:00.000Z", fromMe: true, mineAt: "2026-12-02T11:00:00.000Z" }]);
   });
 
   test("group key is its jid", async () => {
-    expect((await read([], [GROUP])).chats).toEqual([{ key: GROUP, at: "2026-12-03T10:00:00.000Z", fromMe: false }]);
+    expect((await read([], [GROUP])).chats).toEqual([{ key: GROUP, at: "2026-12-03T10:00:00.000Z", fromMe: false, mineAt: null }]);
   });
 
   test("trailing rows WhatsApp never shows don't hide an older client message", async () => {
@@ -76,9 +76,9 @@ describe("newestMessages", () => {
       ],
     });
     expect((await newestMessages([ANNA, BEN, CARA], [], { folder: trailing })).chats).toEqual([
-      { key: ANNA, at: "2026-12-05T09:00:00.000Z", fromMe: false },
-      { key: BEN, at: "2026-12-05T09:00:00.000Z", fromMe: false },
-      { key: CARA, at: null, fromMe: null },
+      { key: ANNA, at: "2026-12-05T09:00:00.000Z", fromMe: false, mineAt: null },
+      { key: BEN, at: "2026-12-05T09:00:00.000Z", fromMe: false, mineAt: null },
+      { key: CARA, at: null, fromMe: null, mineAt: null },
     ]);
   });
 
@@ -102,7 +102,7 @@ describe("newestMessages", () => {
     const r = await newestMessages([ANNA], [GROUP], { folder: broken, now: NOW });
     expect(r.partial).toBe(true);
     // Only the phone chat was read: the older message there.
-    expect(r.chats[0]).toEqual({ key: ANNA, at: "2026-01-01T10:00:00.000Z", fromMe: true });
+    expect(r.chats[0]).toEqual({ key: ANNA, at: "2026-01-01T10:00:00.000Z", fromMe: true, mineAt: "2026-01-01T10:00:00.000Z" });
     // Groups alone never need LID.sqlite.
     expect((await newestMessages([], [GROUP], { folder: broken, now: NOW })).partial).toBe(false);
   });

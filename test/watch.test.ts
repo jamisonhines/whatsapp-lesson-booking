@@ -117,6 +117,10 @@ describe("mergeNewest", () => {
     expect(tie.get("p:999555000001")).toEqual({ at: "2026-12-28T09:00:00.000Z", fromMe: true });
     const none = mergeNewest([readOf(null, null), readOf("2026-12-28T09:00:00.000Z", false)]);
     expect(none.get("p:999555000001")).toEqual({ at: "2026-12-28T09:00:00.000Z", fromMe: false });
+    // His own newest message, also from a Mac that is behind.
+    const behind = { chats: [{ key: "999555000001", at: "2026-12-28T08:00:00.000Z", fromMe: true, mineAt: "2026-12-28T08:00:00.000Z" }], readAt: "2026-12-28T10:00:00.000Z", partial: false };
+    for (const reads of [[behind, readOf("2026-12-28T09:05:00.000Z", false)], [readOf("2026-12-28T09:05:00.000Z", false), behind]])
+      expect(mergeNewest(reads).get("p:999555000001")).toEqual({ at: "2026-12-28T09:05:00.000Z", fromMe: false, mineAt: "2026-12-28T08:00:00.000Z" });
     expect(mergeNewest([readOf(null, null, GROUP)]).get(`g:${GROUP}`)).toEqual({ at: null, fromMe: null });
   });
 

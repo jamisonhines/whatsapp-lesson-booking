@@ -111,7 +111,7 @@ import { loadAutoFiles, personKind, privateSlots, type AutoFile, type SlotView }
 import { fillAutoLines } from "./src/auto/view";
 import { finishMove } from "./src/calendar-move";
 import { phoneContract, phoneRoutes, readPhoneLink, type PhoneLink } from "./src/phone";
-import { duePushes, freshPushState, isNight, keyOfChat, opened, pushTitle, readPushState, told, writePushState, type PushState } from "./src/client-push";
+import { duePushes, freshPushState, isNight, keyOfChat, opened, pushTitle, readPushState, told, wasSeen, writePushState, type PushState } from "./src/client-push";
 import { settingsContract, settingsHandlers } from "./src/settings-rpc";
 import { gwsShare, type ShareConnector } from "./src/gws-share";
 import { requestsContract, requestsServer, type RequestView } from "./src/requests";
@@ -3131,14 +3131,16 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   /** The page showed this chat: it may be told again. Never throws. */
   async function chatOpened(b: Booking, view: ChatView): Promise<void> {
     const key = view.chat === null ? null : keyOfChat(b, view.chat);
-    if (key === null || isInstructorChat(b.id)) return;
+    if (key === null) return;
     const newest = view.messages.reduce<string | null>((a, m) => (a === null || Date.parse(m.at) > Date.parse(a) ? m.at : a), null);
     await pushState((s) => opened(s, key, newest)).catch(() => bb.log.warn("Client notifications: an opened chat could not be saved."));
   }
 
   let pushing = false;
   const PUSH_TRIES = 3;
-  /** Per chat, how often its notification did not get through. */
+  const PUSH_WAIT_MS = 30_000;
+  let saidNoPhone = false;
+  /** Per message, how often its notification did not get through. */
   const pushTries = new Map<string, number>();
   /** The last problem logged: the same one is logged once, not each minute. */
   let pushProblem = "";
@@ -3166,22 +3168,37 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         if (b === undefined) continue;
         if (disposed) return;
         // Saved first: a restart halfway never tells it twice.
-        await pushState((s) => told(s, w.key, w.at));
+        let open = false;
+        await pushState((s) => {
+          // Opened while another chat was being told.
+          open = wasSeen(s, w.key, w.at);
+          return open ? s : told(s, w.key, w.at);
+        });
+        if (open) continue;
         let reached = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          const out = await bb.sdk.plugins.callRpc({ pluginId: "push-notifications", method: "notifications.send", input: { title: pushTitle(w, b) }, outputSchema: z.object({ channels: z.array(z.string()) }) });
+          // With no answer at all the looks would stop for good.
+          const late = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("bb did not answer")), PUSH_WAIT_MS)));
+          const out = await Promise.race([bb.sdk.plugins.callRpc({ pluginId: "push-notifications", method: "notifications.send", input: { title: pushTitle(w, b) }, outputSchema: z.object({ channels: z.array(z.string()) }) }), late]);
           reached = out.channels.length > 0;
           if (!reached) problem = "no channel is on in bb";
+          else if (!out.channels.includes("mobile") && !saidNoPhone) {
+            saidNoPhone = true;
+            bb.log.info("Client notifications: bb reached no phone, only its open pages and apps.");
+          }
         } catch (cause) {
           problem = errorText(cause);
+        } finally {
+          clearTimeout(timer);
         }
-        // An error may come after it was delivered: three tries at most, never one each minute.
-        const tries = (pushTries.get(w.key) ?? 0) + 1;
-        if (reached || tries === PUSH_TRIES) pushTries.delete(w.key);
-        else {
-          pushTries.set(w.key, tries);
-          await pushState((s) => told(s, w.key, null));
-        }
+        // An error may come after it was delivered: three tries at most, never one each minute. Then this
+        // message is left, and the client's next one is told as usual.
+        const message = `${w.key} ${w.at}`;
+        const tries = (pushTries.get(message) ?? 0) + 1;
+        if (reached || tries === PUSH_TRIES) pushTries.delete(message);
+        else pushTries.set(message, tries);
+        if (!reached) await pushState((s) => (tries === PUSH_TRIES ? opened(s, w.key, w.at) : told(s, w.key, null)));
       }
     } catch (cause) {
       // The reason may quote a file; the log gets its code only.

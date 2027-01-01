@@ -91,20 +91,23 @@ a{display:inline-flex;align-items:center;min-height:44px;padding:0 12px;color:va
 <button id="add" type="button" hidden>Add to home screen</button>
 <p id="android" hidden>Tap <svg role="img" aria-label="the three dots" viewBox="0 0 24 24" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg> then <b>Add to home screen</b>.</p>
 <p id="iphone" hidden>Tap <svg role="img" aria-label="Share" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M8 7l4-4 4 4"/><path d="M7 11H5v10h14V11h-2"/></svg> then <b>Add to Home Screen</b>.</p>
+<p id="computer" hidden>Open this page on your phone.</p>
 <p id="done" role="status" hidden>Added. Open it from your home screen.</p>
 <a href="${LESSONS_PAGE}">Open Lessons</a>
 <script>
-const all=["add","android","iphone","done"].map((id)=>document.getElementById(id));
+const all=["add","android","iphone","computer","done"].map((id)=>document.getElementById(id));
 const show=(id)=>all.forEach((el)=>{el.hidden=el.id!==id});
 // An iPad says it is a Mac; only it has more than one touch point.
+const android=/Android/.test(navigator.userAgent);
 const apple=/iPhone|iPad|iPod/.test(navigator.userAgent)||(/Macintosh/.test(navigator.userAgent)&&navigator.maxTouchPoints>1);
+const menu=apple?"iphone":android?"android":"computer";
 let ask=null,added=false;
 addEventListener("beforeinstallprompt",(e)=>{e.preventDefault();ask=e;show("add")});
 addEventListener("appinstalled",()=>{added=true;show("done")});
 // The browser can be asked once; after a "no" its own menu still works.
-all[0].onclick=async()=>{if(ask===null)return;const e=ask;ask=null;e.prompt();const{outcome}=await e.userChoice;if(!added)show(outcome==="accepted"?"done":"android")};
+all[0].onclick=async()=>{if(ask===null)return;const e=ask;ask=null;e.prompt();const{outcome}=await e.userChoice;if(!added)show(outcome==="accepted"?"done":menu)};
 // The browser offers its button a moment after the page is there, or never.
-if(apple)show("iphone");else setTimeout(()=>{if(ask===null&&!added)show("android")},2500);
+if(apple)show(menu);else setTimeout(()=>{if(ask===null&&!added)show(menu)},2500);
 </script>
 </body>
 </html>
