@@ -284,7 +284,7 @@ export function setupChecks(d: SetupDeps): Record<PartId, () => Promise<Finding>
 
     phone: async () => {
       const [link, phones, { clientPush }] = await Promise.all([d.phoneLink(), d.phones(), d.settings()]);
-      if (link.url === null && link.why === "off") return off("bb can't be reached from outside: turn on Remote access in bb's settings.");
+      if (link.url === null && link.why === "off") return off("bb can't be reached from outside: bb connect status says whether it needs a sign-in to a bb account (bb account login) or is only turned off.");
       if (link.url === null) return started("bb didn't say how it is reached from outside: see bb connect status.");
       const seen = phones === null ? "bb didn't say if a phone has its app." : phones === 0 ? "No phone has bb's app with notifications yet, so none arrives while bb is closed." : `bb's app with notifications is on ${count(phones, "phone")}.`;
       return started("Ask the person if the Lessons icon is on their phone and opens Lessons: no program can see that.", `Remote access is on. ${seen}${clientPush ? "" : " Notify me when a client writes (clientPush) is off."}`);

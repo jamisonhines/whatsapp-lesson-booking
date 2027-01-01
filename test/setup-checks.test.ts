@@ -329,7 +329,7 @@ describe("phone", () => {
   });
   test("off without remote access, started when bb doesn't say", async () => {
     over.phoneLink = async () => ({ url: null, why: "off" });
-    expect(await look("phone")).toMatchObject(state("off", /Remote access/));
+    expect(await look("phone")).toMatchObject(state("off", /bb account login/));
     over.phoneLink = async () => ({ url: null, why: "unknown" });
     expect(await look("phone")).toMatchObject(state("started", /didn't say/));
   });

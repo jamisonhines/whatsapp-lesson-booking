@@ -27,7 +27,10 @@ If a project called Lessons Agent is already there, use it. Then tell them: the 
 
 ## Phone
 
-1. The link works only with bb's remote access. `bb connect status` shows how it stands. Signed out: `bb account login`, and the user signs in. Signed in but off: ask, then `bb connect on`.
+1. The link works only with bb's remote access. `bb connect status` shows how it stands. Signed in but off: ask, then `bb connect on`. Signed out: say first that signing in gives their bb its own web address, which opens only for them and only while this Mac is on. After a yes, `bb account login` prints a link and a code: open the link.
+   > **Your turn.** I opened bb's sign-in page. Sign in, or make an account. Check that it shows the code **<code>**, then approve it.
+
+   The code runs out after about 10 minutes: then make a new one.
 2. > **Your turn.** On the Lessons page, open **Settings**, **On your phone**. Scan the code with your phone, sign in, and tap **Add to home screen** (iPhone: Share, then **Add to Home Screen**).
 3. A notification when a client writes, also when bb is closed, needs bb's phone app, signed in, with notifications allowed. It says who wrote, not what. None comes from 22:00 to 08:00.
 4. Ask whether the icon opens Lessons: no program can see that. Send a test notification only after a yes, with `bb push-notifications send` (its `test` command doesn't reach the phone app).
