@@ -7,7 +7,7 @@ The user has two short stops at Google. You do the rest. The plugin uses the `gw
 ## 1. Before the first stop
 
 1. `gws --version`. If it is missing: `npm install -g @googleworkspace/cli`, or with Homebrew `brew install googleworkspace-cli`. With neither, take the download for this Mac from https://github.com/googleworkspace/cli/releases.
-2. Make the folder: `mkdir -p "$FOLDER" && chmod 700 "$FOLDER"`. If it already has a `client_secret.json`, skip to step 3.
+2. Make the folder: `mkdir -p "$FOLDER" && chmod 700 "$FOLDER"`. If it already has a `client_secret.json`, keep it: skip the first stop and go to "Second stop" below.
 3. Ask which Google account their lessons should go in, if they have more than one.
 
 ## 2. First stop: a sign-in file (about a minute)
@@ -28,7 +28,7 @@ open 'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,task
 Watch `~/Downloads` for a `client_secret*.json` newer than the time you noted; don't ask them to tell you. Then move it without opening it, and close it to others:
 
 ```sh
-mv "<the file>" "$FOLDER/client_secret.json" && chmod 600 "$FOLDER/client_secret.json"
+mv -n "<the file>" "$FOLDER/client_secret.json" && chmod 600 "$FOLDER/client_secret.json"
 ```
 
 Keep this file: the sign-in needs it later too.
@@ -56,11 +56,11 @@ Then run `GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$FOLDER" gws auth status` and check t
 
 1. List their calendars: `gws calendar calendarList list` (with the folder set, as above). If there is no **Lessons** calendar, make it: `gws calendar calendars insert --json '{"summary":"Lessons"}'`. The same for **No lessons**, where days off go. If one of those names is already there, ask whether to use it.
 2. Ask which other calendars should block a lesson time. Their main one does by default.
-3. Add this inside the block between the two `---` lines of `settings.md`, with the real full path:
+3. Add this inside the block between the two `---` lines of `settings.md`, with the real full path. Keep `connector: off` for now: with `gws` there, the plugin starts to sync seconds after you save.
 
    ```yaml
    calendar:
-     connector: gws
+     connector: off
      account: /Users/<them>/.config/gws-lessons
      lessons_calendar: Lessons
      days_off_calendars: [No lessons]
@@ -68,7 +68,7 @@ Then run `GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$FOLDER" gws auth status` and check t
      all_day_blocks: [primary]
    ```
 
-4. `bb lessons calendar sync --dry-run` lists what it would do and changes nothing. If bookings are already there, say in one line what will be added, and wait for a yes. Then `bb lessons calendar sync` and `bb lessons setup`.
+4. `bb lessons calendar sync --dry-run` lists what it would do and changes nothing. It works while the connector is off. Say in one line what will be added, and wait for a yes. Then change `connector: off` to `connector: gws`, and check with `bb lessons calendar status` and `bb lessons setup`.
 
 ## If Google asks again later
 

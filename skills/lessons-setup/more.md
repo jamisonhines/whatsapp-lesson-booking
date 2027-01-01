@@ -4,7 +4,7 @@ Each of these is separate. Offer them one at a time.
 
 ## Drafts: replies written for them
 
-Needs WhatsApp, and Claude Code signed in on the Mac the bb server runs on (`claude --version`; if bb can't find it, set its full path in `claudePath`). Nothing is ever sent by itself.
+Needs WhatsApp, and Claude Code signed in on the Mac the bb server runs on (`claude auth status`; don't repeat its answer, it holds their email). If bb can't find it, set its full path in `claudePath`. Nothing is ever sent by itself.
 
 1. **Their style.** `bb lessons study --dry-run` says how many chats it would read. Tell them plainly: samples of their own WhatsApp messages, each with the message before it, go to Claude once, to learn how they write; names and numbers are not kept. Ask who to leave out, and put those in `study_skip` in `settings.md`. Only after a yes: `bb lessons study`.
 2. **What they teach.** Ask three or four questions from the headings in `ai/teaching.md` in their lessons folder (a first lesson, what to bring, kids, weather). Write the answers there in their words.
@@ -27,10 +27,10 @@ If a project called Lessons Agent is already there, use it. Then tell them: the 
 
 ## Phone
 
-1. The link works only with bb's remote access. `bb connect` shows how it stands. If it is off, the user signs in to their bb account.
+1. The link works only with bb's remote access. `bb connect status` shows how it stands. Signed out: `bb account login`, and the user signs in. Signed in but off: ask, then `bb connect on`.
 2. > **Your turn.** On the Lessons page, open **Settings**, **On your phone**. Scan the code with your phone, sign in, and tap **Add to home screen** (iPhone: Share, then **Add to Home Screen**).
 3. A notification when a client writes, also when bb is closed, needs bb's phone app, signed in, with notifications allowed. It says who wrote, not what. None comes from 22:00 to 08:00.
-4. Ask whether the icon opens Lessons: no program can see that. Send a test notification only after a yes.
+4. Ask whether the icon opens Lessons: no program can see that. Send a test notification only after a yes, with `bb push-notifications send` (its `test` command doesn't reach the phone app).
 
 ## Other instructors
 

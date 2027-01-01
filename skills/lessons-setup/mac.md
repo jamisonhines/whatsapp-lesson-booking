@@ -31,7 +31,7 @@ WhatsApp must work first. A small app on this Mac, Lessons Sender, presses Send 
 
 1. `xcode-select -p`. If it fails, run `xcode-select --install`.
    > **Your turn.** Your Mac asks to install Apple's tools. Click **Install** and agree. It takes some minutes.
-2. Ask for a chat to test with, never a client: a second number of their own is best (the daily check can use it too), else WhatsApp's chat with themselves.
+2. Ask for a chat to test with, never a client: a second number of their own is best (the daily check can use it too), else a friend or someone at home who knows about the test. Not WhatsApp's chat with themselves: the link to it opens WhatsApp's settings.
 3. Install it so that it can send to that one chat only. From `sender-app` in the plugin's folder:
 
    ```sh
@@ -47,7 +47,9 @@ WhatsApp must work first. A small app on this Mac, Lessons Sender, presses Send 
 
    > **Your turn.** Turn on the switch next to **Lessons Sender**. It lets the app press Send for you.
 
-5. Make a booking for the test chat, then `bb lessons send-test <booking id> <Mac name>`: it does everything except press Send. Say first that WhatsApp will move by itself for a moment, and that they shouldn't touch the Mac until it is done.
+   If it isn't in the list: the **+** under it, then Cmd+Shift+G, `~/Applications`, Lessons Sender. After the Full Disk Access switch it can take 5 minutes before the app notices: wait, then check with `bb lessons setup`.
+
+5. Make a booking for the test chat, then `bb lessons send-test <booking id> <Mac name>`: it does everything except press Send. Say first that WhatsApp will move by itself for a moment, and that they shouldn't touch the Mac until it is done. If it says it is not allowed to send to this chat, WhatsApp keeps that chat under another id: the message names it. Run `install.py allow <that id>` (running `--allow` again changes nothing), then test again.
 6. When that passes, write a short draft in the test booking.
    > **Your turn.** Open the test booking and tap **Send**. Did it arrive?
 7. Only then ask: "May it send to any client, when you tap Send?" After a yes: `install.py allow-all`. Ask once about groups: after a yes, `install.py allow-groups`, and `install.py allow-create` if it may also make groups (test that with `bb lessons group make-test`, which never presses Create).

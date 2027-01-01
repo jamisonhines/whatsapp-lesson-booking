@@ -73,7 +73,7 @@ The Overview's **Settings** tab changes most of `settings.md` for you: prices, t
 - **A lesson at another time**, such as 10:30 to 13:00: pick **Another time** in the time list on its card. It takes every start it overlaps. A request from another instructor keeps the hours they wrote.
 - **Only in the file:** your name, place and time zone (shown on the tab), your own rules, and the rest, such as the calendar account and `health_check`. The calendar cards need the [calendar sync](#google-calendar) on, and auto drafts need their `auto_drafts` block.
 
-The tab is the only part of the plugin that writes `settings.md`. No `bb lessons` command does.
+Once your `settings.md` is there, the tab is the only part of the plugin that changes it. `bb lessons setup page` makes the file, and never writes over one.
 
 ## On your phone
 

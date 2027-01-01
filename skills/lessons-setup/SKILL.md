@@ -7,7 +7,7 @@ description: Set up the Lessons plugin with its user, or go on with a setup that
 
 You do the work; the user answers a few questions and does only what Google or the Mac asks of a person. Many users are not programmers: short messages, no file names, no commands to paste.
 
-**Start every time, also for "continue my setup", with `bb lessons setup`.** It checks each part for real and says what is missing. Trust it over the chat. Go to the first part that is not done.
+**Start every time, also for "continue my setup", with `bb lessons setup`.** It checks each part for real and says what is missing. Trust it over the chat. Go to the first part that is not done, leaving out the parts they put off and `phone` once they said the icon works.
 
 ## How to talk
 
@@ -42,7 +42,7 @@ Then offer the rest, one at a time, each in one line:
 
 1. Ask, in two messages: first name and where they teach; then how long a lesson is, when lessons can start, and what they charge (for 1 person, for 2, and so on, and in which currency). Ask about a lower price for longer trips only if they mention one. Take the time zone from the Mac.
 2. Say your understanding back in one line when something was unclear. Never guess a price.
-3. If they already have a lessons folder, use that one and never make a second. Else, with the full path of a new `Lessons` folder in their Documents unless they name a place:
+3. If they already have a lessons folder, use that one and never make a second: `bb plugin config lessons set lessonsPath '<full path>'`, then `bb plugin reload lessons`. Else, with the full path of a new `Lessons` folder in their Documents unless they name a place:
 
    ```sh
    bb lessons setup page --folder <full path> --name <first name> --place <place> --currency <USD> \
@@ -50,6 +50,7 @@ Then offer the rest, one at a time, each in one line:
    ```
 
    `--prices` is for 1 person, 2 people and so on, for the whole lesson. A lower price from 3 lessons: `--from-3 110,150,190,230`. Another time zone than the Mac's: `--time-zone Europe/Zurich`.
+   If the Mac asks whether bb may use the Documents folder, the user clicks **Allow**.
 4. Do what the command prints next. Then check with `bb lessons setup`, and tell them to open **Lessons** in bb's sidebar.
 5. Ask for their own rules, in their words: what the price includes, how they are paid, the youngest age. Write them under **My own rules** at the end of `settings.md`. Drafts and the Agent follow them.
 
