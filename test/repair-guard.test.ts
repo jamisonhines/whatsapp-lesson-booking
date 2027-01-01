@@ -318,6 +318,8 @@ describe.skipIf(PYTHON === null)("the repair guard", { timeout: 60_000 }, () => 
       expect(bash(c), c).toBe("allow");
     for (const c of [
       "bb lessons list",
+      "bb lessons setup",
+      "bb lessons setup page --folder /tmp/x --name Alex",
       "bb lessons repair start air",
       "bb lessons repair clear r2a3b4c5d6e7f",
       "bb lessons repair log r2a3b4c5d6e7f",

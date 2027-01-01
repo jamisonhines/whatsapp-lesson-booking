@@ -20,6 +20,8 @@ import { hostContract, macByName, MESSAGE_KINDS, newChatOf, noChat, parseMacs, p
 import { bookingChats, CHAT_NOT_ON_BOOKING, chatName, currentChat, draftChatGone, GONE_CHAT_NAME, GROUP_HAS_DRAFT, leadPins, nextGroupId, type ChatTab } from "./src/chats";
 import { dateTimeIn, buildPrompt, extractDraft, messageLine, runClaude, type DraftInput } from "./src/draft";
 import { todayIn } from "./src/format";
+import { claudeEnv } from "./src/repair-rules";
+import { repairsNow } from "./src/repair-file";
 import { openData } from "./src/datadir";
 import { addDayOff, formatDayOff, parseDaysOff, removeDayOff, type DayOff } from "./src/daysoff";
 import { daySlots, pairBlocks } from "./src/free";
@@ -34,8 +36,12 @@ import { BAD_MARKER, eventFor, frozen, inWindow, MARKER, markerOf, WINDOW_AHEAD_
 import { gwsConnector } from "./src/gws-calendar";
 import { addDays, utcToWall, wallToUtc } from "./src/tz";
 import { calendarRange, dayText } from "./src/calendar";
-import { agentWorkspace, ensureAgentFolder, lockdownProblem } from "./src/agent-folder";
+import { agentWorkspace, ensureAgentFolder, inAgentFolder, lockdownProblem } from "./src/agent-folder";
 import { NO_AGENT_MAC, NO_AGENT_PROJECT, NO_FOLDER, blockedLine } from "./src/setup-words";
+import { checkParts, partsText } from "./src/setup-parts";
+import { readClaude, readPhones, setupChecks, type ClaudeStands } from "./src/setup-checks";
+import { byHand, makePage, PAGE_USAGE, readAnswers } from "./src/setup-page";
+import { pluginPart } from "./src/plugin-folder";
 import { chatStanding, chatsToRead, standingText, type Standing } from "./src/chat-standing";
 import { GENERAL_NAME, generalBrief, isGeneralAgent } from "./src/general-agent";
 import { appendThread, dispatchBrief, USER_MARK, readLog, setThread, turnsFrom, turnState, type DispatchTurn } from "./src/dispatch";
@@ -488,8 +494,8 @@ function sortBookings(rows: Booking[]): Booking[] {
   return [...rows].sort((a, b) => order(a) - order(b) || (b.updated ?? "").localeCompare(a.updated ?? "") || a.id.localeCompare(b.id));
 }
 
-/** What the server is built from; tests pass a fake calendar, and a fake shared one. */
-export type PluginDeps = { connector?: (c: CalendarSettings) => CalendarConnector; share?: (account: string, gwsPath: string | null) => ShareConnector; phoneLink?: () => Promise<PhoneLink> };
+/** What the server is built from; tests pass a fake calendar, a fake shared one, and what this Mac's commands say. `setupMs`: how long one check of bb lessons setup may take. */
+export type PluginDeps = { connector?: (c: CalendarSettings) => CalendarConnector; share?: (account: string, gwsPath: string | null) => ShareConnector; phoneLink?: () => Promise<PhoneLink>; claude?: () => Promise<ClaudeStands>; phones?: () => Promise<number | null>; setupMs?: number };
 
 export default function plugin(bb: BbPluginApi, deps: PluginDeps = {}) {
   return start(bb, deps);
@@ -4182,8 +4188,67 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
   });
   await repair.resume();
 
+  // ---- The guided setup (src/setup-parts.ts, src/setup-checks.ts, src/setup-page.ts) ----
+  /** A group id no WhatsApp group has: reading it opens the chat database and finds nothing in it. */
+  const NO_GROUP = "00000@g.us";
+  const setupFound = () =>
+    checkParts(
+      setupChecks({
+        settings: () => settings.get(),
+        agentWorkspace: async () => agentWorkspace((await settings.get()).dispatchWorkspace),
+        macZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+        home: homedir(),
+        now: () => new Date(),
+        bookings: async () => listBookings(await dir(), await needRules()),
+        bookingNumber: async (id) => (await readBooking(await dir(), id, await needRules())).whatsapp,
+        watching: async () => watcher !== null && initialDir === (await bookingsDir()),
+        hosts: () => bb.sdk.hosts.list(),
+        primaryHostId,
+        projects: async () => await bb.sdk.projects.list(),
+        openWhatsApp: (hostId) => host.call("readGroup", { jid: NO_GROUP, limit: 1 }, { hostId, timeoutMs: 10_000 }),
+        macChecks,
+        sentOne: async () => (await listRows(sendsDir)).some((r) => !r.dry && r.state === "sent"),
+        connector: makeConnector,
+        syncFailed: () => calView.error !== null,
+        claude: deps.claude ?? (async () => readClaude((await settings.get()).claudePath, claudeEnv(process.env))),
+        studied: async () => ((await readStudy(autoFolder))?.line ?? null) !== null,
+        phoneLink: deps.phoneLink ?? readPhoneLink,
+        phones: deps.phones ?? readPhones,
+        health: healthSeen,
+      }),
+      // The reason may quote a file; the log gets its code only.
+      { ms: deps.setupMs, failed: (id, cause) => bb.log.warn(`Setup: the ${id} check failed (${String((cause as NodeJS.ErrnoException | null)?.code ?? (cause as Error | null)?.name ?? "no code")}).`) },
+    );
+
+  /** `bb lessons setup page`: makes the lessons folder and sets it, for a person or their AI only. */
+  async function setupPage(args: string[], ctx: { threadId?: string; cwd?: string } | undefined, json: boolean): Promise<string> {
+    // Their own lock-downs refuse it too (dispatch-workspace/ and repair-workspace/, guard.py).
+    const workspace = agentWorkspace((await settings.get()).dispatchWorkspace);
+    if (inAgentFolder(ctx?.cwd, workspace)) throw new Error("bb lessons setup page is not the Agent's job.");
+    if (ctx?.threadId !== undefined && repairsNow(ownData).some((s) => s.threadId === ctx.threadId)) throw new Error("bb lessons setup page can't be run by a repair.");
+    const answers = readAnswers(args, Intl.DateTimeFormat().resolvedOptions().timeZone);
+    const now = (await settings.get()).lessonsPath.trim();
+    if (now !== "" && resolve(now) !== resolve(answers.folder)) throw new Error("A Lessons folder is set already, so nothing was made. bb lessons setup says how it stands.");
+    const template = pluginPart("template", "settings.md");
+    if (template === null) throw new Error("The template/ folder is missing from the Lessons plugin's folder: install the plugin again.");
+    const folder = await makePage(answers, template, [dirname(template), bb.server.experimental_dataDir]);
+    const set = await settings.experimental_set({ lessonsPath: folder }).then(() => true, () => false);
+    if (set) changed();
+    const next = set ? byHand(folder).slice(1) : byHand(folder);
+    if (json) return JSON.stringify({ folder, timeZone: answers.timeZone, lessonsPathSet: set, next });
+    return [
+      `Made ${folder}. Its settings.md reads without a problem.`,
+      `Times are in ${answers.timeZone}.`,
+      set ? "Lessons folder is set in the plugin settings." : "Lessons folder could not be set in the plugin settings.",
+      `Run next: ${next.join("\n          ")}`,
+      "Then: bb lessons setup",
+    ].join("\n");
+  }
+
   const usage = [
     "Usage:",
+    "  bb lessons setup [--json]                           each part of Lessons as it is now: done, started or off, and the one next thing (reads only)",
+    `  ${PAGE_USAGE.replaceAll("\n", "\n  ")}`,
     "  bb lessons list [--json]",
     "  bb lessons list --chats [--json]                    the time now, and each chat: whose message is newest and when, and a draft not sent (no message text)",
     "  bb lessons show <id> [--json]",
@@ -4241,6 +4306,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     name: "lessons",
     summary: "Read and update the booking files behind the Lessons page",
     commands: [
+      { name: "setup", summary: "Each part of Lessons as it is now and what is missing (reads only), or make the lessons folder from a person's answers (setup page; not for the Agent)", usage: `bb lessons setup [--json] | ${PAGE_USAGE.split("\n")[0]}` },
       { name: "list", summary: "Every booking: id, status, sports, people, lessons, total, due", usage: "bb lessons list [--chats] [--json]" },
       { name: "show", summary: "One booking's fields", usage: "bb lessons show <id> [--json]" },
       { name: "add", summary: "Start a new booking", usage: "bb lessons add <client> [--sport ski|snowboard] [--whatsapp <number>]" },
@@ -4301,6 +4367,16 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
         if (syncState(s, problems).on && s.calendar.blockedCalendars.length > 0) throw new Error("Days off live in your Google calendar. Make the day busy or free in the Timeline: tap the day, then its toggle.");
       };
       try {
+        // These work with no lessons folder, or a broken one.
+        if (command === undefined || ["help", "--help", "-h"].includes(command)) return { exitCode: 0, stdout: usage };
+        if (command === "setup") {
+          if (args.length === 0) {
+            const parts = await setupFound();
+            return { exitCode: 0, stdout: json ? JSON.stringify({ parts }) : partsText(parts) };
+          }
+          if (args[0] !== "page" || args.some((a) => a === "--help" || a === "-h")) return { exitCode: args.includes("--help") || args.includes("-h") ? 0 : 1, stdout: `bb lessons setup [--json]\n${PAGE_USAGE}` };
+          return { exitCode: 0, stdout: await setupPage(args.slice(1), ctx, json) };
+        }
         const d = await dir();
         if (command === "list") {
           if (args.length > 0 && (args.length > 1 || args[0] !== "--chats")) throw new Error(usage);
@@ -4814,7 +4890,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       } catch (cause) {
         return fail(cause);
       }
-      return { exitCode: command === undefined || command === "help" ? 0 : 1, stdout: usage };
+      return { exitCode: 1, stdout: usage };
     },
   });
 

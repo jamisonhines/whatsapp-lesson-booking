@@ -664,7 +664,7 @@ describe("picking a chat never reorders the list", () => {
 });
 
 describe("a fresh install: every plugin setting empty", () => {
-  const NO_FOLDER = "Pick your lessons folder: in bb, open Plugins, Lessons, Settings, and set Lessons folder to the folder you copied from template/.";
+  const NO_FOLDER = 'Lessons isn\'t set up yet. Paste "Set up Lessons with me." into a bb chat. An AI starts with: bb lessons setup';
   let fresh: ReturnType<typeof createFakePluginHost>;
   let spawned: number;
   beforeEach(async () => {
@@ -677,7 +677,7 @@ describe("a fresh install: every plugin setting empty", () => {
     await fresh.harness.lifecycle.dispose();
   });
 
-  test("the page says to pick the lessons folder, and nothing throws", async () => {
+  test("the page says it is not set up, and nothing throws", async () => {
     const out = (await fresh.harness.behavior.callRpc("bookings_list", null)) as { rows: unknown[]; blocked: string | null; rules: unknown; daysOff: unknown[] };
     expect(out).toMatchObject({ rows: [], blocked: NO_FOLDER, rules: null, daysOff: [] });
     expect(fresh.harness.inspection.needsConfigurationMessages).toContain(NO_FOLDER);

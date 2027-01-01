@@ -6,8 +6,8 @@
 # Lessons page, and no bookings or prices, until it is fixed.
 #
 # The text under the closing --- line is your own rules: the AI reads it whole
-# every time it writes a draft, and so does the Agent. Replace the examples
-# there with your own (what the price includes, how you take payment).
+# every time it writes a draft, and so does the Agent. Only your own belong
+# there (what the price includes, how you take payment), no examples.
 
 # name: your first name, as clients know you. Drafts are written as you, and a
 # client's calendar link says "lesson with <name>".
@@ -48,7 +48,7 @@ starts: ["09:00", "11:00", "14:00"]
 #   from_lessons: 3 is the row once the trip has 3 or more lessons (a discount).
 # by_people is the price for 1 person, 2 people, 3 people and so on. Every row
 # must have the same number of prices, and that number is the most people
-# allowed on one lesson (here 4). Add or remove rows and prices to suit you.
+# allowed on one lesson. Add or remove rows and prices to suit you.
 # Requested and offered lessons count toward the trip; cancelled ones do not.
 prices:
   - from_lessons: 1

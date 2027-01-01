@@ -46,7 +46,7 @@ function parts(md: string): { head: string; front: string; tail: string; eol: st
 
 const STRING = { lineWidth: 0, collectionStyle: "flow", flowCollectionPadding: false } as const;
 /** A string as YAML text: plain when every YAML version reads it back as that string, else in quotes ("No", "2027"). */
-function str(value: string): string {
+export function str(value: string): string {
   const plain = (["1.2", "1.1"] as const).every((version) => stringify([value], { ...STRING, version }).trimEnd() === `[${value}]`);
   return plain ? value : quoted(value);
 }

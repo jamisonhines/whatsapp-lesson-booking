@@ -42,6 +42,9 @@ describe.skipIf(PYTHON === null)("guard.py", () => {
     for (const c of [
       "bb lessons migrate",
       "bb lessons migrate --dry-run",
+      "bb lessons setup",
+      "bb lessons setup page --folder /tmp/x --name Alex",
+      "bb lessons --json setup page --folder /tmp/x",
       "ls ~",
       "cat ~/.ssh/config",
       "curl https://example.com",

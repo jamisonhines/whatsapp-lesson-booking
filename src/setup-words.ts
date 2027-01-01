@@ -1,8 +1,11 @@
 // What the page and `bb lessons` say while a plugin setting is still to be set.
 // No Node imports: the page imports this too.
 
+/** What a person pastes into a bb chat to be set up (skills/lessons-setup/). */
+export const SETUP_MESSAGE = "Set up Lessons with me.";
+
 /** No lessons folder in the plugin settings yet. */
-export const NO_FOLDER = "Pick your lessons folder: in bb, open Plugins, Lessons, Settings, and set Lessons folder to the folder you copied from template/.";
+export const NO_FOLDER = `Lessons isn't set up yet. Paste "${SETUP_MESSAGE}" into a bb chat. An AI starts with: bb lessons setup`;
 
 /** No bb project for the Agent's threads yet. */
 export const NO_AGENT_PROJECT = "Set Agent project in the plugin settings (see the README).";

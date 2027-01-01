@@ -2,11 +2,11 @@
 // files come from the plugin's own dispatch-workspace/ templates, with the
 // lessons folder ({{ROOM}}) and the Agent folder ({{WORKSPACE}}) filled in.
 // The folder is made on first use and never written over.
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { pluginPart } from "./plugin-folder";
 
 /** The template files, as paths inside the Agent folder. guard.py is written last: it marks the folder as made. */
 export const AGENT_FILES = [".claude/settings.json", "CLAUDE.md", "README.md", ".claude/guard.py"] as const;
@@ -18,22 +18,15 @@ export function agentWorkspace(setting: string): string {
   return s === "" ? join(homedir(), ".lessons-agent") : s;
 }
 
-/**
- * The plugin's dispatch-workspace/ folder. This file runs as src/agent-folder.ts
- * (a path install loads the TypeScript) or inside dist/server.js (a built
- * install): the plugin's folder is one up from either.
- */
+/** The plugin's dispatch-workspace/ folder. */
 function templateDir(): string {
-  const here = dirname(fileURLToPath(import.meta.url));
-  for (const base of [join(here, ".."), here]) {
-    const d = join(base, "dispatch-workspace");
-    if (existsSync(join(d, GUARD))) return d;
-  }
-  throw new Error("The Agent folder templates (dispatch-workspace/) are missing from the Lessons plugin's folder.");
+  const d = pluginPart("dispatch-workspace", GUARD);
+  if (d === null) throw new Error("The Agent folder templates (dispatch-workspace/) are missing from the Lessons plugin's folder.");
+  return d;
 }
 
 /** A path that goes into Python, JSON and a shell command as it is: full, and with nothing that needs escaping there. */
-function checkPath(what: string, path: string): void {
+export function checkPath(what: string, path: string): void {
   if (!isAbsolute(path)) throw new Error(`The ${what} must be a full path, one that starts with / (it is "${path}").`);
   if (/["'\\`]|[\u0000-\u001f\u007f]/.test(path)) throw new Error(`The ${what} path can't have quotes, backslashes or line breaks in it: move the folder or rename it.`);
 }
@@ -77,6 +70,33 @@ export function lockdownProblem(workspace: string): string | null {
   return runsOurHook(readFileSync(settings, "utf8"), workspace) ? null : foreignWords(workspace);
 }
 
+/** Whether a command was run from the Agent folder: only Agent threads work there, and their lock-down keeps them in it. */
+export const inAgentFolder = (cwd: string | undefined, workspace: string): boolean => cwd !== undefined && !relative(real(workspace), real(cwd)).startsWith("..");
+const real = (path: string): string => (existsSync(path) ? realpathSync(path) : resolve(path));
+
+const otherRoom = (workspace: string) => `The Agent folder ${workspace} is set up for another lessons folder. Pick another Agent folder in the plugin settings.`;
+/** Whether the guard there is for this lessons folder. */
+const guardsRoom = (guard: string, roomPath: string): boolean => /^ROOM = "(.*)"$/m.exec(guard)?.[1] === roomPath;
+
+/** What ensureAgentFolder would say, with nothing made: "there", "not made" yet, or why no Agent thread could start. */
+export function agentFolderStands(room: string, workspace: string): "there" | "not made" | { problem: string } {
+  try {
+    const roomPath = resolve(room);
+    const guard = join(workspace, GUARD);
+    if (existsSync(guard)) {
+      if (!guardsRoom(readFileSync(guard, "utf8"), roomPath)) return { problem: otherRoom(workspace) };
+      const problem = lockdownProblem(workspace);
+      return problem === null ? "there" : { problem };
+    }
+    const settings = join(workspace, ".claude", "settings.json");
+    if (existsSync(settings) && !runsOurHook(readFileSync(settings, "utf8"), workspace)) return { problem: foreignWords(workspace) };
+    agentFolderFiles(roomPath, workspace);
+    return "not made";
+  } catch (cause) {
+    return { problem: cause instanceof Error ? cause.message : String(cause) };
+  }
+}
+
 /**
  * Makes the Agent folder when its guard.py is missing, writing only the files
  * that are not there. When the guard is there, it must be for this lessons
@@ -92,8 +112,7 @@ export async function ensureAgentFolder(room: string, workspace: string): Promis
     if (why !== null) throw new Error(why);
   };
   if (existsSync(guard)) {
-    const line = /^ROOM = "(.*)"$/m.exec(await readFile(guard, "utf8"));
-    if (line === null || line[1] !== roomPath) throw new Error(`The Agent folder ${workspace} is set up for another lessons folder. Pick another Agent folder in the plugin settings.`);
+    if (!guardsRoom(await readFile(guard, "utf8"), roomPath)) throw new Error(otherRoom(workspace));
     fail();
     return "there";
   }
