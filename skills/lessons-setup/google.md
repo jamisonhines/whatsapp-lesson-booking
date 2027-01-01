@@ -1,0 +1,83 @@
+# Google Calendar
+
+The user has two short stops at Google. You do the rest. The plugin uses the `gws` command on the Mac the bb server runs on; do all of this on that Mac.
+
+`FOLDER` below is `$HOME/.config/gws-lessons`. Use it even if `gws` is already signed in somewhere else on this Mac: leave other sign-ins alone.
+
+## 1. Before the first stop
+
+1. `gws --version`. If it is missing: `npm install -g @googleworkspace/cli`, or with Homebrew `brew install googleworkspace-cli`. With neither, take the download for this Mac from https://github.com/googleworkspace/cli/releases.
+2. Make the folder: `mkdir -p "$FOLDER" && chmod 700 "$FOLDER"`. If it already has a `client_secret.json`, skip to step 3.
+3. Ask which Google account their lessons should go in, if they have more than one.
+
+## 2. First stop: a sign-in file (about a minute)
+
+Note the time, then open the page in the user's own browser, not one inside an app:
+
+```sh
+open 'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true'
+```
+
+> **Your turn, 1 of 2.** I opened a Google page. Check that your lessons account is at the top right. Leave everything as it is and click:
+> 1. the box "I agree to the Google API Services: User Data Policy"
+> 2. **Continue** (it stays gray until the box is ticked; then it can take a minute)
+> 3. **Download JSON**
+>
+> Two codes show too. Don't copy them, I only need the download.
+
+Watch `~/Downloads` for a `client_secret*.json` newer than the time you noted; don't ask them to tell you. Then move it without opening it, and close it to others:
+
+```sh
+mv "<the file>" "$FOLDER/client_secret.json" && chmod 600 "$FOLDER/client_secret.json"
+```
+
+Keep this file: the sign-in needs it later too.
+
+If Google says they have no permission to create a project, the account belongs to a school or company: use a personal account, or ask its admin.
+
+## 3. Second stop: sign in
+
+Run this in the background. It prints a link and waits:
+
+```sh
+S=https://www.googleapis.com/auth
+GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$FOLDER" gws auth login --scopes $S/calendar,$S/calendar.app.created,$S/calendar.acls,$S/calendar.calendars,$S/userinfo.email
+```
+
+All permissions are asked for at once, so sharing with other instructors needs no extra sign-in later. Open the link yourself with `open '<link>'`.
+
+> **Your turn, 2 of 2.** Google's sign-in is open. Pick the same account, tick all the boxes, and click **Continue**.
+
+If Google shows a warning, ask for a picture. A page that says Google hasn't checked this app is about the app they just made for themselves: **Advanced**, then the link that goes on. Anything else: stop and read it with them.
+
+Then run `GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$FOLDER" gws auth status` and check that the calendar permissions are in the list. One missing means a box was left empty: sign in again.
+
+## 4. The calendars and the settings
+
+1. List their calendars: `gws calendar calendarList list` (with the folder set, as above). If there is no **Lessons** calendar, make it: `gws calendar calendars insert --json '{"summary":"Lessons"}'`. The same for **No lessons**, where days off go. If one of those names is already there, ask whether to use it.
+2. Ask which other calendars should block a lesson time. Their main one does by default.
+3. Add this inside the block between the two `---` lines of `settings.md`, with the real full path:
+
+   ```yaml
+   calendar:
+     connector: gws
+     account: /Users/<them>/.config/gws-lessons
+     lessons_calendar: Lessons
+     days_off_calendars: [No lessons]
+     busy_calendars: [primary]
+     all_day_blocks: [primary]
+   ```
+
+4. `bb lessons calendar sync --dry-run` lists what it would do and changes nothing. If bookings are already there, say in one line what will be added, and wait for a yes. Then `bb lessons calendar sync` and `bb lessons setup`.
+
+## If Google asks again later
+
+The page then says the calendar is not signed in. Do step 3 again; the file is still there. Google may end a sign-in after a while; how long this kind lasts is not known yet. Always ask for the whole list of permissions again, or the others are lost.
+
+## Mail and Drive too, if they ask
+
+Lessons doesn't need this. Google's own tool, `gwscli`, lets their AI read mail, Drive and Docs. Follow https://developers.google.com/workspace/guides/workspace-cli-agent-setup.md.txt with these changes:
+
+- Skip its step 2: use a copy of `client_secret.json` from the folder above, and keep the original.
+- Its sign-in link can take 40 seconds to appear. Say so.
+- Never run `gwscli auth logout` or `gwscli auth reset`: that may end the calendar sign-in too.

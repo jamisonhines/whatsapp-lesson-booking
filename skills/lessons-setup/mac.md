@@ -1,0 +1,55 @@
+# WhatsApp and sending
+
+Both are about one Mac: it has the WhatsApp desktop app, linked to the user's phone, and bb. Before you start, read "WhatsApp: read this first" in the plugin's README and tell the user in two lines what it says about the risk. Go on only after their yes.
+
+The plugin's folder is `rootDir` in `bb plugin list --json`, in the entry with id `lessons`.
+
+## WhatsApp: see client chats
+
+1. Check that WhatsApp is installed and open. If it isn't: App Store, WhatsApp, then link it with the phone (Settings, Linked devices).
+2. `bb machine list` gives the Mac's id. Set it with a short name, then reload:
+
+   ```sh
+   bb plugin config lessons set readMacs '<id>=<name>'
+   bb plugin reload lessons
+   ```
+
+3. `bb lessons setup`. If it says the chats can't be opened, open the settings page:
+
+   ```sh
+   open 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'
+   ```
+
+   > **Your turn.** I opened a Mac settings page called Full Disk Access. Turn on the switch next to **bb**. This lets me read your chats on this Mac. If bb is not in the list: the **+** under it, Applications, bb.
+
+   If the Mac asks to quit and reopen bb, they do that and then say "continue my setup".
+4. Check again. Then ask who asked them for a lesson lately, find them with `bb lessons whatsapp find <name>`, and add only the people they pick.
+
+## Sending: messages go out from the page
+
+WhatsApp must work first. A small app on this Mac, Lessons Sender, presses Send after the user taps Send on the page. Never before.
+
+1. `xcode-select -p`. If it fails, run `xcode-select --install`.
+   > **Your turn.** Your Mac asks to install Apple's tools. Click **Install** and agree. It takes some minutes.
+2. Ask for a chat to test with, never a client: a second number of their own is best (the daily check can use it too), else WhatsApp's chat with themselves.
+3. Install it so that it can send to that one chat only. From `sender-app` in the plugin's folder:
+
+   ```sh
+   /usr/bin/python3 -I -B install.py --allow <number with country code, no +>@s.whatsapp.net
+   ```
+
+4. Two switches, one at a time. Open each page yourself:
+
+   ```sh
+   open 'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+   open 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'
+   ```
+
+   > **Your turn.** Turn on the switch next to **Lessons Sender**. It lets the app press Send for you.
+
+5. Make a booking for the test chat, then `bb lessons send-test <booking id> <Mac name>`: it does everything except press Send. Say first that WhatsApp will move by itself for a moment, and that they shouldn't touch the Mac until it is done.
+6. When that passes, write a short draft in the test booking.
+   > **Your turn.** Open the test booking and tap **Send**. Did it arrive?
+7. Only then ask: "May it send to any client, when you tap Send?" After a yes: `install.py allow-all`. Ask once about groups: after a yes, `install.py allow-groups`, and `install.py allow-create` if it may also make groups (test that with `bb lessons group make-test`, which never presses Create).
+
+Keep the test booking: the daily check can use it when it is a second number.

@@ -1,0 +1,55 @@
+---
+name: lessons-setup
+description: Set up the Lessons plugin with its user, or go on with a setup that stopped halfway. Use when someone asks to set up Lessons, says "continue my setup", or wants WhatsApp, Google Calendar, sending, drafts, the Agent, the phone, other instructors or the daily check turned on in Lessons.
+---
+
+# Set up Lessons
+
+You do the work; the user answers a few questions and does only what Google or the Mac asks of a person. Many users are not programmers: short messages, no file names, no commands to paste.
+
+**Start every time, also for "continue my setup", with `bb lessons setup`.** It checks each part for real and says what is missing. Trust it over the chat. Go to the first part that is not done.
+
+## How to talk
+
+- One part at a time. Say in one line what comes next, then do it.
+- When the user must act, begin with **Your turn**, have the right window already open, and name the exact buttons. One thing at a time, never two.
+- Say a part works only after `bb lessons setup` says `done`. If a program can't see it, ask the user.
+- If they are unsure what they see, ask for a picture of the screen. If a picture shows a code called Client Secret, don't repeat it.
+- After each part: what works now, then the next part. They can say "later" to any part. Don't push.
+
+## The parts
+
+First the four that carry the daily work, in this order:
+
+| Part | What it gives | Read before you start it |
+|---|---|---|
+| page | bookings, prices, free times | below |
+| whatsapp | client chats on the page | [mac.md](mac.md) |
+| calendar | lessons in Google Calendar, busy times blocked | [google.md](google.md) |
+| sending | messages go out from the page | [mac.md](mac.md) |
+
+Then offer the rest, one at a time, each in one line:
+
+| Part | What it gives | Read before you start it |
+|---|---|---|
+| drafts | replies written for them, in their own style | [more.md](more.md) |
+| agent | an assistant for each client | [more.md](more.md) |
+| phone | Lessons on their phone, and a notification when a client writes | [more.md](more.md) |
+| instructors | pass lessons on, track commission, share open times | [more.md](more.md) |
+| check | a daily test that sending still works | [more.md](more.md) |
+
+## The page
+
+1. Ask, in two messages: first name and where they teach; then how long a lesson is, when lessons can start, and what they charge (for 1 person, for 2, and so on, and in which currency). Ask about a lower price for longer trips only if they mention one. Take the time zone from the Mac.
+2. Say your understanding back in one line when something was unclear. Never guess a price.
+3. Run `bb lessons setup page` with the answers (`bb lessons --help` shows the form). Use a `Lessons` folder in their Documents unless they name a place. If they already have a lessons folder, use that one and never make a second.
+4. Do what the command prints next. Then check with `bb lessons setup`, and tell them to open **Lessons** in bb's sidebar.
+5. Ask for their own rules, in their words: what the price includes, how they are paid, the youngest age. Write them under **My own rules** at the end of `settings.md`. Drafts and the Agent follow them.
+
+## Never
+
+- Never send anything to a client or an instructor, and never press Send. The user taps Send.
+- Never tick an agreement, press Allow or Continue at Google, type a password, or turn on a Mac permission for the user.
+- Never print, read out or commit a client file, a token or a code from Google.
+- Never turn on sharing with an instructor. Only the user does, on the page.
+- Never write over a lessons folder or settings that are already there.

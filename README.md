@@ -43,7 +43,13 @@ bb asks you to confirm before it installs. Keep the folder: bb runs the plugin f
 
 ## Setup
 
-Open [template/START-HERE.md](template/START-HERE.md) and follow its steps. In short: copy the `template/` folder to wherever you keep your files, set **Lessons folder** in bb (Plugins, Lessons, Settings) to the full path of your copy, then fill in `settings.md`.
+**Let your AI do it.** In a new bb thread, say:
+
+> Set up Lessons with me.
+
+It makes your page from a few answers, then connects WhatsApp, Google Calendar and sending, and offers the rest: drafts, the Agent, your phone, other instructors and the daily check. You do only what Google and your Mac ask of a person. Stopped halfway? Say "continue my setup". `bb lessons setup` shows what works and what is missing.
+
+**By hand.** Open [template/START-HERE.md](template/START-HERE.md) and follow its steps. In short: copy the `template/` folder to wherever you keep your files, set **Lessons folder** in bb (Plugins, Lessons, Settings) to the full path of your copy, then fill in `settings.md`.
 
 Two things to know about the plugin settings:
 
@@ -88,12 +94,19 @@ Puts booked lessons into a Google Calendar by themselves, checks your free times
 
    ```sh
    export GOOGLE_WORKSPACE_CLI_CONFIG_DIR="$HOME/.config/gws-lessons"
-   gws auth setup
-   gws auth login -s calendar
+   mkdir -p "$GOOGLE_WORKSPACE_CLI_CONFIG_DIR" && chmod 700 "$GOOGLE_WORKSPACE_CLI_CONFIG_DIR"
+   ```
+
+   Then make a sign-in file: open Google's [personal setup page](https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true) with your lessons account, tick the policy box, click **Continue**, then **Download JSON**. Move that file into the folder above and name it `client_secret.json`. Keep it private. In the same Terminal window:
+
+   ```sh
+   chmod 600 "$GOOGLE_WORKSPACE_CLI_CONFIG_DIR/client_secret.json"
+   S=https://www.googleapis.com/auth
+   gws auth login --scopes $S/calendar,$S/calendar.app.created,$S/calendar.acls,$S/calendar.calendars,$S/userinfo.email
    gws auth status
    ```
 
-   `setup` is needed once, only if gws has no OAuth client yet (see gws's own instructions). `login` opens the browser: sign in to the Google account for lessons. `status` shows who is signed in.
+   `login` prints a link: open it, sign in to the same account and tick every box. `status` shows who is signed in and what you allowed. If Google ends the sign-in later, run `login` again.
 
    Without the `export` line, gws uses its own default folder, `~/.config/gws`, which is not the one the plugin reads.
 3. In Google Calendar, make a calendar called **Lessons** for the lessons to go into. If you want a calendar for days off, make one called **No lessons** too, or leave out the `days_off_calendars` line below. For these two the plugin never makes a calendar: it finds yours by name, and a name it can't find is an error. (It makes one of its own only for [sharing](#sharing-your-open-times-with-other-instructors).)
@@ -160,7 +173,7 @@ The first fill takes a few minutes. From then on, while bb is running, it is upd
 
 **In the Calendar.** Once someone's times are known, the Overview's **Calendar** has a row on top: **You**, then each of them. Tap a name to see their months, open or taken at your lesson starts. Tap a day and the Timeline says when they look open that day.
 
-**One extra sign-in, once.** Making and sharing a calendar needs two Google permissions that the setup above does not ask for, and picking one you made yourself needs a third (`calendar.calendars`). Until you give them, turning a switch on doesn't share: a note at the top says "Google needs your OK once before Lessons can share. Ask Claude to set up sharing." and the card says "See the note at the top." Do these in one Terminal window:
+**One extra sign-in, only if you signed in before 2027.** The setup above now asks for everything at once. Making and sharing a calendar needs two Google permissions that the older setup did not ask for, and picking one you made yourself needs a third (`calendar.calendars`). Until you give them, turning a switch on doesn't share: a note at the top says "Google needs your OK once before Lessons can share. Ask Claude to set up sharing." and the card says "See the note at the top." Do these in one Terminal window:
 
 1. Set the folder. If your `account` line names another one, put your own path here.
 
