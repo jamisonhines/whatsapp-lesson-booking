@@ -13,7 +13,7 @@ You do the work; the user answers a few questions and does only what Google or t
 
 - One part at a time. Say in one line what comes next, then do it.
 - When the user must act, begin with **Your turn**, have the right window already open, and name the exact buttons. One thing at a time, never two.
-- Say a part works only after `bb lessons setup` says `done`. If a program can't see it, ask the user.
+- Say a part works only after `bb lessons setup` says `done`. `phone` never does, because no program can see a home screen: when its line says only the icon is left, ask the user.
 - If they are unsure what they see, ask for a picture of the screen. If a picture shows a code called Client Secret, don't repeat it.
 - After each part: what works now, then the next part. They can say "later" to any part. Don't push.
 
@@ -42,7 +42,14 @@ Then offer the rest, one at a time, each in one line:
 
 1. Ask, in two messages: first name and where they teach; then how long a lesson is, when lessons can start, and what they charge (for 1 person, for 2, and so on, and in which currency). Ask about a lower price for longer trips only if they mention one. Take the time zone from the Mac.
 2. Say your understanding back in one line when something was unclear. Never guess a price.
-3. Run `bb lessons setup page` with the answers (`bb lessons --help` shows the form). Use a `Lessons` folder in their Documents unless they name a place. If they already have a lessons folder, use that one and never make a second.
+3. If they already have a lessons folder, use that one and never make a second. Else, with the full path of a new `Lessons` folder in their Documents unless they name a place:
+
+   ```sh
+   bb lessons setup page --folder <full path> --name <first name> --place <place> --currency <USD> \
+     --minutes <n> --starts 09:00,11:00,14:00 --prices 120,160,200,240
+   ```
+
+   `--prices` is for 1 person, 2 people and so on, for the whole lesson. A lower price from 3 lessons: `--from-3 110,150,190,230`. Another time zone than the Mac's: `--time-zone Europe/Zurich`.
 4. Do what the command prints next. Then check with `bb lessons setup`, and tell them to open **Lessons** in bb's sidebar.
 5. Ask for their own rules, in their words: what the price includes, how they are paid, the youngest age. Write them under **My own rules** at the end of `settings.md`. Drafts and the Agent follow them.
 
