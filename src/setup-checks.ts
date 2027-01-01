@@ -5,6 +5,7 @@ import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
+import { bbEnv } from "./bb-env";
 import { agentFolderStands } from "./agent-folder";
 import { loadAutoFiles } from "./auto/inputs";
 import { frontmatter, frontmatterError } from "./booking";
@@ -323,4 +324,4 @@ export function phonesIn(out: string): number | null {
     return null;
   }
 }
-export const readPhones = async (): Promise<number | null> => phonesIn((await printed(process.env.BB_CLI || "bb", ["push-notifications", "list", "--json"])).out);
+export const readPhones = async (): Promise<number | null> => phonesIn((await printed(process.env.BB_CLI || "bb", ["push-notifications", "list", "--json"], bbEnv())).out);

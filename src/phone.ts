@@ -3,6 +3,7 @@
 import { execFile } from "node:child_process";
 import { z } from "zod";
 import { PHONE_ICONS } from "./phone-icons";
+import { bbEnv } from "./bb-env";
 
 const BASE = "/api/v1/plugins/lessons/http";
 const LESSONS_PAGE = "/plugins/lessons/lessons";
@@ -36,7 +37,7 @@ export function phoneLink(printed: string): PhoneLink {
 export function readPhoneLink(): Promise<PhoneLink> {
   return new Promise((resolve) => {
     try {
-      execFile(process.env.BB_CLI || "bb", ["connect", "status", "--json"], { timeout: 10_000 }, (error, stdout) => resolve(error ? { url: null, why: "unknown" } : phoneLink(String(stdout))));
+      execFile(process.env.BB_CLI || "bb", ["connect", "status", "--json"], { timeout: 10_000, env: bbEnv() }, (error, stdout) => resolve(error ? { url: null, why: "unknown" } : phoneLink(String(stdout))));
     } catch {
       resolve({ url: null, why: "unknown" });
     }
