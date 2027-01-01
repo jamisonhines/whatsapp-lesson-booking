@@ -69,7 +69,7 @@ describe("the Agent window", () => {
     expect(items[4].textContent).toContain("<b>bold?</b>");
     expect(list.querySelector("b")).toBeNull();
     expect(items[1].className).toContain("justify-end");
-    expect(items[2].className).toContain("justify-start");
+    expect(items[2].className).toContain("items-start");
     expect(items[1].innerHTML).toContain("--bubble-out");
     expect(items[2].innerHTML).toContain("--bubble-in");
   });
@@ -141,5 +141,103 @@ describe("the Agent window", () => {
     again("Hi! Which time suits you on the 14th?");
     fireEvent.click(screen.getByRole("button", { name: "See draft in chat" }));
     expect(onBack).toHaveBeenCalled();
+  });
+});
+
+describe("options under the Agent's reply", () => {
+  const ASKS = "I read the chat.\n\n```options\nAdd 4 lessons\n- Jan 10 to 13\n[Add them]\n\nSkip Monday\n- 3 lessons\n[Add 3]\n\nAnother price\n- You type it\n[Type the price] Add the 4 at $...\n```";
+  const WORDS = "Add 4 lessons\n- Jan 10 to 13";
+  const at = "2026-12-20T06:14:00.000Z";
+  const asks: Turn = { who: "dispatch", at, text: ASKS };
+  const you = (text: string): Turn => ({ who: "you", at, text });
+  const live = (...turns: Turn[]): Read => ({ ...IDLE, live: turns });
+  const buttons = () => screen.queryAllByRole("button").map((b) => b.textContent).filter((t) => t === "Add them" || t === "Add 3" || t === "Type the price");
+  const tap = async (name: RegExp) => fireEvent.click(await screen.findByRole("button", { name }));
+  const sent = (call: ReturnType<typeof mount>["call"]) => call.mock.calls.filter(([m]) => m === "dispatch_send").map(([, i]) => (i as { text: string }).text);
+
+  test("each has its title, bullets and button, the first one green; the block itself is not shown", async () => {
+    mount([live(asks)]);
+    const first = await screen.findByRole("button", { name: "Add them: Add 4 lessons" });
+    expect(buttons()).toEqual(["Add them", "Add 3", "Type the price"]);
+    expect(first.className).toContain("bg-primary");
+    expect(screen.getByRole("button", { name: /^Add 3/ }).className).not.toContain("bg-primary");
+    const list = screen.getByRole("list", { name: "Agent conversation" });
+    expect(list.textContent).toContain("Jan 10 to 13");
+    expect(list.textContent).not.toMatch(/options|```|Add the 4 at/);
+  });
+
+  test("a tap sends the card's words; the picked one stays without a button, and the bubble says its title", async () => {
+    const { call } = mount([live(asks), live(asks), { ...live(asks, you(WORDS)), running: true }]);
+    await tap(/^Add them/);
+    await waitFor(() => expect(sent(call)).toEqual([WORDS]));
+    await waitFor(() => expect(document.querySelector("[data-kind=you]")?.textContent).toBe("You: Add 4 lessons"));
+    expect(buttons()).toEqual([]);
+    expect(screen.getByRole("group", { name: "Add 4 lessons" }).hasAttribute("inert")).toBe(false);
+    expect(document.querySelector("[aria-label='Skip Monday']")?.hasAttribute("inert")).toBe(true);
+    expect(screen.getByText("The Agent is thinking...")).toBeTruthy();
+  });
+
+  test("a second tap while the first is on its way sends nothing", async () => {
+    let go = () => {};
+    const { call } = mount([live(asks)], { send: () => new Promise((r) => (go = () => r({ thread: "t" }))) });
+    const b = await screen.findByRole("button", { name: /^Add them/ });
+    fireEvent.click(b);
+    fireEvent.click(b);
+    await waitFor(() => expect(sent(call)).toHaveLength(1));
+    expect(buttons()).toEqual([]);
+    await act(async () => go());
+    expect(sent(call)).toHaveLength(1);
+  });
+
+  test("answered on another page meanwhile: nothing is sent, and that answer shows", async () => {
+    const { call } = mount([live(asks), live(asks, you("yes"), { who: "dispatch", at, text: "Added." })]);
+    await tap(/^Add them/);
+    expect(await screen.findByText("Added.")).toBeTruthy();
+    expect(sent(call)).toEqual([]);
+    expect(buttons()).toEqual([]);
+  });
+
+  test("a refused send says why and brings the buttons back", async () => {
+    mount([live(asks)], {
+      send: () => {
+        throw new Error("No Agent here.");
+      },
+    });
+    await tap(/^Add them/);
+    expect((await screen.findByRole("alert")).textContent).toContain("No Agent here.");
+    expect(buttons()).toHaveLength(3);
+  });
+
+  test("a sentence to finish goes in the box, keeps what was typed, and sends nothing", async () => {
+    const { call } = mount([live(asks)]);
+    const box = screen.getByRole("textbox", { name: "Message to Agent" }) as HTMLTextAreaElement;
+    await tap(/^Type the price/);
+    expect(box.value).toBe("Add the 4 at $");
+    expect(document.activeElement).toBe(box);
+    fireEvent.change(box, { target: { value: "Add the 4 at $120" } });
+    await tap(/^Type the price/);
+    expect(box.value).toBe("Add the 4 at $120");
+    expect(sent(call)).toEqual([]);
+    expect(buttons()).toHaveLength(3);
+  });
+
+  test("an older reply: only the picked one is there, and none when the answer was typed", async () => {
+    const done: Turn = { who: "dispatch", at, text: "Done." };
+    mount([live(asks, you("Add the 4 at $120"), done, asks, you("no thanks"), done)]);
+    await screen.findByText("Add the 4 at $120");
+    expect(screen.getAllByRole("group").map((g) => g.getAttribute("aria-label"))).toEqual(["Another price"]);
+    expect(buttons()).toEqual([]);
+  });
+
+  test("the Agent stopped with an error on the answer: the buttons are back", async () => {
+    mount([{ ...live(asks, you(WORDS)), error: "The Agent stopped with an error. Send your message again." }]);
+    await screen.findByRole("alert");
+    expect(buttons()).toHaveLength(3);
+  });
+
+  test("options that can't be read show as plain text", async () => {
+    mount([live({ ...asks, text: "Pick:\n```options\nAdd 4 lessons\n[Add them]\n```" })]);
+    expect((await screen.findByText(/Pick:/)).textContent).toContain("Add 4 lessons\n[Add them]");
+    expect(buttons()).toEqual([]);
   });
 });

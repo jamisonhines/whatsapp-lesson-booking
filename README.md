@@ -356,6 +356,8 @@ A repair that stopped halfway blocks new repairs until it is cleared. So does a 
 
 An assistant for one client at a time: the robot button on a booking. It can look things up, change the booking and write a draft. It never sends anything to anyone.
 
+When it needs your yes or a choice, its answer ends with up to 3 options, each with a button. A tap sends the words on that card as your own message, nothing else. You can always type instead.
+
 The robot button at the top of the list opens the **general Agent**, over every booking and every chat. Ask it where things stand: it says who is waiting for an answer, what is next on each booking and which drafts are not sent, and says so when a chat could not be read. Tell it what changed and it updates the bookings; it asks first before a new booking, a cancel or a delete. Each draft it writes gets a button that opens its chat, where you send it.
 
 bb does not make a project for the Agent by itself, so you make one once. On the Mac the bb server runs on:

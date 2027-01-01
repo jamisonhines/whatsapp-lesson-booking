@@ -7,6 +7,8 @@ import type { Booking, DispatchTurn } from "../server";
 import type { Rpc } from "../app";
 import { shortDate, todayIn } from "../src/format";
 import { isInstructorChat } from "../src/instructor-chat";
+import { optionWords, pickedOption, readOptions, type AgentOption } from "../src/options";
+import { AgentOptions } from "./AgentOptions";
 import { CHAT_BG } from "./theme";
 import { cn } from "@/lib/utils";
 
@@ -50,9 +52,12 @@ export function AgentWindow({ id, title, hint, backLabel, drafts, rpc, timeZone,
   const [text, setText] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  /** The option just tapped, until the chat shows it as the user's message. */
+  const [tapped, setTapped] = useState<number | null>(null);
   const wasRunning = useRef(false);
   const seq = useRef(0);
   const box = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
 
   const load = useCallback(async () => {
     const mine = ++seq.current;
@@ -87,25 +92,62 @@ export function AgentWindow({ id, title, hint, backLabel, drafts, rpc, timeZone,
     if (box.current !== null) box.current.scrollTop = box.current.scrollHeight;
   }, [turns.length, running]);
 
-  const send = async () => {
-    const value = text.trim();
-    if (value === "" || sending) return;
+  /** Sends one message; `first` runs before it and can call it off. */
+  const say = async (value: string, first?: () => Promise<boolean>): Promise<boolean> => {
     setSending(true);
     setSendError(null);
     try {
+      if (first !== undefined && !(await first())) return false;
       await rpc.call("dispatch_send", { id, text: value });
-      setText("");
       wasRunning.current = true;
       await load();
+      return true;
     } catch (cause) {
       setSendError(cause instanceof Error ? cause.message : String(cause));
+      return false;
     } finally {
       setSending(false);
     }
   };
 
+  const send = async () => {
+    const value = text.trim();
+    if (value === "" || sending) return;
+    if (await say(value)) setText("");
+  };
+
+  /** Another open page may have answered since this one last looked: then show that, and send nothing. */
+  const stillNewest = async () => {
+    const r = (await rpc.call("dispatch_read", { id })) as Read;
+    const now = [...r.past, ...r.live].at(-1);
+    const here = turns.at(-1);
+    if (!r.running && now?.who === here?.who && now?.text === here?.text) return true;
+    await load();
+    return false;
+  };
+
+  const pick = async (options: AgentOption[], i: number) => {
+    const o = options[i];
+    if (sending) return;
+    if (o.fill !== null) {
+      // What is typed already stays, after the sentence; another option's sentence goes.
+      const old = options.find((x) => x.fill !== null && text.startsWith(x.fill))?.fill ?? "";
+      setText(o.fill + text.slice(old.length));
+      input.current?.focus();
+      return;
+    }
+    setTapped(i);
+    await say(optionWords(o), stillNewest);
+    setTapped(null);
+  };
+
+  const busy = running || sending;
   const items: React.ReactNode[] = [];
   let day = "";
+  const last = turns.length - 1;
+  // The turn whose options can be tapped: the newest, or the one before an answer that failed.
+  const asking = read?.error != null && turns[last]?.who === "you" ? last - 1 : last;
+  let took: AgentOption | null = null;
   turns.forEach((t, i) => {
     const d = dayOf(t.at, timeZone);
     if (d !== day) {
@@ -117,23 +159,31 @@ export function AgentWindow({ id, title, hint, backLabel, drafts, rpc, timeZone,
       );
     }
     const mine = t.who === "you";
+    const { words, options } = mine ? { words: t.text, options: [] } : readOptions(t.text);
+    const next = turns[i + 1];
+    const picked = i === asking && tapped !== null ? tapped : next?.who === "you" ? pickedOption(options, next.text) : -1;
+    // A tapped option is on its card, just above: the user's bubble says its title.
+    const shown = mine && took !== null ? took.title : words;
+    took = picked !== -1 && options[picked].fill === null ? options[picked] : null;
     items.push(
-      <li key={i} data-kind={t.who} className={cn("flex", mine ? "justify-end" : "justify-start")}>
-        <div
-          className={cn(
-            "max-w-[85%] min-w-0 whitespace-pre-wrap break-words rounded-xl px-2.5 py-1.5 text-[15px] leading-snug text-foreground shadow-sm [overflow-wrap:anywhere]",
-            mine ? "rounded-tr-sm bg-[var(--bubble-out)]" : "rounded-tl-sm bg-[var(--bubble-in)]",
-          )}
-        >
-          <span className="sr-only">{mine ? "You: " : "Agent: "}</span>
-          {t.text}
-        </div>
+      <li key={i} data-kind={t.who} className={cn("flex", mine ? "justify-end" : "flex-col items-start gap-1")}>
+        {shown === "" ? null : (
+          <div
+            className={cn(
+              "max-w-[85%] min-w-0 whitespace-pre-wrap break-words rounded-xl px-2.5 py-1.5 text-[15px] leading-snug text-foreground shadow-sm [overflow-wrap:anywhere]",
+              mine ? "rounded-tr-sm bg-[var(--bubble-out)]" : "rounded-tl-sm bg-[var(--bubble-in)]",
+            )}
+          >
+            <span className="sr-only">{mine ? "You: " : "Agent: "}</span>
+            {shown}
+          </div>
+        )}
+        {options.length === 0 ? null : <AgentOptions options={options} open={i === asking && tapped === null} picked={picked} disabled={busy} onPick={(n) => void pick(options, n)} />}
       </li>,
     );
   });
 
   const error = sendError ?? read?.error ?? null;
-  const busy = running || sending;
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -155,7 +205,7 @@ export function AgentWindow({ id, title, hint, backLabel, drafts, rpc, timeZone,
         <ol aria-label="Agent conversation" className="flex flex-col gap-1">
           {items}
         </ol>
-        {running ? <p className="self-start rounded-lg bg-[var(--bubble-in)] px-2.5 py-1.5 text-sm italic text-muted-foreground shadow-sm">The Agent is thinking...</p> : null}
+        {running || tapped !== null ? <p className="self-start rounded-lg bg-[var(--bubble-in)] px-2.5 py-1.5 text-sm italic text-muted-foreground shadow-sm">The Agent is thinking...</p> : null}
       </div>
 
       <div className="shrink-0 border-t border-border bg-card px-2 pb-2.5 pt-2">
@@ -176,6 +226,7 @@ export function AgentWindow({ id, title, hint, backLabel, drafts, rpc, timeZone,
         <div className="flex items-end gap-2">
           <div className="flex min-w-0 flex-1 items-end rounded-3xl border border-border bg-background py-1 pl-3 pr-1.5">
             <textarea
+              ref={input}
               aria-label="Message to Agent"
               rows={1}
               value={text}

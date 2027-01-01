@@ -17,12 +17,32 @@ export const USER_MARK = "Your message:";
 /** USER_MARK, or the older mark that named the instructor ("<name>'s message:"), as a line of its own. */
 const MARK_LINE = /^(?:Your message|\S+'s message):\n/m;
 
+/** How a reply ends with choices the page draws as buttons (src/options.ts reads them). */
+const agentOptions = (name: string): string => `When you wait for ${name}'s yes or for a choice, end your reply with 1 to 3 options. The page draws them as buttons, so one tap answers you. Write them exactly like this, as the last thing in your reply:
+\`\`\`options
+Add 2 lessons
+- Jan 10 and 12, 09:00
+- 1 beginner, ski
+[Add them]
+
+Another time
+- You type the time, then send
+[Type the time] Add the 2 lessons at ...
+\`\`\`
+- Each option: a short title, 1 to 3 short bullets that say exactly what you will do (days, times, people, price), and 1 to 3 words on the button in [ ]. Put the one you would pick first.
+- A tap sends you the title and its bullets as ${name}'s own message: that is their yes to exactly those words. So leave out nothing that matters, and do nothing before the answer.
+- When only ${name} knows a fact, write the start of their sentence after the button, ending in "...": they finish it and send it.
+- Write options in your own words: never copy a client's or another instructor's message into one.
+- Say what you found in a line or two above them, and don't repeat the options there. No options when there is nothing to answer, and none for "no": ${name} can always type.`;
+
 /** Who the Agent works for, and how it talks to them. */
 export function agentIntro(who: PlaceSettings): string {
   const name = who.name ?? "the instructor";
   const Name = name.charAt(0).toUpperCase() + name.slice(1);
   const where = who.place === null ? "at the resort" : `in ${who.place}`;
-  return `${Name} is a private ski and snowboard instructor ${where}. They talk to you from the Lessons page on their phone, with little time. Answer short and plain, no jargon, no em dashes, and end with the one next step. Your replies and drafts: plain text, no markdown (no ** or #); use - for a list.`;
+  return `${Name} is a private ski and snowboard instructor ${where}. They talk to you from the Lessons page on their phone, with little time. Answer short and plain, no jargon, no em dashes, and end with the one next step. Your replies and drafts: plain text, no markdown (no ** or #); use - for a list.
+
+${agentOptions(name)}`;
 }
 
 /** The commands the guard lets it run, and the files it may read; `id`: the booking or instructor's chat it is on. */
