@@ -2,13 +2,13 @@
 
 The user has two short stops at Google. You do the rest. The plugin uses the `gws` command on the Mac the bb server runs on; do all of this on that Mac.
 
-`FOLDER` below is `$HOME/.config/gws-lessons`. Use it even if `gws` is already signed in somewhere else on this Mac: leave other sign-ins alone.
+`FOLDER` below is `$HOME/.config/gws-lessons`: set it in every command (`FOLDER="$HOME/.config/gws-lessons"; ...`). Use it even if `gws` is already signed in somewhere else on this Mac: leave other sign-ins alone.
 
 ## 1. Before the first stop
 
 1. `gws --version`. If it is missing: `npm install -g @googleworkspace/cli`, or with Homebrew `brew install googleworkspace-cli`. With neither, take the download for this Mac from https://github.com/googleworkspace/cli/releases.
 2. Make the folder: `mkdir -p "$FOLDER" && chmod 700 "$FOLDER"`. If it already has a `client_secret.json`, keep it: skip the first stop and go to "Second stop" below.
-3. Ask which Google account their lessons should go in, if they have more than one.
+3. Both stops happen in the browser on this Mac. If their Google is on another computer, they sign in to it here first.
 
 ## 2. First stop: a sign-in file (about a minute)
 
@@ -18,14 +18,14 @@ Note the time, then open the page in the user's own browser, not one inside an a
 open 'https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true'
 ```
 
-> **Your turn, 1 of 2.** I opened a Google page. Check that your lessons account is at the top right. Leave everything as it is and click:
+> **Your turn, 1 of 2.** I opened a Google page. Check that the account at the top right is the one where your lessons should go. Leave everything as it is and click:
 > 1. the box "I agree to the Google API Services: User Data Policy"
 > 2. **Continue** (it stays gray until the box is ticked; then it can take a minute)
 > 3. **Download JSON**
 >
 > Two codes show too. Don't copy them, I only need the download.
 
-Watch `~/Downloads` for a `client_secret*.json` newer than the time you noted; don't ask them to tell you. Then move it without opening it, and close it to others:
+Watch `~/Downloads` in the background for a `client_secret*.json` newer than the time you noted, so they don't have to tell you. If you can't watch, or nothing comes in 5 minutes, ask. Then move it without opening it, and close it to others:
 
 ```sh
 mv -n "<the file>" "$FOLDER/client_secret.json" && chmod 600 "$FOLDER/client_secret.json"

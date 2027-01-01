@@ -39,7 +39,7 @@ npm ci
 bb plugin install path:.
 ```
 
-bb asks you to confirm before it installs. Keep the folder: bb runs the plugin from it. The plugin's id is `lessons` (`bb plugin list` shows it).
+bb asks you to confirm before it installs (an AI asks you first, then adds `--yes`). Keep the folder: bb runs the plugin from it. The plugin's id is `lessons` (`bb plugin list` shows it).
 
 ## Setup
 

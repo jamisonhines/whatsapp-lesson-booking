@@ -25,6 +25,13 @@ import { whatsappDigits } from "./whatsapp";
 
 /** Claude Code on this Mac, as `claude auth status` says it. "unknown": it runs, but doesn't say. */
 export type ClaudeStands = "ready" | "signed-out" | "missing" | "unknown";
+/** What drafts and the Agent still need of Claude Code; null when nothing is known to be missing. */
+const claudeMissing = (claude: ClaudeStands): string | null =>
+  claude === "missing"
+    ? "Claude Code isn't on the Mac the bb server runs on, or bb can't find it: install it, or set its full path (claudePath) in the plugin settings."
+    : claude === "signed-out"
+      ? "Claude Code isn't signed in on the Mac the bb server runs on: run claude auth login there."
+      : null;
 export type SetupDeps = {
   /** The plugin settings, read now. */
   settings: () => Promise<{ lessonsPath: string; readMacs: string; dispatchProject: string; dispatchHost: string; clientPush: boolean }>;
@@ -171,9 +178,11 @@ export function setupChecks(d: SetupDeps): Record<PartId, () => Promise<Finding>
       const away = macs.filter((m) => hosts.get(m.hostId) === "disconnected");
       const here = macs.filter((m) => !away.includes(m));
       if (here.length === 0) return started(`The ${names(away)} isn't connected to bb: wake it and open bb there.`);
-      const shut: typeof macs = [];
-      await Promise.all(here.map((m) => d.openWhatsApp(m.hostId).catch(() => void shut.push(m))));
-      if (shut.length > 0) return started(`WhatsApp's chats can't be opened on the ${names(shut)}: install and link WhatsApp there, and turn on bb in System Settings, Privacy & Security, Full Disk Access.`);
+      const [none, shut]: [typeof macs, typeof macs] = [[], []];
+      // No chats there at all is mostly WhatsApp itself: no Mac permission mends that.
+      await Promise.all(here.map((m) => d.openWhatsApp(m.hostId).catch((cause: unknown) => void (/isn't on this Mac/.test(String(cause)) ? none : shut).push(m))));
+      if (none.length > 0) return started(`No WhatsApp chats are found on the ${names(none)}. First see if the WhatsApp app there shows the person's chats: if not, install it and link it with the phone. If it does, turn on bb in System Settings, Privacy & Security, Full Disk Access.`);
+      if (shut.length > 0) return started(`WhatsApp's chats can't be opened on the ${names(shut)}: turn on bb in System Settings, Privacy & Security, Full Disk Access.`);
       return done(away.length === 0 ? null : `Not checked: the ${names(away)} isn't connected to bb.`);
     },
 
@@ -240,11 +249,11 @@ export function setupChecks(d: SetupDeps): Record<PartId, () => Promise<Finding>
       if ("stop" in read) return read.stop;
       const { auto, problems } = parseAutoDrafts(read.md, read.folder);
       if (problems.length > 0) return started(`Fix settings.md: ${problems[0]}`);
-      if (!auto.on) return off("Auto drafts are off: on: true under auto_drafts in settings.md turns them on.");
+      if (!auto.on) return off("Auto drafts are off. They need the whatsapp line done and Claude Code; then on: true under auto_drafts in settings.md turns them on.");
       if (parseMacs((await d.settings()).readMacs).length === 0) return started("Drafts need WhatsApp: see the whatsapp line.");
       const claude = await d.claude();
-      if (claude === "missing") return started("Claude Code isn't on the Mac the bb server runs on, or bb can't find it: install it, or set its full path (claudePath) in the plugin settings.");
-      if (claude === "signed-out") return started("Claude Code isn't signed in on the Mac the bb server runs on: run claude auth login there.");
+      const wanting = claudeMissing(claude);
+      if (wanting !== null) return started(wanting);
       // The learned and teaching files are made when they are first needed.
       const gone = (await loadAutoFiles(read.folder, auto.files)).files.find((f) => f.state === "unreadable" || (f.state === "missing" && f.key === "voice"));
       if (gone !== undefined) return started(`The ${gone.key} file under auto_drafts in settings.md ${gone.state === "missing" ? "isn't there" : "can't be read"}.`);
@@ -267,7 +276,10 @@ export function setupChecks(d: SetupDeps): Record<PartId, () => Promise<Finding>
       if (folder === "") return started(PAGE_FIRST);
       const stands = agentFolderStands(resolve(folder), await d.agentWorkspace());
       if (typeof stands === "object") return started(stands.problem);
-      return done(stands === "not made" ? "Its locked-down folder is made at the first question." : null);
+      const claude = await d.claude();
+      const wanting = claudeMissing(claude);
+      if (wanting !== null) return started(wanting);
+      return done(stands === "not made" ? "Its locked-down folder is made at the first question." : null, claude === "unknown" ? "Claude Code didn't say whether it is signed in: the first question will show." : null);
     },
 
     phone: async () => {

@@ -13,7 +13,7 @@ Needs WhatsApp, and Claude Code signed in on the Mac the bb server runs on (`cla
 
 ## The Agent: an assistant for each client
 
-You do all of it. On the Mac the bb server runs on:
+Needs Claude Code signed in on the Mac the bb server runs on, like the drafts. You do the rest, on that Mac:
 
 ```sh
 mkdir -p ~/.lessons-agent

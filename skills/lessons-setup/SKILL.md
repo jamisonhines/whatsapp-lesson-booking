@@ -7,7 +7,7 @@ description: Set up the Lessons plugin with its user, or go on with a setup that
 
 You do the work; the user answers a few questions and does only what Google or the Mac asks of a person. Many users are not programmers: short messages, no file names, no commands to paste.
 
-**Start every time, also for "continue my setup", with `bb lessons setup`.** It checks each part for real and says what is missing. Trust it over the chat. Go to the first part that is not done, leaving out the parts they put off and `phone` once they said the icon works.
+**Start every time, also for "continue my setup", with `bb lessons setup`.** It checks each part for real and says what is missing. Trust it over the chat. Go to the first part that is not done, leaving out the parts they put off and `phone` once they said the icon works. In a new chat you can't see what they put off: ask once, in one line.
 
 ## How to talk
 
@@ -28,6 +28,8 @@ First the four that carry the daily work, in this order:
 | calendar | lessons in Google Calendar, busy times blocked | [google.md](google.md) |
 | sending | messages go out from the page | [mac.md](mac.md) |
 
+If WhatsApp waits, sending, drafts and the check wait with it. If the calendar waits, only sharing open times does. The other parts can go on.
+
 Then offer the rest, one at a time, each in one line:
 
 | Part | What it gives | Read before you start it |
@@ -40,7 +42,7 @@ Then offer the rest, one at a time, each in one line:
 
 ## The page
 
-1. Ask, in two messages: first name and where they teach; then how long a lesson is, when lessons can start, and what they charge (for 1 person, for 2, and so on, and in which currency). Ask about a lower price for longer trips only if they mention one. Take the time zone from the Mac.
+1. Ask, in two messages: first name and where they teach; then how long a lesson is, when lessons can start, and what they charge (for 1 person, for 2, and so on, and in which currency). Ask about a lower price for longer trips only if they mention one. If "it depends", leave it out and say they can set the price on each lesson. With more than one place, `--place` is the main one: another place goes on the lesson. Without `--time-zone`, the Mac's own is used.
 2. Say your understanding back in one line when something was unclear. Never guess a price.
 3. If they already have a lessons folder, use that one and never make a second: `bb plugin config lessons set lessonsPath '<full path>'`, then `bb plugin reload lessons`. Else, with the full path of a new `Lessons` folder in their Documents unless they name a place:
 
@@ -49,7 +51,7 @@ Then offer the rest, one at a time, each in one line:
      --minutes <n> --starts 09:00,11:00,14:00 --prices 120,160,200,240
    ```
 
-   `--prices` is for 1 person, 2 people and so on, for the whole lesson. A lower price from 3 lessons: `--from-3 110,150,190,230`. Another time zone than the Mac's: `--time-zone Europe/Zurich`.
+   `--prices` is for 1 person, 2 people and so on, for the whole lesson. A lower price from 3 lessons: `--from-3 110,150,190,230`. Another time zone: `--time-zone Europe/Zurich`.
    If the Mac asks whether bb may use the Documents folder, the user clicks **Allow**.
 4. Do what the command prints next. Then check with `bb lessons setup`, and tell them to open **Lessons** in bb's sidebar.
 5. Ask for their own rules, in their words: what the price includes, how they are paid, the youngest age. Write them under **My own rules** at the end of `settings.md`. Drafts and the Agent follow them.

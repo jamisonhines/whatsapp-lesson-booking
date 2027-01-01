@@ -136,6 +136,8 @@ describe("whatsapp", () => {
     expect(asked).toEqual([AIR]);
     over.openWhatsApp = async () => Promise.reject(new Error("WhatsApp's database can't be opened on this Mac."));
     expect(await look("whatsapp")).toMatchObject(state("started", /can't be opened on the MacBook Air.*Full Disk Access/));
+    over.openWhatsApp = async () => Promise.reject(new Error("WhatsApp's chat database isn't on this Mac (is WhatsApp linked here?)."));
+    expect(await look("whatsapp")).toMatchObject(state("started", /No WhatsApp chats are found on the MacBook Air.*link it with the phone.*Full Disk Access/));
   });
   test("a setting that is no list, an id bb doesn't have, a Mac that is away", async () => {
     set.readMacs = "my mac";
@@ -293,6 +295,14 @@ describe("agent", () => {
     expect(await look("agent")).toEqual({ state: "done", note: expect.stringContaining("made at the first question") });
     await ensureAgentFolder(root, join(root, "agent"));
     expect(await look("agent")).toEqual({ state: "done" });
+    over.claude = async () => "unknown";
+    expect(await look("agent")).toMatchObject({ state: "done", note: expect.stringMatching(/first question will show/) });
+  });
+  test("started while Claude Code isn't there or isn't signed in", async () => {
+    over.claude = async () => "missing";
+    expect(await look("agent")).toMatchObject(state("started", /claudePath/));
+    over.claude = async () => "signed-out";
+    expect(await look("agent")).toMatchObject(state("started", /claude auth login/));
   });
   test("started with one setting, an id bb doesn't have, another Mac, or another folder's lock-down", async () => {
     set.dispatchHost = "";

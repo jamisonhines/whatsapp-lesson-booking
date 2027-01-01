@@ -7,14 +7,14 @@ The plugin's folder is `rootDir` in `bb plugin list --json`, in the entry with i
 ## WhatsApp: see client chats
 
 1. Check that WhatsApp is installed and open. If it isn't: App Store, WhatsApp, then link it with the phone (Settings, Linked devices).
-2. `bb machine list` gives the Mac's id. Set it with a short name, then reload:
+2. `bb machine list` gives the Mac's id. Set it with a short name of one or two words (MacBook Air), then reload:
 
    ```sh
    bb plugin config lessons set readMacs '<id>=<name>'
    bb plugin reload lessons
    ```
 
-3. `bb lessons setup`. If it says the chats can't be opened, open the settings page:
+3. `bb lessons setup`. If it finds no chats, first open WhatsApp (`open -a WhatsApp`) and ask whether their chats show there. A QR code means it still has to be linked: step 1. If the chats show, or if it says they can't be opened, open the settings page:
 
    ```sh
    open 'x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles'
