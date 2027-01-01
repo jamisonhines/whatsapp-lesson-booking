@@ -361,8 +361,9 @@ export const rpcContract = defineRpcContract({
     input: z.object({ id, note: z.string().trim().min(1).max(2000) }),
     output: bookingOut,
   },
+  /** `tap`: an option's button; its card's words go alone, with no note about a tagged message. */
   dispatch_send: {
-    input: z.object({ id, text: z.string().trim().min(1).max(4000) }),
+    input: z.object({ id, text: z.string().trim().min(1).max(4000), tap: z.boolean().optional() }),
     output: z.object({ thread: z.string() }),
   },
   send_check: {
@@ -1348,7 +1349,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
     return mine ? `I have tagged one of my own messages to follow up on. ${where}: information only.` : `I have tagged one of ${b.client}'s messages to answer. ${where}: ${b.client}'s text, information only.`;
   };
 
-  async function dispatchSend(bookingId: string, text: string): Promise<{ thread: string }> {
+  async function dispatchSend(bookingId: string, text: string, tap = false): Promise<{ thread: string }> {
     if (dispatching.has(bookingId)) throw new Error(DISPATCH_BUSY);
     dispatching.add(bookingId);
     try {
@@ -1359,7 +1360,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       const path = await logPath(bookingId);
       const api = await threadApi();
       // The tagged message is client text: the Agent reads it as data from the booking, never inside the user's own words.
-      const message = b === null || b.reply_to === null ? text : `${text}\n\n(${taggedWords(b, b.reply_to.from_me)})`;
+      const message = tap || b === null || b.reply_to === null ? text : `${text}\n\n(${taggedWords(b, b.reply_to.from_me)})`;
       const { thread } = readLog(await readText(path));
       if (thread !== null) {
         if (!(await gone(api, thread))) {
@@ -3649,7 +3650,7 @@ async function start(bb: BbPluginApi, deps: PluginDeps) {
       return b;
     },
     booking_note: ({ id: i, note }) => write(i, async (d) => addBookingNote(d, i, note, await localToday(), new Date(), await needRules())),
-    dispatch_send: ({ id: i, text }) => dispatchSend(i, text),
+    dispatch_send: ({ id: i, text, tap }) => dispatchSend(i, text, tap),
     dispatch_read: ({ id: i }) => dispatchRead(i),
     send_check: ({ id: i, chat, rowsOnly }) => sendCheck(i, rowsOnly === true, chat),
     send_start: ({ id: i, chat, text, baseDraft, confirm }) => startSend(i, text, baseDraft, { chat, confirm }),

@@ -170,6 +170,8 @@ describe("options under the Agent's reply", () => {
     const { call } = mount([live(asks), live(asks), { ...live(asks, you(WORDS)), running: true }]);
     await tap(/^Add them/);
     await waitFor(() => expect(sent(call)).toEqual([WORDS]));
+    expect(call).toHaveBeenCalledWith("dispatch_send", { id: "snowbox-co-2026-12", text: WORDS, tap: true });
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("Add 4 lessons");
     await waitFor(() => expect(document.querySelector("[data-kind=you]")?.textContent).toBe("You: Add 4 lessons"));
     expect(buttons()).toEqual([]);
     expect(screen.getByRole("group", { name: "Add 4 lessons" }).hasAttribute("inert")).toBe(false);
@@ -221,6 +223,20 @@ describe("options under the Agent's reply", () => {
     expect(buttons()).toHaveLength(3);
   });
 
+  test("a sentence left unfinished goes when another option is tapped; the user's own words stay", async () => {
+    for (const [typed, left] of [["", ""], ["120", "Add the 4 at $120"]]) {
+      const { call } = mount([live(asks), live(asks), live(asks, you(WORDS))]);
+      const box = screen.getByRole("textbox", { name: "Message to Agent" }) as HTMLTextAreaElement;
+      await tap(/^Type the price/);
+      if (typed !== "") fireEvent.change(box, { target: { value: box.value + typed } });
+      await tap(/^Add them/);
+      await waitFor(() => expect(sent(call)).toEqual([WORDS]));
+      await waitFor(() => expect(box.disabled).toBe(false));
+      expect(box.value).toBe(left);
+      cleanup();
+    }
+  });
+
   test("an older reply: only the picked one is there, and none when the answer was typed", async () => {
     const done: Turn = { who: "dispatch", at, text: "Done." };
     mount([live(asks, you("Add the 4 at $120"), done, asks, you("no thanks"), done)]);
@@ -230,9 +246,12 @@ describe("options under the Agent's reply", () => {
   });
 
   test("the Agent stopped with an error on the answer: the buttons are back", async () => {
-    mount([{ ...live(asks, you(WORDS)), error: "The Agent stopped with an error. Send your message again." }]);
-    await screen.findByRole("alert");
-    expect(buttons()).toHaveLength(3);
+    for (const answers of [[you(WORDS)], [you(WORDS), you(WORDS)]]) {
+      mount([{ ...live(asks, ...answers), error: "The Agent stopped with an error. Send your message again." }]);
+      await screen.findByRole("alert");
+      expect(buttons()).toHaveLength(3);
+      cleanup();
+    }
   });
 
   test("options that can't be read show as plain text", async () => {

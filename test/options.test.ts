@@ -24,10 +24,10 @@ describe("readOptions", () => {
     expect(readOptions(reply("A\n- b\n[c] Start at ...")).options[0].fill).toBe("Start at ");
     expect(readOptions(reply("A\n- b\n[c] Start at …")).options[0].fill).toBe("Start at ");
   });
-  test("no blank line between options, Windows line ends, and words after the block", () => {
-    const got = readOptions(`Hi\r\n\`\`\`options\r\n${ONE.replace(/\n/g, "\r\n")}\r\n${FILL}\r\n\`\`\`\r\nTap one.`);
+  test("no blank line between options, Windows line ends, and spaces after the block", () => {
+    const got = readOptions(`Hi\r\n\`\`\`options\r\n${ONE.replace(/\n/g, "\r\n")}\r\n${FILL}\r\n\`\`\`  \r\n`);
     expect(got.options).toHaveLength(2);
-    expect(got.words).toBe("Hi\n\nTap one.");
+    expect(got.words).toBe("Hi");
   });
   test("a reply with no block is untouched", () => {
     for (const text of ["Done.", "- a\n- b\n[c]", "```\ncode\n```", "```options\nnever closed"]) expect(readOptions(text)).toEqual({ words: text, options: [] });
@@ -44,6 +44,7 @@ describe("readOptions", () => {
     ["a very long line", reply(`Add\n- ${"x".repeat(300)}\n[Add]`)],
     ["a button that is a sentence", reply(`Add\n- one\n[${"x".repeat(60)}]`)],
     ["words after the last button", reply(`${ONE}\nmore`)],
+    ["a block with words after it: it may be a quote", `${reply(ONE)}\nWhat should I answer?`],
     ["two blocks", `${reply(ONE)}\n${reply(ONE)}`],
   ])("%s: plain text, without the fence", (_, text) => {
     const got = readOptions(text);
@@ -53,7 +54,7 @@ describe("readOptions", () => {
     expect(got.words).not.toContain("```");
   });
   test("characters that can't be seen are neither shown nor sent", () => {
-    const tag = String.fromCodePoint(0xe0041, 0xe0042, 0xe0101);
+    const tag = String.fromCodePoint(0xe0041, 0xe0080, 0xe0101, 0xe01f1, 0x3164);
     const [o] = readOptions(reply(`Add\u202e one${tag}\n- b\u200b${tag}\n[Add]`)).options;
     expect(optionWords(o)).toBe("Add one\n- b");
   });
@@ -64,7 +65,6 @@ describe("pickedOption", () => {
   test("a tap sends the card's words, and finds its option again", () => {
     expect(optionWords(options[0])).toBe("Add 4 lessons\n- Jan 10 to 13, 10:30\n- 1 beginner, ski");
     expect(pickedOption(options, optionWords(options[0]))).toBe(0);
-    expect(pickedOption(options, `${optionWords(options[0])}\n\n(I have tagged a client message to answer.)`)).toBe(0);
   });
   test("a finished sentence finds its option; anything else typed finds none", () => {
     expect(pickedOption(options, "Add the 4 mornings at $120")).toBe(1);
@@ -87,9 +87,9 @@ describe("what every Agent is told", () => {
     ["an instructor's", instructorBrief(chat("instructor--ben") as never, "2027-01-10", who, "/room", "prices")],
     ["the general", generalBrief("2027-01-10", who, "/room", "prices")],
   ])("%s brief: its example is one the page can read", (_, brief) => {
-    const { options } = readOptions(brief);
+    const { options } = readOptions(brief.slice(0, brief.indexOf("\n```\n") + 4));
     expect(options.map((o) => o.button)).toEqual(["Add them", "Type the time"]);
-    expect(options[1].fill).toBe("Add the 2 lessons at ");
+    expect(options[1].fill).toBe("Add the 2 lessons for Anna at ");
     expect(brief).toContain("never copy a client's or another instructor's message into one");
   });
 });

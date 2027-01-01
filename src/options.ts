@@ -12,11 +12,13 @@ const MAX_BULLETS = 3;
 const MAX_LINE = 200;
 const MAX_BUTTON = 40;
 const BLOCK = /^```options[ \t]*\n([\s\S]*?)\n```[ \t]*$/gm;
+/** Only the last thing in a reply is the Agent's own question: a block higher up may be a quote. */
+const LAST = /\n```\s*$/;
 const BULLET = /^[-*•]\s+(.+)$/;
 const BUTTON = /^\[([^[\]]+)\]\s*(.*)$/;
 
 /** No characters that can't be seen (they can carry words): what is shown is what is sent. */
-const seen = (text: string) => text.replace(/\t/g, " ").replace(/(?!\n)[\p{Cc}\p{Cf}\p{Co}\p{Zl}\p{Zp}\uFE00-\uFE0E\u{E0100}-\u{E01EF}]/gu, "");
+const seen = (text: string) => text.replace(/\t/g, " ").replace(/(?![\n\uFE0F])[\p{Cc}\p{Cf}\p{Co}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu, "");
 
 function readOption(lines: string[]): AgentOption | null {
   const title = lines[0];
@@ -35,7 +37,7 @@ export function readOptions(text: string): { words: string; options: AgentOption
   const blocks = [...text.replace(/\r\n/g, "\n").matchAll(BLOCK)];
   if (blocks.length === 0) return { words: text, options: [] };
   const plain = { words: text.replace(/\r\n/g, "\n").replace(BLOCK, "$1").trim(), options: [] };
-  if (blocks.length > 1) return plain;
+  if (blocks.length > 1 || !LAST.test(text.replace(/\r\n/g, "\n"))) return plain;
   const options: AgentOption[] = [];
   let lines: string[] = [];
   for (const line of seen(blocks[0][1]).split("\n").map((l) => l.trim())) {
@@ -48,15 +50,14 @@ export function readOptions(text: string): { words: string; options: AgentOption
     lines = [];
   }
   if (lines.length > 0 || options.length < 1 || options.length > MAX_OPTIONS) return plain;
-  return { words: text.replace(/\r\n/g, "\n").replace(BLOCK, "").replace(/\n{3,}/g, "\n\n").trim(), options };
+  return { words: text.replace(/\r\n/g, "\n").replace(BLOCK, "").trim(), options };
 }
 
 /** What a tap sends: the words on the card. */
 export const optionWords = (o: AgentOption): string => [o.title, ...o.bullets.map((b) => `- ${b}`)].join("\n");
 
-/** Which option the user's answer took, by a tap or by finishing its sentence; -1: none. A note about a tagged message may follow. */
+/** Which option the user's answer took, by a tap or by finishing its sentence; -1: none. */
 export function pickedOption(options: AgentOption[], answer: string): number {
-  const said = (o: AgentOption) => answer === optionWords(o) || answer.startsWith(`${optionWords(o)}\n\n(`);
-  const tapped = options.findIndex((o) => o.fill === null && said(o));
+  const tapped = options.findIndex((o) => o.fill === null && answer === optionWords(o));
   return tapped !== -1 ? tapped : options.findIndex((o) => o.fill !== null && answer.startsWith(o.fill));
 }

@@ -92,13 +92,13 @@ export function AgentWindow({ id, title, hint, backLabel, drafts, rpc, timeZone,
     if (box.current !== null) box.current.scrollTop = box.current.scrollHeight;
   }, [turns.length, running]);
 
-  /** Sends one message; `first` runs before it and can call it off. */
-  const say = async (value: string, first?: () => Promise<boolean>): Promise<boolean> => {
+  /** Sends one message. `tap`: it is an option's; runs before it and can call it off. */
+  const say = async (value: string, tap?: () => Promise<boolean>): Promise<boolean> => {
     setSending(true);
     setSendError(null);
     try {
-      if (first !== undefined && !(await first())) return false;
-      await rpc.call("dispatch_send", { id, text: value });
+      if (tap !== undefined && !(await tap())) return false;
+      await rpc.call("dispatch_send", tap === undefined ? { id, text: value } : { id, text: value, tap: true });
       wasRunning.current = true;
       await load();
       return true;
@@ -137,7 +137,8 @@ export function AgentWindow({ id, title, hint, backLabel, drafts, rpc, timeZone,
       return;
     }
     setTapped(i);
-    await say(optionWords(o), stillNewest);
+    // A sentence left unfinished belonged to this question.
+    if ((await say(optionWords(o), stillNewest)) && options.some((x) => x.fill === text)) setText("");
     setTapped(null);
   };
 
@@ -145,8 +146,9 @@ export function AgentWindow({ id, title, hint, backLabel, drafts, rpc, timeZone,
   const items: React.ReactNode[] = [];
   let day = "";
   const last = turns.length - 1;
-  // The turn whose options can be tapped: the newest, or the one before an answer that failed.
-  const asking = read?.error != null && turns[last]?.who === "you" ? last - 1 : last;
+  // The turn whose options can be tapped: the newest, or the one before the answers that failed.
+  let asking = last;
+  if (read?.error != null) while (asking > 0 && turns[asking].who === "you") asking -= 1;
   let took: AgentOption | null = null;
   turns.forEach((t, i) => {
     const d = dayOf(t.at, timeZone);
@@ -161,7 +163,7 @@ export function AgentWindow({ id, title, hint, backLabel, drafts, rpc, timeZone,
     const mine = t.who === "you";
     const { words, options } = mine ? { words: t.text, options: [] } : readOptions(t.text);
     const next = turns[i + 1];
-    const picked = i === asking && tapped !== null ? tapped : next?.who === "you" ? pickedOption(options, next.text) : -1;
+    const picked = i === asking && tapped !== null && tapped < options.length ? tapped : next?.who === "you" ? pickedOption(options, next.text) : -1;
     // A tapped option is on its card, just above: the user's bubble says its title.
     const shown = mine && took !== null ? took.title : words;
     took = picked !== -1 && options[picked].fill === null ? options[picked] : null;
@@ -205,7 +207,7 @@ export function AgentWindow({ id, title, hint, backLabel, drafts, rpc, timeZone,
         <ol aria-label="Agent conversation" className="flex flex-col gap-1">
           {items}
         </ol>
-        {running || tapped !== null ? <p className="self-start rounded-lg bg-[var(--bubble-in)] px-2.5 py-1.5 text-sm italic text-muted-foreground shadow-sm">The Agent is thinking...</p> : null}
+        {running || tapped !== null ? <p role="status" className="self-start rounded-lg bg-[var(--bubble-in)] px-2.5 py-1.5 text-sm italic text-muted-foreground shadow-sm">The Agent is thinking...</p> : null}
       </div>
 
       <div className="shrink-0 border-t border-border bg-card px-2 pb-2.5 pt-2">
