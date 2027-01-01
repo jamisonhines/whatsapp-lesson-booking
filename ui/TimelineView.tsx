@@ -163,7 +163,7 @@ function DayCard({ day, today, past, focused, off, minutes, starts, onOpen, othe
         {wholeOff ? (
           <>
             <div className={cn(ROW_BASE, ROW.away)}>
-              <div className={TIME}>all day</div>
+              <div className={cn(TIME, "whitespace-nowrap pl-2 tracking-tight")}>all day</div>
               <div className="min-w-0 flex-1 py-2 pr-2 text-[13px] [overflow-wrap:anywhere]">
                 <b>Busy</b>
                 {words === null ? null : <small className="block text-xs">{words}</small>}

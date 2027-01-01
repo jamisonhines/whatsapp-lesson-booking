@@ -510,12 +510,18 @@ describe("days off changed from the page", () => {
   });
 
   test("one day out of a trip: the days after are made first, then the trip is shortened", async () => {
-    answer(calendars, trip, { id: "new" }, { id: "t1" });
+    answer(calendars, trip, { id: "new" }, trip, { id: "t1" });
     await off.blockCut(OFF, seen, [allDay("2027-01-20", "2027-01-21"), allDay("2027-01-22", "2027-01-24")]);
-    expect(calls().map(verb)).toEqual(["calendar calendarList list", "calendar events get", "calendar events insert", "calendar events patch"]);
+    expect(calls().map(verb)).toEqual(["calendar calendarList list", "calendar events get", "calendar events insert", "calendar events get", "calendar events patch"]);
     expect(body(calls()[2]!)).toMatchObject({ summary: "Trip", colorId: "5", start: { date: "2027-01-22" }, end: { date: "2027-01-24" } });
-    expect(params(calls()[3]!)).toEqual({ calendarId: OFF, eventId: "t1", sendUpdates: "none" });
-    expect(body(calls()[3]!)).toEqual({ start: { date: "2027-01-20" }, end: { date: "2027-01-21" } });
+    expect(params(calls()[4]!)).toEqual({ calendarId: OFF, eventId: "t1", sendUpdates: "none" });
+    expect(body(calls()[4]!)).toEqual({ start: { date: "2027-01-20" }, end: { date: "2027-01-21" } });
+  });
+
+  test("moved by him while the days after were made: left as he put it", async () => {
+    answer(calendars, trip, { id: "new" }, { ...trip, end: { date: "2027-01-26" } });
+    await expect(off.blockCut(OFF, seen, [allDay("2027-01-20", "2027-01-21"), allDay("2027-01-22", "2027-01-24")])).rejects.toThrow("just changed");
+    expect(calls().map(verb).at(-1)).toBe("calendar events get");
   });
 
   test("a whole day that becomes a time has its date cleared; nothing left deletes it", async () => {
@@ -538,6 +544,8 @@ describe("days off changed from the page", () => {
     ["moved meanwhile", { end: { date: "2027-01-25" } }, "just changed"],
     ["deleted meanwhile", { status: "cancelled" }, "just changed"],
     ["a guest", { attendees: [{ email: "o@x" }] }, "can't be changed here"],
+    ["an invitation with its guests hidden", { attendees: [{ self: true }], organizer: {} }, "can't be changed here"],
+    ["a long guest list cut short", { attendees: [{ self: true }], attendeesOmitted: true }, "can't be changed here"],
     ["a lesson", { extendedProperties: mine() }, "can't be changed here"],
     ["a birthday", { eventType: "birthday" }, "can't be changed here"],
   ])("%s: refused, nothing written", async (_, over, why) => {

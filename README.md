@@ -126,7 +126,7 @@ On the Overview, with or without the Google Calendar sync:
 - **Timeline:** tap a day. Each time that is free or busy gets a toggle, and the day gets one for all of it: on is free. Days folded into one line ("all free") unfold with a tap first.
 - **Calendar:** hold a day, slide to the last one and let go. If the first day has a free time, all of them become busy; if it is busy, they open. A short tap still opens the day.
 
-Lessons never change. With the sync on it is written to the first of your `days_off_calendars`, as an event called "Busy" that invites nobody; opening a time shortens or removes the events there. Without one it goes into `days-off.md`. A time blocked by another calendar, by an event with guests, or by your one-day-a-week rule has no toggle, and the line under it says where to change it.
+Lessons never change. With the sync on it is written to the first of your `days_off_calendars`, as an event called "Busy" that invites nobody; opening a time shortens or removes the events there. Opening a day leaves an event that takes none of your lesson times, like a dinner. Without one it goes into `days-off.md`. A time blocked by another calendar, by an event with guests, by your own events when your main calendar holds the days off, or by your one-day-a-week rule has no toggle, and the line under it says where to change it.
 
 ### Sharing your open times with other instructors
 

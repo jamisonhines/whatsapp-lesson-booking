@@ -113,6 +113,25 @@ test("no days-off calendar: days-off.md, other lines left as they are, no Google
   expect(ops("blockAdd") + ops("blockCut")).toBe(0);
 });
 
+test("two lines for one day in days-off.md: both open", async () => {
+  writeFileSync(join(root, "days-off.md"), "- 2027-01-20: Doctor\n- 2027-01-20: Family\n- 2027-01-21: Trip\n");
+  await begin();
+  await set("2027-01-20", true);
+  expect(daysOff()).toEqual(["- 2027-01-21: Trip"]);
+});
+
+test("made, but Google's answer is lost: the error shows, and the other pages and the sync are told", async () => {
+  withOff();
+  fake.byCalendar.set(OFF, []);
+  await begin();
+  fake.failNext("blockAdd", "after");
+  const told = () => host!.harness.inspection.realtimeSignals.filter((s) => s.channel === "lessons-changed").length;
+  const before = told();
+  await expect(set("2027-01-20", false)).rejects.toThrow("failed");
+  expect(held()).toEqual(["Busy 2027-01-20 2027-01-21"]);
+  expect(told()).toBeGreaterThan(before);
+});
+
 test("refused in plain words, with nothing written", async () => {
   withOff();
   fake.byCalendar.set(OFF, []);

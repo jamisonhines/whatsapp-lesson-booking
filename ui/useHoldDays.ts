@@ -42,7 +42,7 @@ export function useHoldDays(onDays: ((from: string, to: string, held: string) =>
     const pointerdown = (e: PointerEvent) => {
       swallow = false;
       // A second finger: not a hold.
-      if (down !== null) return stop();
+      if (down !== null || e.isPrimary === false) return stop();
       const date = dayAt(e.target as Element);
       if (date === null || date < first || e.button !== 0) return;
       down = { id: e.pointerId, date, x: e.clientX, y: e.clientY, mouse: e.pointerType === "mouse" };

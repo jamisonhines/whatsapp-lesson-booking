@@ -47,9 +47,9 @@ export function CalendarView({ days, months, today, onDay, others = [], who = nu
   }, []);
   return (
     <>
-      {others.length === 0 ? null : (
+      {others.length === 0 && !mine ? null : (
         <div className="whose">
-          {alone ? null : (
+          {alone || others.length === 0 ? null : (
             <div role="group" aria-label="Whose times">
               {[{ id: null, name: "You" }, ...others].map((o) => (
                 <button key={o.id ?? ""} type="button" aria-pressed={o.id === (other?.id ?? null)} onClick={() => onWho?.(o.id)}>
@@ -58,7 +58,9 @@ export function CalendarView({ days, months, today, onDay, others = [], who = nu
               ))}
             </div>
           )}
-          {other === undefined ? null : other.times.state === "ok" ? (
+          {other === undefined ? (
+            mine ? <p>Hold a day and slide to make several busy or free.</p> : null
+          ) : other.times.state === "ok" ? (
             <p role={alone ? undefined : "status"}>
               <i aria-hidden className={LOOK.open} /> looks open <i aria-hidden className={LOOK.taken} /> taken, at your lesson starts, until {dayText(other.times.to)}
             </p>
@@ -68,7 +70,6 @@ export function CalendarView({ days, months, today, onDay, others = [], who = nu
         </div>
       )}
       <div ref={hold.ref} className={cn(alone ? "max-w-xl pb-2" : "min-h-0 flex-1 overflow-y-auto px-3 pb-6", mine && "holdable")}>
-      {mine ? <p className="pt-3 text-xs text-muted-foreground">Hold a day and slide to make several busy or free.</p> : null}
       {(alone ? months.map((m) => knownWeeks(m, today, other?.times.to ?? today)) : months).map((m) => (
         <section key={m.month} ref={m.month === today.slice(0, 7) ? current : undefined} aria-labelledby={`cal-${m.month}`} className="pt-3">
           <h3 id={`cal-${m.month}`} className="mb-2 text-[15px] font-semibold">

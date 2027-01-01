@@ -106,11 +106,13 @@ type RawEvent = {
   visibility?: string;
   eventType?: string;
   attendees?: RawGuest[];
+  attendeesOmitted?: boolean;
+  organizer?: { self?: boolean };
   extendedProperties?: { private?: Record<string, string> };
 };
 
 const FIELDS = "id,status,summary,start,end,location,description,htmlLink,attendees(email,responseStatus,self,organizer),extendedProperties";
-const OTHER_FIELDS = "id,status,summary,start,end,transparency,attendees(self,responseStatus),extendedProperties";
+const OTHER_FIELDS = "id,status,summary,start,end,transparency,attendees(self,responseStatus),attendeesOmitted,organizer(self),extendedProperties";
 const BLOCK_FIELDS = `${OTHER_FIELDS},description,location,colorId,visibility,eventType`;
 
 type ListedCalendar = { id?: string; summary?: string; summaryOverride?: string; accessRole?: string; primary?: boolean; description?: string; dataOwner?: string };
@@ -220,7 +222,9 @@ function otherEvent(e: RawEvent, main: boolean): OtherEvent | null {
   const end = allDay ? e.end?.date : e.end?.dateTime && iso(e.end.dateTime);
   if (!start || !end) return null;
   const me = e.attendees?.find((a) => a.self);
-  const fixed = e.attendees?.some((a) => !a.self) ? ("guests" as const) : main && e.extendedProperties?.private?.lessons_off !== "1" ? ("main" as const) : null;
+  // A guest list can be hidden from him: then only he is on it, and the event is someone else's.
+  const invited = e.attendees !== undefined && (e.attendeesOmitted === true || (e.organizer !== undefined && e.organizer.self !== true));
+  const fixed = invited || e.attendees?.some((a) => !a.self) ? ("guests" as const) : main && e.extendedProperties?.private?.lessons_off !== "1" ? ("main" as const) : null;
   return { ...(e.id ? { id: e.id } : {}), ...(fixed === null ? {} : { fixed }), title: e.summary ?? "", allDay, start, end, busy: e.transparency !== "transparent", myAnswer: me ? answerOf(me.responseStatus) : "none", ours: e.extendedProperties?.private?.lessons_app === "1" };
 }
 
@@ -380,15 +384,23 @@ export function gwsConnector(c: CalendarSettings): CalendarConnector {
     async blockCut(value, seen, left) {
       const calendarId = await daysOffCalendar(value);
       if (!seen.id) throw new Error(MOVED);
-      const raw = (await ask(c, ["events", "get", "--params", JSON.stringify({ calendarId, eventId: seen.id, fields: BLOCK_FIELDS })]).catch((cause: unknown) => {
-        throw cause instanceof CalendarError && cause.gone ? new Error(MOVED) : cause;
-      })) as RawEvent;
-      const now = otherEvent(raw, await isMain(value));
-      if (now === null || now.id !== seen.id || now.allDay !== seen.allDay || now.start !== seen.start || now.end !== seen.end) throw new Error(MOVED);
-      if (now.ours || now.fixed !== undefined || (raw.eventType ?? "default") !== "default") throw new Error("That event can't be changed here. Change it in Google Calendar.");
+      const main = await isMain(value);
+      /** The event as it is now; refused when it is not as it was seen. */
+      const read = async (): Promise<RawEvent> => {
+        const raw = (await ask(c, ["events", "get", "--params", JSON.stringify({ calendarId, eventId: seen.id, fields: BLOCK_FIELDS })]).catch((cause: unknown) => {
+          throw cause instanceof CalendarError && cause.gone ? new Error(MOVED) : cause;
+        })) as RawEvent;
+        const now = otherEvent(raw, main);
+        if (now === null || now.id !== seen.id || now.allDay !== seen.allDay || now.start !== seen.start || now.end !== seen.end) throw new Error(MOVED);
+        if (now.ours || now.fixed !== undefined || (raw.eventType ?? "default") !== "default") throw new Error("That event can't be changed here. Change it in Google Calendar.");
+        return raw;
+      };
+      const raw = await read();
       const words = { summary: raw.summary, description: raw.description, location: raw.location, colorId: raw.colorId, visibility: raw.visibility, transparency: raw.transparency };
       // The new pieces first: a failure halfway leaves too much blocked, never too little.
       for (const span of left.slice(1)) await insertBlock(value, calendarId, words, span);
+      // Making them takes seconds, in which he may have moved it.
+      if (left.length > 1) await read();
       const params = { calendarId, eventId: seen.id, sendUpdates: "none" };
       const first = left[0];
       try {
@@ -398,7 +410,7 @@ export function gwsConnector(c: CalendarSettings): CalendarConnector {
         }
         const { start, end } = spanTimes(first);
         // From a date to a time, or back: Google keeps the other one unless it is cleared, and refuses both.
-        const clear = first.allDay === now.allDay ? {} : first.allDay ? { dateTime: null, timeZone: null } : { date: null };
+        const clear = first.allDay === seen.allDay ? {} : first.allDay ? { dateTime: null, timeZone: null } : { date: null };
         const out = (await ask(c, ["events", "patch", "--params", JSON.stringify(params), "--json", JSON.stringify({ start: { ...clear, ...start }, end: { ...clear, ...end } })])) as RawEvent;
         if (out.id !== seen.id) throw new Error("Google Calendar did not confirm the change.");
       } catch (cause) {

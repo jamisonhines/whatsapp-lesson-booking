@@ -101,13 +101,20 @@ const others = (start: string, rules: Rules) => {
   return rules.starts.filter((s) => s !== start && (taken(s, rules).from >= gap.to || closed(s, rules).to <= gap.from));
 };
 
+/** When he could teach on these days: each start no lesson takes. Opening a day opens these, so a timed block beside them (a dinner) stays. */
+function openings(dates: string[], rows: Booking[], rules: Rules): { date: string; start: string }[] {
+  if (dates.length === 0) return [];
+  return calendarDays(rows, [], dates[0], dates[dates.length - 1], rules).days.flatMap((day) => day.slots.filter((s) => s.lessons.length === 0).map((s) => ({ date: day.date, start: s.start })));
+}
+
 /** The days off after a tap, per day: days-off.md's own entries, and what the page shows until the server has answered. */
 export function changeDays(c: DayChange, off: Block[], ctx: Ctx): Block[] {
   if (!c.open) return [...off, ...closing(c, off, ctx)];
   const dates = new Set(datesOf(c, ctx.today));
+  const at = c.start === null ? openings([...dates], ctx.rows, ctx.rules) : [];
   return off.flatMap((b) => {
     if (!dates.has(b.date) || locked(b)) return [b];
-    if (c.start === null) return [];
+    if (c.start === null) return b.from === null || at.some((o) => blocksAt([b], o.date, o.start, ctx.rules.lessonMinutes).length > 0) ? [] : [b];
     return blocksAt([b], b.date, c.start, ctx.rules.lessonMinutes).length === 0 ? [b] : without(b, c.start, ctx.rules);
   });
 }
@@ -132,7 +139,7 @@ const timed = (date: string, from: number, to: number, timeZone: string): Span =
 });
 
 /** What is left of an event of a days-off calendar once these days, or this start, are open: null when it stays as it is, [] when nothing is left. */
-export function cutEvent(e: Pick<OtherEvent, "allDay" | "start" | "end">, c: DayChange, { rules, today }: Omit<Ctx, "rows">, timeZone: string): Span[] | null {
+export function cutEvent(e: Pick<OtherEvent, "allDay" | "start" | "end">, c: DayChange, { rows, rules, today }: Ctx, timeZone: string): Span[] | null {
   const from = c.from < today ? today : c.from;
   if (from > c.to) return null;
   const after = addDays(c.to, 1);
@@ -150,6 +157,14 @@ export function cutEvent(e: Pick<OtherEvent, "allDay" | "start" | "end">, c: Day
   const [start, end] = [ms(e.start), ms(e.end)];
   // One with no length still takes its minute (calendarBlocks).
   if (start >= ms(gap.endUtc) || Math.max(end, start + 60_000) <= ms(gap.startUtc)) return null;
+  if (at === null) {
+    const meets = openings(datesOf(c, today), rows, rules).some((o) => {
+      const { from: a, to: b } = taken(o.start, rules);
+      const t = timed(o.date, a, b, timeZone) as Extract<Span, { allDay: false }>;
+      return start < ms(t.endUtc) && Math.max(end, start + 60_000) > ms(t.startUtc);
+    });
+    if (!meets) return null;
+  }
   const left: Span[] = [];
   if (start < ms(gap.startUtc)) left.push({ allDay: false, startUtc: e.start, endUtc: gap.startUtc, timeZone });
   if (end > ms(gap.endUtc)) left.push({ allDay: false, startUtc: gap.endUtc, endUtc: e.end, timeZone });

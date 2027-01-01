@@ -60,7 +60,16 @@ describe("opening", () => {
 
 describe("cutEvent", () => {
   const trip = { allDay: true, start: "2027-01-16", end: "2027-01-24" };
-  const cut = (e: typeof trip, c: DayChange) => cutEvent(e, c, { rules: TEST_RULES, today: "2027-01-18" }, TZ);
+  const cut = (e: typeof trip, c: DayChange) => cutEvent(e, c, ctx(), TZ);
+  const dinner = { allDay: false, start: "2027-01-20T15:00:00Z", end: "2027-01-20T17:00:00Z" };
+  const doctor = { allDay: false, start: "2027-01-20T06:00:00Z", end: "2027-01-20T08:00:00Z" };
+  test("opening a day leaves what takes none of his free lesson times: an evening, or a time behind a lesson", () => {
+    expect(cut(dinner, day("2027-01-20", true))).toBeNull();
+    expect(cut(doctor, day("2027-01-20", true))).toEqual([]);
+    expect(cutEvent(doctor, day("2027-01-20", true), ctx(["2027-01-20", "10:00"]), TZ)).toBeNull();
+    const evening = part("2027-01-20", "19:00", "21:00", "Dinner");
+    expect(changeDays(day("2027-01-20", true), [whole("2027-01-20", "Trip"), evening, part("2027-01-20", "10:00", "12:00")], ctx())).toEqual([evening]);
+  });
   test("a day out of a trip splits it; the last one shortens it; the only one leaves nothing", () => {
     expect(cut(trip, day("2027-01-20", true))).toEqual([{ allDay: true, start: "2027-01-16", end: "2027-01-20" }, { allDay: true, start: "2027-01-21", end: "2027-01-24" }]);
     expect(cut(trip, day("2027-01-23", true))).toEqual([{ allDay: true, start: "2027-01-16", end: "2027-01-23" }]);

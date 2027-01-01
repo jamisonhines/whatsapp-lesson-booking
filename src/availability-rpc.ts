@@ -81,8 +81,9 @@ export function availabilityHandlers(deps: AvailabilityDeps) {
         try {
           await set(c);
         } catch (cause) {
-          // Part of it may be written. The page reads again by itself after an error.
+          // Part of it may be written, so the times others see are made again too.
           await deps.refresh();
+          deps.changed();
           throw cause;
         }
         await deps.refresh();
@@ -94,8 +95,9 @@ export function availabilityHandlers(deps: AvailabilityDeps) {
 
 /** days-off.md with the entries that are gone taken out and the new ones put in; every other line stays as it is. */
 function rewrite(md: string, was: DayOff[], now: DayOff[]): string {
-  const out = was.filter((d) => !now.includes(d)).reduce((text, d) => removeDayOff(text, d.date, d.from), md);
-  // removeDayOff takes every entry of that day and start, so one that was to stay goes back in.
+  // removeDayOff takes every entry of that day and start: once for each, and one that was to stay goes back in.
+  const gone = new Map(was.filter((d) => !now.includes(d)).map((d) => [`${d.date} ${d.from}`, d]));
+  const out = [...gone.values()].reduce((text, d) => removeDayOff(text, d.date, d.from), md);
   const there = parseDaysOff(out).items.map((d) => JSON.stringify(d));
   return now.filter((d) => {
     const i = there.indexOf(JSON.stringify({ date: d.date, from: d.from, to: d.to, what: d.what }));

@@ -163,18 +163,20 @@ export const CSS = `
 .lessons .warn{color:var(--org)}
 
 /* a Timeline day's header: a tap shows a toggle on each time he can make busy or free, and one for the day */
-.lessons .dayhd{display:flex;align-items:center;padding-right:12px}
+.lessons .dayhd{display:flex;align-items:center;padding-right:9px}
 .lessons .dayhd>:first-child{display:flex;flex:1;align-items:center;justify-content:space-between;gap:0 12px;min-width:0;min-height:48px;padding:0 0 0 12px;border:0;background:transparent;color:inherit;font-weight:700;text-align:left}
 .lessons .dayct{display:flex;align-items:center;gap:8px;color:var(--quiet);font-size:12px;font-weight:400;text-align:right}
 .lessons .dayct svg{flex:none;width:12px;height:8px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .lessons .runhd{display:flex;align-items:center;justify-content:space-between;gap:12px;width:100%;background:transparent;text-align:left}
-.lessons .tgl{display:grid;flex:none;align-self:center;place-items:center;width:56px;height:44px;padding:0;border:0;background:transparent;animation:tglin .18s ease-out}
+.lessons .tgl{display:grid;flex:none;align-self:center;place-items:center;width:56px;height:44px;padding:0;border:0;background:transparent;animation:tglin .18s ease-out,tglwait .4s step-end}
 .lessons .tgl i{position:relative;width:42px;height:24px;border:1.5px solid var(--quiet);border-radius:12px;background:var(--card);transition:border-color .15s}
 .lessons .tgl i::after{content:"";position:absolute;top:3px;left:3px;width:15px;height:15px;border-radius:50%;background:var(--quiet);transition:transform .15s,background .15s}
 .lessons .tgl[aria-checked=true] i{border-color:var(--go)}
 .lessons .tgl[aria-checked=true] i::after{background:var(--go);transform:translateX(18px)}
+/* a double tap on the day's arrow must not land on the toggle that takes its place */
+@keyframes tglwait{from,99%{pointer-events:none}}
 @keyframes tglin{from{opacity:0;transform:translateX(10px)}}
-@media (prefers-reduced-motion:reduce){.lessons .tgl{animation:none}.lessons .tgl i,.lessons .tgl i::after{transition:none}}
+@media (prefers-reduced-motion:reduce){.lessons .tgl{animation:tglwait .4s step-end}.lessons .tgl i,.lessons .tgl i::after{transition:none}}
 /* the Calendar: a held day, and the days slid over */
 .lessons .holdable{user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 .lessons .holdable [data-held]{outline:2px solid var(--go);outline-offset:1px}

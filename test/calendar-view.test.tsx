@@ -214,10 +214,10 @@ describe("hold and slide in the Calendar", () => {
     return { onDay, onChange };
   };
   const at = (d: number) => document.querySelector(`[data-day="2027-01-${d}"]`)!;
-  const send = (type: string, el: Element, o: object = {}) => {
+  const send = (type: string, el: Element, { isPrimary = true, ...o }: { isPrimary?: boolean; clientY?: number } = {}) => {
     document.elementFromPoint = () => el;
     const e = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, detail: 1, ...o });
-    act(() => void el.dispatchEvent(Object.assign(e, { pointerId: 1, pointerType: "touch" })));
+    act(() => void el.dispatchEvent(Object.assign(e, { pointerId: 1, pointerType: "touch", isPrimary })));
   };
   const wait = (ms: number) => act(() => void vi.advanceTimersByTime(ms));
   const slide = (a: number, b: number) => {
@@ -258,6 +258,10 @@ describe("hold and slide in the Calendar", () => {
     send("pointercancel", at(20));
     send("pointerup", at(21));
     slide(15, 20);
+    // A second finger, the first one on a heading: no hold.
+    send("pointerdown", at(20), { isPrimary: false });
+    wait(300);
+    send("pointerup", at(20));
     expect(onChange).not.toHaveBeenCalled();
   });
 });
